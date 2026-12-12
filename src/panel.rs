@@ -70,10 +70,17 @@ fn sort_pc_entries(entries: &mut [Entry], key: PcSort, asc: bool) {
             _ => (String::new(), None, None),
         }
     }
+    // Windows 탐색기처럼 드라이브의 "이름"순은 볼륨 이름이 아니라 드라이브 문자순이다.
+    fn name_key(e: &Entry) -> String {
+        match e.pc {
+            Some(PcRow::Item { is_drive: true, .. }) => e.path.to_string_lossy().to_lowercase(),
+            _ => e.name.to_lowercase(),
+        }
+    }
     for section in entries.split_mut(Entry::is_header) {
         section.sort_by(|a, b| {
             let (va, vb) = (value(a), value(b));
-            let by_name = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+            let by_name = name_key(a).cmp(&name_key(b));
             let order = match key {
                 PcSort::Name => by_name,
                 PcSort::Kind => va.0.cmp(&vb.0).then(by_name),
@@ -882,6 +889,27 @@ mod drive_tests {
         assert_eq!(names(&p), "H1 b a H2 z c");
         p.toggle_pc_sort(PcSort::Total);
         assert_eq!(names(&p), "H1 a b H2 c z");
+    }
+
+    #[test]
+    fn sorting_by_name_keeps_drives_in_letter_order() {
+        use super::{my_pc, Entry, Panel, PcRow, PcSort};
+        let drive = |name: &str, root: &str| Entry {
+            path: root.into(),
+            name: name.into(),
+            is_dir: true,
+            size: 0,
+            modified: None,
+            pc: Some(PcRow::Item { kind: "k".into(), total: None, free: None, is_drive: true }),
+        };
+        let mut p = Panel::new(my_pc());
+        p.entries = vec![drive("z (E:)", "E:\\"), drive("y (C:)", "C:\\"), drive("a (D:)", "D:\\")];
+        let roots = |p: &Panel| p.entries.iter().map(|e| e.path.to_string_lossy()[..1].to_string()).collect::<String>();
+
+        p.toggle_pc_sort(PcSort::Name);
+        assert_eq!(roots(&p), "CDE");
+        p.toggle_pc_sort(PcSort::Name);
+        assert_eq!(roots(&p), "EDC");
     }
 
     #[test]
