@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
 license-file = "LICENSE"

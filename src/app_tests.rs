@@ -2241,25 +2241,73 @@ fn program_information_lives_in_help_and_not_in_settings() {
     app.show_settings = false;
     app.show_about = true;
     let about = screen_text(&mut app, &ctx);
-    assert!(about.contains("GitHub") && about.contains("업데이트 확인"), "{about}");
+    assert!(about.contains("GitHub") && about.contains("버전 기록 보기"), "{about}");
+    assert!(!about.contains("업데이트 확인"), "업데이트는 따로 둔 창에서: {about}");
 }
 
 #[test]
-fn the_about_window_tells_whether_a_newer_version_exists() {
+fn the_update_window_compares_the_installed_and_published_versions() {
     let home = temp_dir("update_state");
     let (mut app, ctx) = app(&home);
-    app.show_about = true;
-    assert!(app.update_status.is_none() && app.update_rx.is_none(), "누르기 전에는 묻지 않는다");
-    for (status, expected) in [
-        (update::Status::Newer("9.9.9".to_string()), "새 버전 9.9.9"),
-        (update::Status::Latest, "최신 버전입니다"),
-        (update::Status::Failed, "확인하지 못했습니다"),
+    assert!(matches!(app.update, update::Flow::Idle), "열기 전에는 묻지 않는다");
+    app.show_update = true;
+    let here = env!("CARGO_PKG_VERSION");
+    for (flow, expected) in [
+        (update::Flow::Done(update::Status::Newer("9.9.9".to_string())), vec!["9.9.9", "지금 업데이트", "새 버전이 있습니다"]),
+        (update::Flow::Done(update::Status::Latest("0.0.7".to_string())), vec!["최신 버전입니다", "0.0.7"]),
+        (update::Flow::Done(update::Status::Failed), vec!["확인하지 못했습니다", "다시 확인"]),
+        (update::Flow::Installed(Ok(())), vec!["설치했습니다", "지금 다시 시작"]),
+        (update::Flow::Installed(Err("no space".to_string())), vec!["설치하지 못했습니다", "no space"]),
     ] {
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.update_rx = Some(rx);
-        assert!(screen_text(&mut app, &ctx).contains("확인 중"));
-        tx.send(status).unwrap();
+        app.update = flow;
         let text = screen_text(&mut app, &ctx);
-        assert!(text.contains(expected), "{expected}: {text}");
+        assert!(text.contains(here), "{text}");
+        for part in expected {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.update = update::Flow::Checking(rx);
+    assert!(screen_text(&mut app, &ctx).contains("확인 중"));
+    tx.send(update::Status::Latest("0.0.7".to_string())).unwrap();
+    assert!(screen_text(&mut app, &ctx).contains("최신 버전입니다"));
+}
+
+#[test]
+fn the_guide_has_a_page_with_a_picture_for_each_topic() {
+    let home = temp_dir("guide_pages");
+    let (mut app, ctx) = app(&home);
+    app.show_help = true;
+    let first = screen_text(&mut app, &ctx);
+    for topic in ["시작하기", "탭과 화면 분할", "파일 작업", "검색", "압축 파일", "트레이와 업데이트"] {
+        assert!(first.contains(topic), "{topic}: {first}");
+    }
+    for (page, expected) in [
+        (0, "미리보기"),
+        (1, "Ctrl+Tab"),
+        (2, "Ctrl+C"),
+        (3, "ext:jpg"),
+        (4, "7z"),
+        (5, "Ctrl+Alt+F"),
+    ] {
+        app.help_page = page;
+        let text = screen_text(&mut app, &ctx);
+        assert!(text.contains(expected), "{page} {expected}: {text}");
+    }
+    app.help_page = 99;
+    assert!(screen_text(&mut app, &ctx).contains("시작하기"), "없는 쪽 번호는 첫 쪽");
+    assert!(!app.help_images.is_empty(), "그림을 읽어 두었다");
+    // 창이 내용 전체를 감싼다.
+    app.help_page = 0;
+    screen_text(&mut app, &ctx);
+    let window = ctx.memory(|m| m.area_rect(egui::Id::new("help_window"))).unwrap();
+    assert!(window.width() > 600.0 && window.height() > 400.0, "{window:?}");
+}
+
+#[test]
+fn every_guide_picture_can_be_read() {
+    for (name, bytes) in crate::app::help::PICTURES {
+        let image = image::load_from_memory(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(image.width() >= 600 && image.height() >= 500, "{name}");
     }
 }

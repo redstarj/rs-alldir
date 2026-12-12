@@ -278,9 +278,11 @@ struct App {
     /// 주소창을 눌렀을 때 아래에 펼치는 빠른 이동 목록 (패널 번호, 항목들).
     path_popup: Option<(usize, Vec<(String, PathBuf)>)>,
     show_about: bool,
-    /// 새 버전 확인 결과. 확인하는 동안에는 `update_rx`가 있다.
-    update_status: Option<update::Status>,
-    update_rx: Option<Receiver<update::Status>>,
+    show_update: bool,
+    /// 업데이트 확인과 설치가 어디까지 갔는지.
+    update: update::Flow,
+    /// 업데이트를 설치한 실행 파일 (다시 시작할 때 쓴다).
+    update_exe: Option<PathBuf>,
     /// 주소창 목록에 보여 줄 즐겨찾기 폴더.
     favorites: Vec<PathBuf>,
     /// 마지막으로 기본 프로그램으로 열려고 한 파일.
@@ -299,6 +301,8 @@ struct App {
     saved_views_text: String,
     last_views_save: Instant,
     show_help: bool,
+    help_page: usize,
+    help_images: std::collections::HashMap<&'static str, egui::TextureHandle>,
     /// 프로그램 정보 창에서 버전 기록을 펼쳤는지.
     show_history: bool,
     /// 패널별 탭과 마지막으로 저장한 내용.
@@ -604,8 +608,9 @@ impl App {
             path_text: Default::default(),
             path_popup: None,
             show_about: false,
-            update_status: None,
-            update_rx: None,
+            show_update: false,
+            update: update::Flow::Idle,
+            update_exe: None,
             favorites: favorites::parse(
                 &std::fs::read_to_string(cache_file.with_file_name(FAVORITES_FILE_NAME)).unwrap_or_default(),
             ),
@@ -618,6 +623,8 @@ impl App {
             last_views_save: Instant::now(),
             seen_dir: [None, None, None, None],
             show_help: false,
+            help_page: 0,
+            help_images: Default::default(),
             show_history: false,
             keys,
             capturing: None,
@@ -1518,6 +1525,14 @@ fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
 }
 
 fn main() -> eframe::Result<()> {
+    // 업데이트 뒤 다시 켠 경우: 이전 프로그램이 끝난 뒤에 시작한다.
+    let mut args = std::env::args().skip_while(|a| a != "--wait-pid").skip(1);
+    if let Some(pid) = args.next().and_then(|a| a.parse().ok()) {
+        update::wait_for_exit(pid);
+    }
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent) {
+        update::remove_old_files(dir);
+    }
     // 트레이에 이미 떠 있으면 그 창을 띄우고 끝낸다.
     let tray_on = std::fs::read_to_string(cache_path().with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
     if tray_on && tray::hand_over_to_running_instance() {

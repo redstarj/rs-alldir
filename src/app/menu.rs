@@ -179,11 +179,11 @@ impl App {
                     ui.close();
                 }
                 if ui.button(tr("업데이트 확인", "Check for updates")).clicked() {
-                    self.show_about = true;
+                    self.show_update = true;
                     self.check_for_update(ui.ctx());
                     ui.close();
                 }
-                if ui.button(tr("프로그램 정보·버전 기록", "About and version history")).clicked() {
+                if ui.button(tr("프로그램 정보", "About")).clicked() {
                     self.show_about = true;
                     ui.close();
                 }

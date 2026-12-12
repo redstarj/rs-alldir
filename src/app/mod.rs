@@ -2,6 +2,7 @@
 
 pub(crate) mod background;
 pub(crate) mod file_actions;
+pub(crate) mod help;
 pub(crate) mod menu;
 pub(crate) mod panel_ui;
 pub(crate) mod preview_ui;

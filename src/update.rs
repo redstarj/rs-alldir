@@ -1,4 +1,6 @@
-//! 새 버전이 나왔는지 확인한다. 사용자가 누를 때만 GitHub에 묻는다.
+//! 새 버전이 나왔는지 확인하고 설치한다. 사용자가 누를 때만 GitHub에 묻는다.
+
+use std::path::Path;
 
 /// 배포 페이지. 여기로 요청하면 최신 릴리스의 주소(태그 포함)로 넘겨 준다.
 pub const LATEST_URL: &str = "https://github.com/redstarj/rs-alldir/releases/latest";
@@ -8,7 +10,8 @@ pub enum Status {
     /// 새 버전이 있다.
     Newer(String),
     /// 지금이 최신이다.
-    Latest,
+    /// 새 버전이 없다. 담긴 값은 GitHub에 올라가 있는 버전.
+    Latest(String),
     /// 확인하지 못했다 (네트워크 등).
     Failed,
 }
@@ -35,27 +38,177 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     numbers(latest) > numbers(current)
 }
 
-/// GitHub에 최신 버전을 묻는다. 네트워크를 기다리므로 화면 스레드에서 부르지 않는다.
-/// Windows에 들어 있는 `curl`을 써서 주소 하나의 머리말만 받고, 내려받지는 않는다.
-pub fn check(current: &str) -> Status {
+/// Windows에 들어 있는 `curl`. 콘솔 창은 띄우지 않고, https만 따라간다.
+fn curl() -> std::process::Command {
     let mut command = match std::env::var_os("SystemRoot") {
         // 검색 경로에 있는 다른 curl이 실행되지 않게 전체 경로를 쓴다.
-        Some(root) => std::process::Command::new(std::path::Path::new(&root).join("System32").join("curl.exe")),
+        Some(root) => std::process::Command::new(Path::new(&root).join("System32").join("curl.exe")),
         None => std::process::Command::new("curl"),
     };
-    command.args(["--silent", "--head", "--max-time", "10", LATEST_URL]);
+    command.args(["--silent", "--proto", "=https", "--proto-redir", "=https"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let latest = command.output().ok().filter(|o| o.status.success()).and_then(|o| version_from_headers(&String::from_utf8_lossy(&o.stdout)));
+    command
+}
+
+/// GitHub에 최신 버전을 묻는다. 네트워크를 기다리므로 화면 스레드에서 부르지 않는다.
+/// 주소 하나의 머리말만 받고, 내려받지는 않는다.
+pub fn check(current: &str) -> Status {
+    let output = curl().args(["--head", "--max-time", "10", LATEST_URL]).output();
+    let latest = output.ok().filter(|o| o.status.success()).and_then(|o| version_from_headers(&String::from_utf8_lossy(&o.stdout)));
     match latest {
         Some(v) if is_newer(&v, current) => Status::Newer(v),
-        Some(_) => Status::Latest,
+        Some(v) => Status::Latest(v),
         None => Status::Failed,
     }
+}
+
+/// 내려받을 압축 파일의 주소.
+pub fn asset_url(version: &str, portable: bool) -> String {
+    let kind = if portable { "-portable" } else { "" };
+    format!("https://github.com/redstarj/rs-alldir/releases/download/v{version}/rs-alldir-{version}-win-x64{kind}.zip")
+}
+
+/// 새 버전을 내려받아 `exe`가 있는 폴더에 설치한다. 화면 스레드에서 부르지 않는다.
+/// 고정된 저장소 주소에서 https로만 받고, 압축의 검사값(CRC)이 맞아야 설치한다.
+pub fn install(version: &str, exe: &Path, portable: bool) -> Result<(), String> {
+    let zip = std::env::temp_dir().join(format!("rs-alldir-update-{version}-{}.zip", std::process::id()));
+    let output = curl()
+        .args(["--location", "--fail", "--show-error", "--max-time", "600", "--output"])
+        .arg(&zip)
+        .arg(asset_url(version, portable))
+        .output()
+        .map_err(|e| e.to_string());
+    let result = output.and_then(|o| {
+        if o.status.success() {
+            apply(&zip, exe)
+        } else {
+            Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+        }
+    });
+    let _ = std::fs::remove_file(&zip);
+    result
+}
+
+const PROGRAM: &str = "rs-alldir.exe";
+/// 업데이트가 바꾸는 파일. 설정(`data`, `portable.txt`)은 건드리지 않는다.
+const FILES: [&str; 6] = [PROGRAM, "pdfium.dll", "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md"];
+const LICENSES: &str = "pdfium-licenses";
+
+fn with_old(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".old");
+    name.into()
+}
+
+/// 압축 파일의 새 파일들을 설치 폴더에 덮어쓴다. `exe`는 지금 실행 파일.
+/// 실행 중인 파일은 지울 수 없어도 이름은 바꿀 수 있으므로, 이전 파일을 `.old`로 옮기고 쓴다.
+/// 하나라도 실패하면 모두 되돌린다.
+pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let dir = exe.parent().ok_or_else(|| "no install folder".to_string())?;
+    let file = std::fs::File::open(zip).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(name) = entry.name().strip_prefix("rs-alldir/").map(str::to_string) else { continue };
+        let plain = Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        let license = name.starts_with("pdfium-licenses/") && !entry.is_dir() && plain && !name.contains('\\');
+        let target = if name == PROGRAM {
+            exe.to_path_buf()
+        } else if FILES.contains(&name.as_str()) || license {
+            dir.join(&name)
+        } else {
+            continue;
+        };
+        let mut data = Vec::new();
+        // 끝까지 읽어야 CRC까지 확인된다. 모두 읽은 뒤에야 파일을 바꾼다.
+        entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        files.push((target, data));
+    }
+    if !files.iter().any(|(target, _)| target == exe) {
+        return Err(format!("{PROGRAM} not found in the archive"));
+    }
+
+    let mut done: Vec<(std::path::PathBuf, bool)> = Vec::new();
+    for (target, data) in &files {
+        if std::fs::read(target).is_ok_and(|old| old == *data) {
+            continue;
+        }
+        let existed = target.exists();
+        let written = (|| {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            if existed {
+                let old = with_old(target);
+                let _ = std::fs::remove_file(&old);
+                std::fs::rename(target, &old)?;
+            }
+            done.push((target.clone(), existed));
+            std::fs::write(target, data)
+        })();
+        if let Err(e) = written {
+            for (target, existed) in done.into_iter().rev() {
+                let _ = std::fs::remove_file(&target);
+                if existed {
+                    let _ = std::fs::rename(with_old(&target), &target);
+                }
+            }
+            return Err(format!("{}: {e}", target.display()));
+        }
+    }
+    Ok(())
+}
+
+/// 지난 업데이트 때 남긴 이전 파일을 지운다.
+pub fn remove_old_files(dir: &Path) {
+    for folder in [dir.to_path_buf(), dir.join(LICENSES)] {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(original) = name.strip_suffix(".old") else { continue };
+            if folder != dir || FILES.contains(&original) || original.ends_with(".exe") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// 다시 시작할 때: 이전 프로그램(`pid`)이 끝날 때까지 기다린다 (최대 15초).
+#[cfg(windows)]
+pub fn wait_for_exit(pid: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: 기다리기만 하는 권한으로 열고, 얻은 핸들은 바로 닫는다.
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, pid);
+        if process != 0 {
+            WaitForSingleObject(process, 15_000);
+            CloseHandle(process);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_exit(_: u32) {}
+
+/// 화면에서 진행 상태를 나타낸다.
+pub enum Flow {
+    Idle,
+    Checking(std::sync::mpsc::Receiver<Status>),
+    Done(Status),
+    Installing(std::sync::mpsc::Receiver<Result<(), String>>),
+    Installed(Result<(), String>),
 }
 
 #[cfg(test)]
@@ -86,6 +239,100 @@ mod tests {
     #[ignore = "네트워크를 쓴다: 직접 실행"]
     fn github_answers_with_a_version() {
         assert_eq!(check("0.0.1"), Status::Newer(env!("CARGO_PKG_VERSION").to_string()));
-        assert_eq!(check("999.0.0"), Status::Latest);
+        assert!(matches!(check("999.0.0"), Status::Latest(_)));
+    }
+
+    fn package(dir: &std::path::Path, entries: &[(&str, &str)]) -> std::path::PathBuf {
+        let file = dir.join("new.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        for (name, text) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        file
+    }
+
+    fn installed(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rsalldir_update_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        for (file, text) in [("my.exe", "old exe"), ("README.md", "old readme"), ("portable.txt", "mine"), ("data/settings.txt", "keep")] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    fn read(dir: &std::path::Path, file: &str) -> String {
+        std::fs::read_to_string(dir.join(file)).unwrap_or_default()
+    }
+
+    const NEW: [(&str, &str); 5] = [
+        ("rs-alldir/README.md", "new readme"),
+        ("rs-alldir/pdfium-licenses/a.txt", "license"),
+        ("rs-alldir/portable.txt", ""),
+        ("rs-alldir/data/settings.txt", "overwritten"),
+        ("rs-alldir/rs-alldir.exe", "new exe"),
+    ];
+
+    #[test]
+    fn an_update_replaces_program_files_and_keeps_the_users_own() {
+        let dir = installed("ok");
+        let zip = package(&dir, &NEW);
+        // 실행 파일 이름을 바꿔 쓰고 있어도 그 파일이 새 버전이 된다.
+        apply(&zip, &dir.join("my.exe")).unwrap();
+        assert_eq!(read(&dir, "my.exe"), "new exe");
+        assert_eq!(read(&dir, "README.md"), "new readme");
+        assert_eq!(read(&dir, "pdfium-licenses/a.txt"), "license");
+        assert_eq!(read(&dir, "portable.txt"), "mine");
+        assert_eq!(read(&dir, "data/settings.txt"), "keep");
+        assert_eq!(read(&dir, "my.exe.old"), "old exe");
+        remove_old_files(&dir);
+        assert!(!dir.join("my.exe.old").exists() && !dir.join("README.md.old").exists());
+        assert!(dir.join("my.exe").exists());
+    }
+
+    #[test]
+    fn an_archive_without_the_program_or_with_outside_paths_changes_nothing_outside() {
+        let dir = installed("bad");
+        let zip = package(&dir, &[("rs-alldir/README.md", "new readme")]);
+        assert!(apply(&zip, &dir.join("my.exe")).is_err());
+        assert_eq!(read(&dir, "README.md"), "old readme");
+        let zip = package(&dir, &[("rs-alldir/../escape.txt", "x"), ("rs-alldir/pdfium-licenses/../../escape.txt", "x"), ("rs-alldir/rs-alldir.exe", "new exe")]);
+        apply(&zip, &dir.join("my.exe")).unwrap();
+        assert!(!dir.parent().unwrap().join("escape.txt").exists() && !dir.join("escape.txt").exists());
+        std::fs::write(&zip, "not a zip").unwrap();
+        assert!(apply(&zip, &dir.join("my.exe")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_replaced_puts_everything_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = installed("locked");
+        let zip = package(&dir, &NEW);
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("my.exe")).unwrap();
+        assert!(apply(&zip, &dir.join("my.exe")).is_err());
+        assert_eq!(read(&dir, "my.exe"), "old exe");
+        assert_eq!(read(&dir, "README.md"), "old readme");
+        assert!(!dir.join("pdfium-licenses/a.txt").exists());
+    }
+
+    #[test]
+    fn the_archive_matches_how_the_program_was_installed() {
+        assert_eq!(asset_url("1.2.3", false), "https://github.com/redstarj/rs-alldir/releases/download/v1.2.3/rs-alldir-1.2.3-win-x64.zip");
+        assert!(asset_url("1.2.3", true).ends_with("/rs-alldir-1.2.3-win-x64-portable.zip"));
+    }
+
+    #[test]
+    #[ignore = "네트워크를 쓴다: 직접 실행"]
+    fn the_published_release_installs_over_an_older_copy() {
+        for portable in [false, true] {
+            let dir = installed(if portable { "live_p" } else { "live" });
+            install(env!("CARGO_PKG_VERSION"), &dir.join("my.exe"), portable).unwrap();
+            assert!(std::fs::metadata(dir.join("my.exe")).unwrap().len() > 1_000_000);
+            assert!(dir.join("pdfium.dll").exists());
+            assert_eq!(read(&dir, "portable.txt"), "mine");
+        }
     }
 }

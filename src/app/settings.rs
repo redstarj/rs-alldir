@@ -24,7 +24,7 @@ pub(crate) fn version_history(ui: &mut egui::Ui) {
 impl App {
     /// 새 버전이 있는지 GitHub에 묻는다. 사용자가 눌렀을 때만 부른다.
     pub(crate) fn check_for_update(&mut self, ctx: &egui::Context) {
-        if self.update_rx.is_some() {
+        if matches!(self.update, update::Flow::Checking(_) | update::Flow::Installing(_) | update::Flow::Installed(Ok(()))) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -33,7 +33,115 @@ impl App {
             let _ = tx.send(update::check(env!("CARGO_PKG_VERSION")));
             ctx.request_repaint();
         });
-        self.update_rx = Some(rx);
+        self.update = update::Flow::Checking(rx);
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context, version: String) {
+        let Ok(exe) = std::env::current_exe() else {
+            self.update = update::Flow::Installed(Err("current_exe".to_string()));
+            return;
+        };
+        let portable = exe.parent().is_some_and(|d| d.join("portable.txt").exists());
+        self.update_exe = Some(exe.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::install(&version, &exe, portable));
+            ctx.request_repaint();
+        });
+        self.update = update::Flow::Installing(rx);
+    }
+
+    /// 새 버전으로 다시 켠다. 새 프로그램은 이 프로그램이 끝나기를 기다린다.
+    fn restart_after_update(&mut self, ctx: &egui::Context) {
+        let Some(exe) = self.update_exe.clone() else { return };
+        match std::process::Command::new(exe).args(["--wait-pid", &std::process::id().to_string()]).spawn() {
+            Ok(_) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => self.update = update::Flow::Installed(Err(e.to_string())),
+        }
+    }
+
+    fn update_window(&mut self, ctx: &egui::Context) {
+        let arrived = match &self.update {
+            update::Flow::Checking(rx) => rx.try_recv().ok().map(update::Flow::Done),
+            update::Flow::Installing(rx) => rx.try_recv().ok().map(update::Flow::Installed),
+            _ => None,
+        };
+        if let Some(next) = arrived {
+            self.update = next;
+        }
+        let mut open = self.show_update;
+        let (mut check, mut install, mut restart) = (false, None, false);
+        egui::Window::new(tr("업데이트 확인", "Check for updates")).id(egui::Id::new("update_window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_min_width(340.0);
+            let here = env!("CARGO_PKG_VERSION");
+            let published = match &self.update {
+                update::Flow::Done(update::Status::Newer(v)) => v.clone(),
+                update::Flow::Done(update::Status::Latest(v)) => v.clone(),
+                update::Flow::Checking(_) => tr("확인 중…", "Checking…").to_string(),
+                _ => "—".to_string(),
+            };
+            egui::Grid::new("update_versions").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                ui.label(tr("설치된 버전", "Installed version"));
+                ui.strong(here);
+                ui.end_row();
+                ui.label(tr("GitHub 최신 버전", "Latest on GitHub"));
+                ui.strong(published);
+                ui.end_row();
+            });
+            ui.separator();
+            match &self.update {
+                update::Flow::Idle => check = ui.button(tr("확인하기", "Check now")).clicked(),
+                update::Flow::Checking(_) => {
+                    ui.spinner();
+                }
+                update::Flow::Done(update::Status::Newer(v)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, tr("새 버전이 있습니다.", "A new version is available."));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("지금 업데이트", "Update now")).clicked() {
+                            install = Some(v.clone());
+                        }
+                        ui.hyperlink_to(tr("릴리스 페이지 열기", "Open the release page"), update::LATEST_URL);
+                    });
+                    ui.label(egui::RichText::new(tr("내려받아 설치합니다. 설정은 그대로 남습니다.", "Downloads and installs it. Your settings are kept.")).weak().small());
+                }
+                update::Flow::Done(update::Status::Latest(_)) => {
+                    ui.label(tr("최신 버전입니다.", "You have the latest version."));
+                    ui.hyperlink_to(tr("릴리스 페이지 열기", "Open the release page"), update::LATEST_URL);
+                }
+                update::Flow::Done(update::Status::Failed) => {
+                    ui.colored_label(ui.visuals().error_fg_color, tr("확인하지 못했습니다. 인터넷 연결을 확인해 주세요.", "Could not check. See your internet connection."));
+                    check = ui.button(tr("다시 확인", "Check again")).clicked();
+                }
+                update::Flow::Installing(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr("내려받아 설치하는 중…", "Downloading and installing…"));
+                    });
+                }
+                update::Flow::Installed(Ok(())) => {
+                    ui.label(tr("설치했습니다. 다시 시작하면 적용됩니다.", "Installed. It takes effect after a restart."));
+                    restart = ui.button(tr("지금 다시 시작", "Restart now")).clicked();
+                }
+                update::Flow::Installed(Err(e)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, tf!("설치하지 못했습니다: {e}", "Could not install: {e}"));
+                    ui.hyperlink_to(tr("릴리스 페이지에서 직접 받기", "Download from the release page"), update::LATEST_URL);
+                }
+            }
+        });
+        self.show_update = open;
+        if check {
+            self.check_for_update(ctx);
+        }
+        if let Some(version) = install {
+            self.install_update(ctx, version);
+        }
+        if restart {
+            self.restart_after_update(ctx);
+        }
     }
 
     /// 미리보기를 끄거나, 끈 상태면 직전 위치로 다시 켠다.
@@ -322,62 +430,12 @@ impl App {
 
     /// 도움말·프로그램 정보 창.
     pub(crate) fn info_windows(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_help;
-        egui::Window::new(tr("사용 방법", "How to use")).id(egui::Id::new("help_window")).open(&mut open).collapsible(false).resizable(true).default_width(420.0).show(ctx, |ui| {
-            ui.label(egui::RichText::new(tr("선택", "Selection")).strong());
-            ui.label(tr("Ctrl+클릭: 하나씩 추가·해제 / Shift+클릭: 범위 선택 / Ctrl+A: 모두 선택", "Ctrl+click: add or remove one / Shift+click: range / Ctrl+A: all"));
-            ui.label(tr("↑ ↓: 이동 (Shift와 함께면 범위 선택) / Home·End·PageUp·PageDown / Enter: 열기 / Backspace: 상위 폴더", "↑ ↓: move (with Shift: range) / Home·End·PageUp·PageDown / Enter: open / Backspace: up"));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(tr("파일 작업", "File operations")).strong());
-            ui.label(tr("Ctrl+C·X·V: 복사·잘라내기·붙여넣기 / F2: 이름 변경 / Delete: 삭제 / 우클릭: 같은 명령 메뉴", "Ctrl+C·X·V: copy, cut, paste / F2: rename / Delete: delete / right-click: same commands"));
-            ui.label(tr("다른 패널로 끌어놓으면 이동, Ctrl을 누르고 끌면 복사합니다.", "Drag to another panel to move. Hold Ctrl to copy."));
-            ui.label(tr("탐색기 등 다른 프로그램에서 파일을 끌어다 놓으면 활성 패널에 복사됩니다.", "Files dropped from Explorer or other apps are copied to the active panel."));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(tr("탭과 패널", "Tabs and panels")).strong());
-            ui.label(tr("Ctrl+T: 새 탭 / Ctrl+W: 탭 닫기 / Ctrl+Tab: 다음 탭 / 폴더를 휠 클릭: 새 탭으로 열기", "Ctrl+T: new tab / Ctrl+W: close tab / Ctrl+Tab: next tab / middle-click a folder: open in new tab"));
-            ui.label(tr("보기 메뉴에서 화면 분할(1~4)·미리보기 위치·좌우 비교를 바꿉니다.", "Use the View menu for split view (1–4), preview position and compare."));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(tr("주소창과 압축 파일", "Address bar and archives")).strong());
-            ui.label(tr("주소줄 오른쪽 ▼에서 즐겨찾기·내 PC·드라이브를 고르고, 주소줄에는 경로를 직접 입력할 수 있습니다.", "Pick favorites, This PC or a drive with ▼ beside the address bar, or type a path."));
-            ui.label(tf!("{}: 빠른 검색 / {}: 검색 창 / {}: 설정 (설정 → 단축키에서 바꿉니다)", "{}: quick search / {}: search window / {}: settings (change in Settings → Shortcuts)",
-                self.keys.label(keymap::Cmd::QuickSearch),
-                self.keys.label(keymap::Cmd::FindWindow),
-                self.keys.label(keymap::Cmd::Settings),
-            ));
-            ui.label(tr("zip·cbz·7z 파일은 더블클릭으로 열고, 우클릭으로 풀고, 다른 패널로 끌어 꺼냅니다.", "Open zip, cbz and 7z with a double-click, extract with right-click, or drag items to another panel."));
-        });
-        self.show_help = open;
-        if let Some(status) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.update_status = Some(status);
-            self.update_rx = None;
-        }
+        self.help_window(ctx);
+        self.update_window(ctx);
         let mut open = self.show_about;
         egui::Window::new(tr("프로그램 정보", "About")).id(egui::Id::new("about_window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.heading("R.S AllDir");
             ui.label(tf!("버전 {}", "Version {}", env!("CARGO_PKG_VERSION")));
-            ui.horizontal(|ui| {
-                let checking = self.update_rx.is_some();
-                if ui.add_enabled(!checking, egui::Button::new(tr("업데이트 확인", "Check for updates"))).clicked() {
-                    self.check_for_update(ui.ctx());
-                }
-                if checking {
-                    ui.label(tr("확인 중…", "Checking…"));
-                } else {
-                    match &self.update_status {
-                        Some(update::Status::Newer(v)) => {
-                            ui.label(tf!("새 버전 {v}이 있습니다.", "Version {v} is available."));
-                            ui.hyperlink_to(tr("내려받기 페이지", "Download page"), update::LATEST_URL);
-                        }
-                        Some(update::Status::Latest) => {
-                            ui.label(tr("최신 버전입니다.", "You have the latest version."));
-                        }
-                        Some(update::Status::Failed) => {
-                            ui.label(tr("확인하지 못했습니다. 인터넷 연결을 확인해 주세요.", "Could not check. See your internet connection."));
-                        }
-                        None => {}
-                    }
-                }
-            });
             let label = if self.show_history { tr("버전 기록 닫기", "Close version history") } else { tr("버전 기록 보기", "Version history") };
             if ui.button(label).clicked() {
                 self.show_history = !self.show_history;
