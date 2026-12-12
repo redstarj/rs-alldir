@@ -35,8 +35,16 @@ pub fn cache_path() -> PathBuf {
     let base = dirs::cache_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join(".cache")))
         .unwrap_or_else(|| PathBuf::from(".cache"));
-    base.join("rs-alldir")
-        .join(CACHE_FILE_NAME)
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    data_dir(exe.as_deref(), base).join(CACHE_FILE_NAME)
+}
+
+/// 설정·색인을 둘 폴더. 실행 파일 옆에 `portable.txt`가 있으면 그 옆의 `data`를 쓴다 (포터블 모드).
+fn data_dir(exe_dir: Option<&Path>, local: PathBuf) -> PathBuf {
+    match exe_dir {
+        Some(dir) if dir.join("portable.txt").is_file() => dir.join("data"),
+        _ => local.join("rs-alldir"),
+    }
 }
 
 /// 항목들을 캐시 파일에 저장한다. 경로는 정렬해서 결정적으로 쓴다.
@@ -166,5 +174,22 @@ mod tests {
     fn missing_file_returns_none() {
         let file = temp_cache();
         assert!(load_cache(&file).is_none());
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn a_portable_marker_keeps_settings_next_to_the_program() {
+        let dir = std::env::temp_dir().join(format!("qh_portable_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("local");
+        assert_eq!(data_dir(Some(&dir), local.clone()), local.join("rs-alldir"));
+        fs::write(dir.join("portable.txt"), "").unwrap();
+        assert_eq!(data_dir(Some(&dir), local), dir.join("data"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

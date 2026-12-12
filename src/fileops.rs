@@ -6,6 +6,7 @@
 //! - 이동은 같은 볼륨에서는 `rename`, 다른 볼륨에서는 복사 후 삭제로 처리한다.
 //! - 이름 충돌 시 `이름 (1).확장자` 식으로 자동 변경한다.
 
+use crate::lang::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ pub struct ClipboardItem {
 /// 압축 파일 안의 항목은 읽기 전용이다 (복사해서 꺼내는 것만 된다).
 fn deny_archive(path: &Path) -> Result<(), String> {
     if crate::archive::split(path).is_some() {
-        return Err("압축 파일 안의 항목은 읽기 전용입니다. 복사해서 꺼내 쓰세요.".to_string());
+        return Err(tr("압축 파일 안의 항목은 읽기 전용입니다. 복사해서 꺼내 쓰세요.", "Items inside an archive are read-only. Copy them out first.").to_string());
     }
     Ok(())
 }
@@ -33,7 +34,7 @@ fn deny_archive(path: &Path) -> Result<(), String> {
 /// 압축 파일 안에는 파일을 둘 수 없다.
 fn deny_archive_dest(dest_dir: &Path) -> Result<(), String> {
     if crate::archive::split(dest_dir).is_some() {
-        return Err("압축 파일 안에는 파일을 둘 수 없습니다 (읽기 전용).".to_string());
+        return Err(tr("압축 파일 안에는 파일을 둘 수 없습니다 (읽기 전용).", "Archives are read-only. You cannot put files inside.").to_string());
     }
     Ok(())
 }
@@ -43,17 +44,17 @@ fn deny_archive_dest(dest_dir: &Path) -> Result<(), String> {
 pub fn validate_new_name(name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("이름이 비어 있습니다.".to_string());
+        return Err(tr("이름이 비어 있습니다.", "The name is empty.").to_string());
     }
     if name == "." || name == ".." {
-        return Err("'.'이나 '..'는 이름으로 쓸 수 없습니다.".to_string());
+        return Err(tr("'.'이나 '..'는 이름으로 쓸 수 없습니다.", "'.' and '..' cannot be used as names.").to_string());
     }
     if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return Err("이름에 / \\ 문자를 쓸 수 없습니다.".to_string());
+        return Err(tr("이름에 / \\ 문자를 쓸 수 없습니다.", "Names cannot contain / or \\.").to_string());
     }
     // Windows에서는 ':'가 들어가면 다른 드라이브 경로나 숨은 스트림이 된다.
     if cfg!(windows) && (name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.ends_with('.')) {
-        return Err("이름에 < > : \" | ? * 를 쓰거나 점으로 끝낼 수 없습니다.".to_string());
+        return Err(tr("이름에 < > : \" | ? * 를 쓰거나 점으로 끝낼 수 없습니다.", "Names cannot contain < > : \" | ? * or end with a dot.").to_string());
     }
     Ok(())
 }
@@ -93,7 +94,7 @@ fn check_not_inside(src: &Path, dest_dir: &Path) -> Result<(), String> {
     }
     if let (Ok(s), Ok(d)) = (src.canonicalize(), dest_dir.canonicalize()) {
         if d.starts_with(&s) {
-            return Err("폴더를 자기 자신 안으로 복사하거나 이동할 수 없습니다.".to_string());
+            return Err(tr("폴더를 자기 자신 안으로 복사하거나 이동할 수 없습니다.", "A folder cannot be copied or moved into itself.").to_string());
         }
     }
     Ok(())
@@ -106,20 +107,20 @@ fn is_cross_device(e: &std::io::Error) -> bool {
 
 /// 디렉터리를 재귀적으로 복사한다.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
-    for entry in fs::read_dir(src).map_err(|e| format!("폴더 읽기 실패: {e}"))? {
-        let entry = entry.map_err(|e| format!("항목 읽기 실패: {e}"))?;
+    fs::create_dir_all(dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
+    for entry in fs::read_dir(src).map_err(|e| tf!("폴더 읽기 실패: {e}", "Could not read folder: {e}"))? {
+        let entry = entry.map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"))?;
         let from = entry.path();
         let to = dest.join(entry.file_name());
         // 링크/정션은 따라가지 않는다. 따라가면 순환하거나 바깥 파일까지 옮기게 된다.
-        let kind = entry.file_type().map_err(|e| format!("항목 읽기 실패: {e}"))?;
+        let kind = entry.file_type().map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"))?;
         if kind.is_symlink() {
-            return Err(format!("링크/정션이 있어 중단했습니다: {}", from.display()));
+            return Err(tf!("링크/정션이 있어 중단했습니다: {}", "Stopped at a link or junction: {}", from.display()));
         }
         if kind.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
-            fs::copy(&from, &to).map_err(|e| format!("파일 복사 실패: {e}"))?;
+            fs::copy(&from, &to).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"))?;
         }
     }
     Ok(())
@@ -131,26 +132,26 @@ pub fn copy_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     deny_archive_dest(dest_dir)?;
     if let Some((zip, inner)) = crate::archive::split(src) {
         if !dest_dir.is_dir() {
-            return Err(format!("대상 폴더가 없습니다: {}", dest_dir.display()));
+            return Err(tf!("대상 폴더가 없습니다: {}", "Destination folder not found: {}", dest_dir.display()));
         }
         return crate::archive::extract_to(&zip, &inner, dest_dir);
     }
     if !src.exists() {
-        return Err(format!("원본이 없습니다: {}", src.display()));
+        return Err(tf!("원본이 없습니다: {}", "Source not found: {}", src.display()));
     }
     if !dest_dir.is_dir() {
-        return Err(format!("대상 폴더가 없습니다: {}", dest_dir.display()));
+        return Err(tf!("대상 폴더가 없습니다: {}", "Destination folder not found: {}", dest_dir.display()));
     }
     let name = src
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| "파일 이름을 알 수 없습니다.".to_string())?;
+        .ok_or_else(|| tr("파일 이름을 알 수 없습니다.", "Unknown file name.").to_string())?;
     check_not_inside(src, dest_dir)?;
     let dest = resolve_conflict(dest_dir, name);
     if src.is_dir() {
         copy_dir_recursive(src, &dest)?;
     } else {
-        fs::copy(src, &dest).map_err(|e| format!("파일 복사 실패: {e}"))?;
+        fs::copy(src, &dest).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"))?;
     }
     Ok(dest)
 }
@@ -162,16 +163,16 @@ pub fn move_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     deny_archive(src)?;
     deny_archive_dest(dest_dir)?;
     if !src.exists() {
-        return Err(format!("원본이 없습니다: {}", src.display()));
+        return Err(tf!("원본이 없습니다: {}", "Source not found: {}", src.display()));
     }
     if !dest_dir.is_dir() {
-        return Err(format!("대상 폴더가 없습니다: {}", dest_dir.display()));
+        return Err(tf!("대상 폴더가 없습니다: {}", "Destination folder not found: {}", dest_dir.display()));
     }
     check_not_inside(src, dest_dir)?;
     let name = src
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| "파일 이름을 알 수 없습니다.".to_string())?;
+        .ok_or_else(|| tr("파일 이름을 알 수 없습니다.", "Unknown file name.").to_string())?;
     let dest = resolve_conflict(dest_dir, name);
     match fs::rename(src, &dest) {
         Ok(()) => Ok(dest),
@@ -181,7 +182,7 @@ pub fn move_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
             delete_permanent(src)?;
             Ok(copied)
         }
-        Err(e) => Err(format!("이동 실패: {e}")),
+        Err(e) => Err(tf!("이동 실패: {e}", "Move failed: {e}")),
     }
 }
 
@@ -192,11 +193,11 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     validate_new_name(new_name)?;
     let new_name = new_name.trim();
     if !src.exists() {
-        return Err(format!("원본이 없습니다: {}", src.display()));
+        return Err(tf!("원본이 없습니다: {}", "Source not found: {}", src.display()));
     }
     let parent = src
         .parent()
-        .ok_or_else(|| "상위 폴더를 알 수 없습니다.".to_string())?;
+        .ok_or_else(|| tr("상위 폴더를 알 수 없습니다.", "Unknown parent folder.").to_string())?;
     let current = src
         .file_name()
         .and_then(|n| n.to_str())
@@ -209,24 +210,38 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     let same_file = current.to_lowercase() == new_name.to_lowercase()
         && matches!((src.canonicalize(), wanted.canonicalize()), (Ok(a), Ok(b)) if a == b);
     let dest = if same_file { wanted } else { resolve_conflict(parent, new_name) };
-    fs::rename(src, &dest).map_err(|e| format!("이름 변경 실패: {e}"))?;
+    fs::rename(src, &dest).map_err(|e| tf!("이름 변경 실패: {e}", "Rename failed: {e}"))?;
     Ok(dest)
 }
 
 /// 휴지통으로 보낸다. 성공하면 Ok, 실패하면 에러(호출자는 확인 후 영구 삭제 가능).
 pub fn delete_to_trash(path: &Path) -> Result<(), String> {
     deny_archive(path)?;
-    trash::delete(path).map_err(|e| format!("휴지통으로 보내기 실패: {e}"))
+    trash::delete(path).map_err(|e| tf!("휴지통으로 보내기 실패: {e}", "Could not move to the Recycle Bin: {e}"))
 }
 
 /// 영구 삭제한다. 파일은 remove_file, 폴더는 remove_dir_all.
 pub fn delete_permanent(path: &Path) -> Result<(), String> {
     deny_archive(path)?;
     if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|e| format!("폴더 삭제 실패: {e}"))
+        fs::remove_dir_all(path).map_err(|e| tf!("폴더 삭제 실패: {e}", "Could not delete folder: {e}"))
     } else {
-        fs::remove_file(path).map_err(|e| format!("파일 삭제 실패: {e}"))
+        fs::remove_file(path).map_err(|e| tf!("파일 삭제 실패: {e}", "Could not delete file: {e}"))
     }
+}
+
+/// `dir` 안에 겹치지 않는 이름의 새 폴더를 만든다.
+pub fn create_folder(dir: &Path) -> Result<PathBuf, String> {
+    for n in 1..1000 {
+        let name = if n == 1 { tr("새 폴더", "New folder").to_string() } else { tf!("새 폴더 ({n})", "New folder ({n})") };
+        let path = dir.join(name);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(tf!("폴더를 만들 수 없습니다: {e}", "Cannot create the folder: {e}")),
+        }
+    }
+    Err(tr("폴더를 만들 수 없습니다: 같은 이름이 너무 많습니다", "Cannot create the folder: too many with the same name").to_string())
 }
 
 #[cfg(test)]
@@ -453,5 +468,15 @@ mod tests {
         assert!(copy_to(&src, &dest).unwrap_err().contains("압축"));
         assert!(move_to(&src, &dest).unwrap_err().contains("압축"));
         assert!(src.is_file());
+    }
+
+    #[test]
+    fn a_new_folder_never_overwrites_an_existing_one() {
+        let dir = std::env::temp_dir().join(format!("qh_newdir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(create_folder(&dir).unwrap(), dir.join("새 폴더"));
+        assert_eq!(create_folder(&dir).unwrap(), dir.join("새 폴더 (2)"));
+        assert!(dir.join("새 폴더").is_dir() && dir.join("새 폴더 (2)").is_dir());
     }
 }

@@ -3,22 +3,25 @@
 
 use std::path::PathBuf;
 
-use crate::panel::{is_my_pc, Panel};
+use crate::panel::{is_my_pc, History, Panel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tabs {
     pub dirs: Vec<PathBuf>,
     pub active: usize,
+    /// `dirs`와 같은 순서의 탭별 이동 기록 (저장하지 않는다).
+    hist: Vec<History>,
 }
 
 impl Tabs {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dirs: vec![dir], active: 0 }
+        Self { dirs: vec![dir], active: 0, hist: vec![History::default()] }
     }
 
     /// 현재 탭의 위치를 패널에 맞춘다.
     pub fn sync(&mut self, panel: &Panel) {
         self.dirs[self.active].clone_from(&panel.current_dir);
+        self.hist[self.active].clone_from(&panel.history);
     }
 
     /// `dir`을 현재 탭 바로 뒤의 새 탭으로 연다.
@@ -26,6 +29,7 @@ impl Tabs {
         self.sync(panel);
         self.active += 1;
         self.dirs.insert(self.active, dir);
+        self.hist.insert(self.active, History::default());
         self.show(panel);
     }
 
@@ -56,6 +60,7 @@ impl Tabs {
         self.sync(panel);
         let closing_current = index == self.active;
         self.dirs.remove(index);
+        self.hist.remove(index);
         if index < self.active || self.active == self.dirs.len() {
             self.active -= 1;
         }
@@ -68,6 +73,7 @@ impl Tabs {
     fn show(&self, panel: &mut Panel) {
         panel.clear_selection();
         panel.current_dir.clone_from(&self.dirs[self.active]);
+        panel.history.clone_from(&self.hist[self.active]);
         panel.refresh();
     }
 }
@@ -102,6 +108,7 @@ pub fn parse(text: &str) -> [Option<Tabs>; 4] {
         match slot {
             Some(t) => {
                 t.dirs.push(dir);
+                t.hist.push(History::default());
                 if active == "1" {
                     t.active = t.dirs.len() - 1;
                 }
@@ -177,7 +184,7 @@ mod tests {
     fn saved_tabs_come_back_without_missing_folders() {
         let (a, b, c) = dirs3("save");
         let tabs = [
-            Tabs { dirs: vec![a.clone(), b.clone(), c.clone()], active: 2 },
+            Tabs { dirs: vec![a.clone(), b.clone(), c.clone()], active: 2, hist: vec![History::default(); 3] },
             Tabs::new(b.clone()),
             Tabs::new(a.join("gone")),
             Tabs::new(c.clone()),
@@ -187,7 +194,7 @@ mod tests {
 
         let back = parse(&text);
 
-        assert_eq!(back[0], Some(Tabs { dirs: vec![b.clone(), c.clone()], active: 1 }));
+        assert_eq!(back[0], Some(Tabs { dirs: vec![b.clone(), c.clone()], active: 1, hist: vec![History::default(); 2] }));
         assert_eq!(back[1], Some(Tabs::new(b)));
         assert_eq!(back[2], None);
         assert_eq!(back[3], Some(Tabs::new(c)));
@@ -218,5 +225,20 @@ mod tests {
         tabs.cycle(&mut panel, -1);
         assert_eq!(tabs.active, 2);
         assert_eq!(panel.current_dir, c);
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_history() {
+        let root = std::env::temp_dir().join(format!("qh_tab_hist_{}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut panel = Panel::new(root.clone());
+        let mut tabs = Tabs::new(root.clone());
+        panel.go_to(&sub);
+        tabs.open(&mut panel, root.clone());
+        assert!(!panel.go_back(), "새 탭에는 기록이 없다");
+        tabs.switch(&mut panel, 0);
+        assert!(panel.go_back());
+        assert_eq!(panel.current_dir, root);
     }
 }

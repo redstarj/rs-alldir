@@ -1,5 +1,6 @@
 //! "내 PC" 화면에 보여줄 정보: 기본 폴더와 드라이브(종류·전체 크기·남은 공간).
 
+use crate::lang::tr;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,11 +15,11 @@ pub enum DriveKind {
 impl DriveKind {
     pub fn text(self) -> &'static str {
         match self {
-            DriveKind::Local => "로컬 디스크",
-            DriveKind::Removable => "이동식 디스크",
-            DriveKind::Network => "네트워크 드라이브",
-            DriveKind::Optical => "광 드라이브",
-            DriveKind::Other => "드라이브",
+            DriveKind::Local => tr("로컬 디스크", "Local Disk"),
+            DriveKind::Removable => tr("이동식 디스크", "Removable Disk"),
+            DriveKind::Network => tr("네트워크 드라이브", "Network Drive"),
+            DriveKind::Optical => tr("광 드라이브", "Optical Drive"),
+            DriveKind::Other => tr("드라이브", "Drive"),
         }
     }
 }
@@ -45,12 +46,12 @@ impl DriveInfo {
 /// 기본 폴더 (문서·다운로드·동영상·바탕 화면·사진·음악). 실제로 있는 것만.
 pub fn known_folders() -> Vec<(String, PathBuf)> {
     [
-        ("문서", dirs::document_dir()),
-        ("다운로드", dirs::download_dir()),
-        ("동영상", dirs::video_dir()),
-        ("바탕 화면", dirs::desktop_dir()),
-        ("사진", dirs::picture_dir()),
-        ("음악", dirs::audio_dir()),
+        (tr("문서", "Documents"), dirs::document_dir()),
+        (tr("다운로드", "Downloads"), dirs::download_dir()),
+        (tr("동영상", "Videos"), dirs::video_dir()),
+        (tr("바탕 화면", "Desktop"), dirs::desktop_dir()),
+        (tr("사진", "Pictures"), dirs::picture_dir()),
+        (tr("음악", "Music"), dirs::audio_dir()),
     ]
     .into_iter()
     .filter_map(|(n, p)| p.filter(|p| p.is_dir()).map(|p| (n.to_string(), p)))

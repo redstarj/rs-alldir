@@ -95,7 +95,7 @@ pub fn excluded(rules: &[String], root: &Path, path: &Path) -> bool {
 }
 
 /// 홈 디렉터리와, 사용자가 더 고른 드라이브의 인덱싱을 시작한다. 홈을 먼저 읽는다.
-pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>) -> Receiver<IndexMsg> {
+pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, limit: usize) -> Receiver<IndexMsg> {
     let (tx, rx): (Sender<IndexMsg>, Receiver<IndexMsg>) = channel();
     thread::spawn(move || {
         let mut batch = Vec::with_capacity(512);
@@ -119,7 +119,7 @@ pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>) -
                     !(should_skip(name) || system || (is_drive && e.path() == home))
                 });
             for entry in walker {
-                if total >= MAX_INDEXED_FILES {
+                if total >= limit {
                     break 'roots;
                 }
                 let Ok(entry) = entry else { continue };
@@ -364,18 +364,18 @@ pub fn start_watcher(
         },
         Config::default(),
     )
-    .map_err(|e| format!("파일 감시 시작 실패: {e}"))?;
+    .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"))?;
     // Windows는 폴더마다 감시를 걸면 핸들이 상위 폴더의 이름 변경을 막는다.
     // 홈에 재귀 감시 하나만 건다 (범위 밖 이벤트는 `event_to_ops`가 버린다).
     if cfg!(windows) {
         watcher
             .watch(home, RecursiveMode::Recursive)
-            .map_err(|e| format!("파일 감시 시작 실패: {e}"))?;
+            .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"))?;
         return Ok((watcher, rx, 1, 0));
     }
     watcher
         .watch(home, RecursiveMode::NonRecursive)
-        .map_err(|e| format!("파일 감시 시작 실패: {e}"))?;
+        .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"))?;
     let mut watched = 1usize; // 홈 자체
     let mut skipped = 0usize;
     let walker = walkdir::WalkDir::new(home)

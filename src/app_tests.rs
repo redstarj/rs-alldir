@@ -1676,7 +1676,7 @@ fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 }
 
 #[test]
-fn ctrl_p_opens_the_quick_search_arrows_choose_and_enter_jumps_to_the_folder() {
+fn ctrl_f_opens_the_quick_search_arrows_choose_and_enter_jumps_to_the_folder() {
     let home = temp_dir("quick");
     let sub = home.join("sub");
     fs::create_dir_all(&sub).unwrap();
@@ -1688,7 +1688,7 @@ fn ctrl_p_opens_the_quick_search_arrows_choose_and_enter_jumps_to_the_folder() {
     app.active_panel = 1;
     frames(&mut app, &ctx, 2);
     let cmd = egui::Modifiers::COMMAND;
-    type_frame(&mut app, &ctx, vec![key_event(egui::Key::P, cmd)], cmd);
+    type_frame(&mut app, &ctx, vec![key_event(egui::Key::F, cmd)], cmd);
     frames(&mut app, &ctx, 2);
     assert!(app.search_open);
     type_frame(&mut app, &ctx, vec![egui::Event::Text("note".into())], egui::Modifiers::NONE);
@@ -1718,7 +1718,7 @@ fn escape_closes_the_quick_search_and_the_panels_keep_their_height() {
     frames(&mut app, &ctx, 3);
     let before = app.view_h[0];
     let cmd = egui::Modifiers::COMMAND;
-    type_frame(&mut app, &ctx, vec![key_event(egui::Key::P, cmd)], cmd);
+    type_frame(&mut app, &ctx, vec![key_event(egui::Key::F, cmd)], cmd);
     frames(&mut app, &ctx, 1);
     type_frame(&mut app, &ctx, vec![egui::Event::Text("x".into())], egui::Modifiers::NONE);
     frames(&mut app, &ctx, 3);
@@ -1989,4 +1989,94 @@ fn the_about_window_offers_the_version_history() {
     assert!(open.contains(&format!("{} (", env!("CARGO_PKG_VERSION"))), "맨 위는 지금 버전: {open}");
     // 아래쪽 옛 기록은 스크롤해야 그려지므로 파일에서 확인한다.
     assert!(include_str!("../CHANGELOG.md").contains("## 0.1.0"));
+}
+
+#[test]
+fn the_settings_window_has_a_sidebar_of_pages() {
+    let home = temp_dir("settings_pages");
+    let (mut app, ctx) = app(&home);
+    app.show_settings = true;
+    let general = screen_text(&mut app, &ctx);
+    for name in ["일반", "모양", "탐색", "검색", "단축키", "정보", "화면 분할"] {
+        assert!(general.contains(name), "{name}: {general}");
+    }
+    for (tab, expected) in [
+        (SettingsTab::Look, "테마"),
+        (SettingsTab::Browse, "숨김·시스템 파일 보기"),
+        (SettingsTab::Search, "검색에서 뺄 폴더"),
+        (SettingsTab::Keys, "Ctrl+Shift+F"),
+        (SettingsTab::About, "Commons Clause"),
+    ] {
+        app.settings_tab = tab;
+        let page = screen_text(&mut app, &ctx);
+        assert!(page.contains(expected), "{expected}: {page}");
+    }
+}
+
+#[test]
+fn a_settings_page_can_be_reset_to_its_defaults() {
+    let home = temp_dir("settings_reset");
+    let (mut app, ctx) = app(&home);
+    app.set_panel_count(3);
+    app.set_preview_pos(PreviewPos::Off);
+    app.set_show_hidden(true);
+    app.reset_settings_page(&ctx, SettingsTab::General);
+    assert_eq!(app.panel_count, 2);
+    assert!(app.preview_pos == PreviewPos::Right);
+    assert!(app.show_hidden, "다른 페이지의 설정은 그대로");
+    app.reset_settings_page(&ctx, SettingsTab::Browse);
+    assert!(!app.show_hidden);
+}
+
+#[test]
+fn ctrl_f_opens_the_quick_search() {
+    let home = temp_dir("ctrl_f");
+    let (mut app, ctx) = app(&home);
+    let cmd = egui::Modifiers::COMMAND;
+    type_frame(&mut app, &ctx, vec![key_event(egui::Key::F, cmd)], cmd);
+    assert!(app.search_open);
+    assert!(!app.find.open, "Ctrl+F는 검색 창을 열지 않는다");
+}
+
+#[test]
+fn a_shortcut_can_be_changed_in_settings_and_is_remembered() {
+    let home = temp_dir("rebind");
+    let (mut app, ctx) = app(&home);
+    app.capturing = Some(keymap::Cmd::NewTab);
+    let both = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    type_frame(&mut app, &ctx, vec![key_event(egui::Key::N, both)], both);
+    assert_eq!(app.capturing, None);
+    assert_eq!(app.keys.label(keymap::Cmd::NewTab), "Ctrl+Shift+N");
+    let tabs = app.tabs[0].dirs.len();
+    type_frame(&mut app, &ctx, vec![key_event(egui::Key::N, both)], both);
+    assert_eq!(app.tabs[0].dirs.len(), tabs + 1);
+    let ctx2 = egui::Context::default();
+    let again = App::with_home(&ctx2, home.clone(), app.cache_file.clone());
+    assert_eq!(again.keys.label(keymap::Cmd::NewTab), "Ctrl+Shift+N");
+}
+
+#[test]
+fn the_language_setting_switches_text_and_is_remembered() {
+    let home = temp_dir("language");
+    let cache = temp_dir("language_cache").join("index.txt");
+    let ctx = egui::Context::default();
+    let mut app = App::with_home(&ctx, home.clone(), cache.clone());
+
+    app.set_language(true);
+    assert_eq!(display_path(&my_pc()), "This PC");
+    crate::lang::set_english(false);
+    let _again = App::with_home(&ctx, home, cache);
+    assert!(crate::lang::english(), "다시 시작해도 영어");
+
+    app.set_language(false);
+    assert_eq!(display_path(&my_pc()), "내 PC");
+}
+
+#[test]
+fn striped_rows_never_hide_the_names_under_them() {
+    let ctx = egui::Context::default();
+    apply_style(&ctx);
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        assert!(ctx.style_of(theme).visuals.faint_bg_color.a() < 128, "{theme:?}: 줄무늬는 이름 위에 덧칠하므로 비쳐야 한다");
+    }
 }

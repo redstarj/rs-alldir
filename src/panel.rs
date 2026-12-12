@@ -2,6 +2,7 @@
 //!
 //! 각 패널은 독립적인 현재 폴더를 가지며, 폴더 진입/상위 이동이 가능하다.
 
+use crate::lang::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -52,11 +53,53 @@ pub enum SortKey {
     Kind,
 }
 
+/// "내 PC" 화면의 정렬 열.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcSort {
+    Name,
+    Kind,
+    Total,
+    Free,
+}
+
+/// 구역 제목 줄은 그대로 두고, 제목 사이의 항목만 정렬한다.
+fn sort_pc_entries(entries: &mut [Entry], key: PcSort, asc: bool) {
+    fn value(e: &Entry) -> (String, Option<u64>, Option<u64>) {
+        match &e.pc {
+            Some(PcRow::Item { kind, total, free, .. }) => (kind.clone(), *total, *free),
+            _ => (String::new(), None, None),
+        }
+    }
+    for section in entries.split_mut(Entry::is_header) {
+        section.sort_by(|a, b| {
+            let (va, vb) = (value(a), value(b));
+            let by_name = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+            let order = match key {
+                PcSort::Name => by_name,
+                PcSort::Kind => va.0.cmp(&vb.0).then(by_name),
+                PcSort::Total => va.1.cmp(&vb.1).then(by_name),
+                PcSort::Free => va.2.cmp(&vb.2).then(by_name),
+            };
+            if asc { order } else { order.reverse() }
+        });
+    }
+}
+
 fn kind_of(e: &Entry) -> String {
     Path::new(&e.name)
         .extension()
         .map(|x| x.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// 보기 메뉴의 정렬 기준이 "내 PC"에서 가리키는 열.
+fn pc_column(key: SortKey) -> Option<PcSort> {
+    match key {
+        SortKey::Name => Some(PcSort::Name),
+        SortKey::Kind => Some(PcSort::Kind),
+        SortKey::Size => Some(PcSort::Total),
+        SortKey::Date => None,
+    }
 }
 
 /// 폴더는 항상 먼저, 그 안에서 `key` 기준 (내림차순이면 뒤집는다).
@@ -84,12 +127,16 @@ pub fn looks_like_photo_folder(entries: &[Entry]) -> bool {
 
 #[derive(Debug, Clone)]
 pub struct Panel {
+    /// 뒤로·앞으로 이동에 쓰는 지나온 폴더.
+    pub history: History,
     /// 목록에 이미지 썸네일을 보여 줄지 (보기 메뉴, 사진 폴더는 자동).
     pub thumbs: bool,
     /// 숨김·시스템 파일도 목록에 보일지.
     pub show_hidden: bool,
     pub sort_key: SortKey,
     pub sort_asc: bool,
+    /// "내 PC" 화면의 정렬 (고르기 전에는 원래 순서).
+    pub pc_sort: Option<(PcSort, bool)>,
     pub current_dir: PathBuf,
     pub entries: Vec<Entry>,
     /// 4단계: 이 패널에서 선택한 항목들 (Ctrl/Shift 다중 선택).
@@ -101,6 +148,15 @@ pub struct Panel {
     /// 키보드(방향키)로 움직이는 현재 행. 클릭하면 그 행이 된다.
     pub cursor: Option<PathBuf>,
 }
+
+/// 지나온 폴더 (탭마다 따로 가진다).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    pub back: Vec<PathBuf>,
+    pub forward: Vec<PathBuf>,
+}
+
+const HISTORY_LIMIT: usize = 50;
 
 impl Panel {
     /// 지금 "내 PC"(드라이브 목록)를 보고 있는지.
@@ -115,10 +171,12 @@ impl Panel {
 
     pub fn new(dir: PathBuf) -> Self {
         let mut p = Self {
+            history: History::default(),
             thumbs: false,
             show_hidden: false,
             sort_key: SortKey::Name,
             sort_asc: true,
+            pc_sort: None,
             current_dir: dir,
             entries: Vec::new(),
             selection: Vec::new(),
@@ -269,6 +327,9 @@ impl Panel {
         self.archive_error = None;
         if self.is_my_pc() {
             self.entries = my_pc_entries();
+            if let Some((key, asc)) = self.pc_sort {
+                sort_pc_entries(&mut self.entries, key, asc);
+            }
             self.prune_selection();
             return;
         }
@@ -333,6 +394,12 @@ impl Panel {
 
     /// 정렬 기준을 바꾼다. 같은 기준을 다시 고르면 오름/내림차순이 바뀐다.
     pub fn set_sort(&mut self, key: SortKey) {
+        if self.is_my_pc() {
+            if let Some(pc) = pc_column(key) {
+                self.toggle_pc_sort(pc);
+            }
+            return;
+        }
         if self.sort_key == key {
             self.sort_asc = !self.sort_asc;
         } else {
@@ -342,8 +409,64 @@ impl Panel {
         self.refresh();
     }
 
+    /// "내 PC"의 열 머리글: 처음에는 오름차순, 같은 열을 다시 누르면 내림차순.
+    pub fn toggle_pc_sort(&mut self, key: PcSort) {
+        let asc = !matches!(self.pc_sort, Some((k, true)) if k == key);
+        self.pc_sort = Some((key, asc));
+        sort_pc_entries(&mut self.entries, key, asc);
+    }
+
+    /// 지금 이 기준으로 정렬 중이면 오름차순인지를 돌려준다.
+    pub fn sort_mark(&self, key: SortKey) -> Option<bool> {
+        if self.is_my_pc() {
+            let (current, asc) = self.pc_sort?;
+            (Some(current) == pc_column(key)).then_some(asc)
+        } else {
+            (self.sort_key == key).then_some(self.sort_asc)
+        }
+    }
+
     /// 폴더로 이동한다. 성공하면 true.
     pub fn go_to(&mut self, dir: &Path) -> bool {
+        let from = self.current_dir.clone();
+        if !self.visit(dir) {
+            return false;
+        }
+        if from != self.current_dir {
+            self.history.back.push(from);
+            if self.history.back.len() > HISTORY_LIMIT {
+                self.history.back.remove(0);
+            }
+            self.history.forward.clear();
+        }
+        true
+    }
+
+    /// 이전에 보던 폴더로 간다. 사라진 폴더는 건너뛴다.
+    pub fn go_back(&mut self) -> bool {
+        while let Some(dir) = self.history.back.pop() {
+            let from = self.current_dir.clone();
+            if self.visit(&dir) {
+                self.history.forward.push(from);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn go_forward(&mut self) -> bool {
+        while let Some(dir) = self.history.forward.pop() {
+            let from = self.current_dir.clone();
+            if self.visit(&dir) {
+                self.history.back.push(from);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 기록을 남기지 않고 폴더를 연다.
+    fn visit(&mut self, dir: &Path) -> bool {
         if is_my_pc(dir) || dir.is_dir() || crate::archive::exists(dir) {
             self.current_dir = dir.to_path_buf();
             self.refresh();
@@ -396,7 +519,7 @@ fn my_pc_entries() -> Vec<Entry> {
         pc: Some(PcRow::Header),
     };
     let folders = crate::mypc::known_folders();
-    out.push(header(format!("폴더({})", folders.len())));
+    out.push(header(tf!("폴더({})", "Folders ({})", folders.len())));
     for (name, path) in folders {
         out.push(Entry {
             path,
@@ -404,12 +527,12 @@ fn my_pc_entries() -> Vec<Entry> {
             is_dir: true,
             size: 0,
             modified: None,
-            pc: Some(PcRow::Item { kind: "시스템 폴더".into(), total: None, free: None, is_drive: false }),
+            pc: Some(PcRow::Item { kind: tr("시스템 폴더", "System folder").into(), total: None, free: None, is_drive: false }),
         });
     }
     let drives = crate::mypc::drives();
     let (net, local): (Vec<_>, Vec<_>) = drives.into_iter().partition(|d| d.kind == crate::mypc::DriveKind::Network);
-    for (title, group) in [("장치 및 드라이브", local), ("네트워크 위치", net)] {
+    for (title, group) in [(tr("장치 및 드라이브", "Devices and drives"), local), (tr("네트워크 위치", "Network locations"), net)] {
         if group.is_empty() {
             continue;
         }
@@ -731,5 +854,53 @@ mod drive_tests {
     fn drive_list_includes_the_system_drive() {
         let system = std::env::var("SystemDrive").unwrap() + "\\";
         assert!(super::drive_roots().contains(&std::path::PathBuf::from(system)));
+    }
+
+    #[test]
+    fn my_pc_columns_sort_inside_each_section_both_ways() {
+        use super::{my_pc, Entry, Panel, PcRow, PcSort};
+        let row = |name: &str, total: Option<u64>| Entry {
+            path: name.into(),
+            name: name.into(),
+            is_dir: true,
+            size: 0,
+            modified: None,
+            pc: Some(match total {
+                Some(0) => PcRow::Header,
+                _ => PcRow::Item { kind: "k".into(), total, free: total, is_drive: true },
+            }),
+        };
+        let mut p = Panel::new(my_pc());
+        p.entries = vec![row("H1", Some(0)), row("b", Some(1)), row("a", Some(3)), row("H2", Some(0)), row("z", Some(2)), row("c", Some(9))];
+        let names = |p: &Panel| p.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(" ");
+
+        p.toggle_pc_sort(PcSort::Name);
+        assert_eq!(names(&p), "H1 a b H2 c z");
+        p.toggle_pc_sort(PcSort::Name);
+        assert_eq!(names(&p), "H1 b a H2 z c", "다시 누르면 역순");
+        p.toggle_pc_sort(PcSort::Total);
+        assert_eq!(names(&p), "H1 b a H2 z c");
+        p.toggle_pc_sort(PcSort::Total);
+        assert_eq!(names(&p), "H1 a b H2 c z");
+    }
+
+    #[test]
+    fn back_and_forward_walk_the_visited_folders() {
+        use super::Panel;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("qh_hist_{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let mut p = Panel::new(a.clone());
+        assert!(!p.go_back(), "처음에는 뒤로 갈 곳이 없다");
+        assert!(p.go_to(&b));
+        assert!(p.go_back());
+        assert_eq!(p.current_dir, a);
+        assert!(p.go_forward());
+        assert_eq!(p.current_dir, b);
+        assert!(p.go_back());
+        assert!(p.go_to(&root), "새로 이동하면");
+        assert!(!p.go_forward(), "앞으로 목록은 비워진다");
     }
 }

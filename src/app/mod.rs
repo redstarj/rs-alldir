@@ -1,0 +1,10 @@
+//! `App`의 동작을 기능별로 나눈 모듈.
+
+pub(crate) mod file_actions;
+pub(crate) mod menu;
+pub(crate) mod panel_ui;
+pub(crate) mod preview_ui;
+pub(crate) mod search_ui;
+pub(crate) mod settings;
+pub(crate) mod settings_window;
+pub(crate) mod shortcuts;

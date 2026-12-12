@@ -1,0 +1,417 @@
+//! 설정 창: 왼쪽에 분류, 오른쪽에 카드로 묶은 항목.
+
+use crate::lang::tr;
+use crate::app::settings::version_history;
+use crate::*;
+
+/// (페이지, 한국어 이름, 영어 이름)
+const PAGES: [(SettingsTab, &str, &str); 6] = [
+    (SettingsTab::General, "일반", "General"),
+    (SettingsTab::Look, "모양", "Appearance"),
+    (SettingsTab::Browse, "탐색", "Browsing"),
+    (SettingsTab::Search, "검색", "Search"),
+    (SettingsTab::Keys, "단축키", "Shortcuts"),
+    (SettingsTab::About, "정보", "About"),
+];
+
+/// 바꿀 수 없는 키.
+const FIXED_KEYS: [(&str, &str, &str, &str); 5] = [
+    ("복사 · 잘라내기 · 붙여넣기", "Copy · cut · paste", "Ctrl+C · X · V", "Ctrl+C · X · V"),
+    ("열기", "Open", "Enter", "Enter"),
+    ("상위 폴더", "Up one level", "Backspace", "Backspace"),
+    ("목록 이동 (Shift: 범위 선택)", "Move in list (Shift: range)", "↑ ↓ Home End", "↑ ↓ Home End"),
+    ("목록 크기", "List size", "Ctrl+휠", "Ctrl+wheel"),
+];
+
+const REPOSITORY: &str = "https://github.com/redstarj/rs-alldir";
+
+/// 켜고 끄는 스위치.
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(38.0, 20.0), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let v = ui.visuals();
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let fill = if *on { v.selection.bg_fill } else { v.widgets.inactive.bg_fill };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    ui.painter().rect_stroke(rect, 10.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
+    let knob = if *on { v.selection.stroke.color } else { v.weak_text_color() };
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 7.0, knob);
+    resp
+}
+
+/// 테마를 작은 화면 그림으로 보여 주는 단추. 시스템은 왼쪽 밝게, 오른쪽 어둡게.
+fn theme_card(ui: &mut egui::Ui, label: &str, theme: egui::ThemePreference, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(132.0, 112.0), egui::Sense::click());
+    let accent = ui.visuals().selection.bg_fill;
+    let picture = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 88.0)).shrink(4.0);
+    let paint = |clip: egui::Rect, dark: bool| {
+        let v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        let p = ui.painter().with_clip_rect(clip);
+        p.rect_filled(picture, 6.0, v.panel_fill);
+        let ink = v.weak_text_color();
+        let bar = |x: f32, y: f32, w: f32, color: egui::Color32| {
+            let min = picture.min + egui::vec2(x, y);
+            p.rect_filled(egui::Rect::from_min_size(min, egui::vec2(w, 5.0)), 2.0, color);
+        };
+        for y in [10.0, 20.0, 30.0] {
+            bar(8.0, y, 22.0, ink);
+        }
+        let body = egui::Rect::from_min_max(picture.min + egui::vec2(38.0, 8.0), picture.max - egui::vec2(6.0, 6.0));
+        p.rect_filled(body, 4.0, v.extreme_bg_color);
+        bar(46.0, 16.0, 66.0, accent);
+        bar(46.0, 30.0, 52.0, ink);
+        bar(46.0, 42.0, 40.0, ink);
+        bar(92.0, 60.0, 18.0, accent);
+    };
+    match theme {
+        egui::ThemePreference::Light => paint(picture, false),
+        egui::ThemePreference::Dark => paint(picture, true),
+        egui::ThemePreference::System => {
+            let mut left = picture;
+            left.set_right(picture.center().x);
+            let mut right = picture;
+            right.set_left(picture.center().x);
+            paint(left, false);
+            paint(right, true);
+        }
+    }
+    let v = ui.visuals();
+    let stroke = if selected {
+        egui::Stroke::new(2.0_f32, accent)
+    } else if resp.hovered() {
+        v.widgets.hovered.bg_stroke
+    } else {
+        v.widgets.noninteractive.bg_stroke
+    };
+    ui.painter().rect_stroke(rect, 8.0, stroke, egui::StrokeKind::Inside);
+    let color = if selected { v.strong_text_color() } else { v.text_color() };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().text(egui::pos2(rect.center().x, rect.bottom() - 13.0), egui::Align2::CENTER_CENTER, label, font, color);
+    resp
+}
+
+/// 제목이 붙은 카드.
+fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(10.0);
+    ui.label(egui::RichText::new(title).strong());
+    ui.add_space(2.0);
+    egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(12, 10)).corner_radius(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+/// 왼쪽에 이름과 설명, 오른쪽에 조작 단추를 둔 한 줄.
+fn row(ui: &mut egui::Ui, title: &str, description: &str, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let text_width = (ui.available_width() - 240.0).max(160.0);
+        ui.vertical(|ui| {
+            ui.set_width(text_width);
+            ui.label(title);
+            if !description.is_empty() {
+                ui.label(egui::RichText::new(description).weak().small());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+}
+
+impl App {
+    pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let screen = ctx.screen_rect().size();
+        let size = egui::vec2((screen.x - 60.0).clamp(420.0, 760.0), (screen.y - 140.0).clamp(280.0, 540.0));
+        egui::Window::new(tr("설정", "Settings"))
+            .id(egui::Id::new("settings_window"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(size.x);
+                ui.set_height(size.y);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(130.0);
+                        ui.horizontal(|ui| {
+                            let gear = winicons::glyph(ui.ctx(), winicons::SETTINGS, 18.0).color(ui.visuals().selection.bg_fill);
+                            ui.label(gear);
+                            ui.label(egui::RichText::new(tr("설정", "Settings")).heading());
+                        });
+                        ui.add_space(8.0);
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                            for (tab, ko, en) in PAGES {
+                                ui.selectable_value(&mut self.settings_tab, tab, tr(ko, en));
+                            }
+                        });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| self.settings_page(ui));
+                });
+            });
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let tab = self.settings_tab;
+        let title = PAGES.iter().find(|p| p.0 == tab).map_or("", |p| tr(p.1, p.2));
+        ui.horizontal(|ui| {
+            ui.heading(title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let close = winicons::glyph(ui.ctx(), winicons::CLOSE, 14.0);
+                if ui.add(egui::Button::new(close).frame_when_inactive(false)).on_hover_text(tr("닫기", "Close")).clicked() {
+                    self.show_settings = false;
+                }
+                if matches!(tab, SettingsTab::General | SettingsTab::Look | SettingsTab::Browse | SettingsTab::Keys)
+                    && ui.small_button(tr("이 페이지 초기화", "Reset this page")).clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.reset_settings_page(&ctx, tab);
+                }
+            });
+        });
+        egui::ScrollArea::vertical().id_salt(("settings_scroll", title)).auto_shrink(false).show(ui, |ui| match tab {
+            SettingsTab::General => self.settings_general(ui),
+            SettingsTab::Look => self.settings_look(ui),
+            SettingsTab::Browse => self.settings_browse(ui),
+            SettingsTab::Search => self.settings_search(ui),
+            SettingsTab::Keys => self.settings_keys(ui),
+            SettingsTab::About => self.settings_about(ui),
+        });
+    }
+
+    /// 페이지의 항목을 처음 값으로 되돌린다.
+    pub(crate) fn reset_settings_page(&mut self, ctx: &egui::Context, tab: SettingsTab) {
+        match tab {
+            SettingsTab::General => {
+                self.set_restore_tabs(false);
+                self.set_panel_count(DEFAULT_PANEL_COUNT);
+                self.set_preview_pos(PreviewPos::Right);
+            }
+            SettingsTab::Look => {
+                self.set_theme(ctx, egui::ThemePreference::System);
+                self.row_scale = 1.0;
+                self.set_info_pinned(false);
+                self.info_open = false;
+            }
+            SettingsTab::Browse => self.set_show_hidden(false),
+            SettingsTab::Keys => {
+                self.keys = keymap::Keymap::default();
+                self.keys_note.clear();
+                self.capturing = None;
+                self.save_keys();
+            }
+            SettingsTab::Search | SettingsTab::About => {}
+        }
+    }
+
+    fn settings_general(&mut self, ui: &mut egui::Ui) {
+        card(ui, "언어 · Language", |ui| {
+            row(ui, tr("화면 언어", "Display language"), "", |ui| {
+                for (label, english) in [("English", true), ("한국어", false)] {
+                    if ui.selectable_label(lang::english() == english, label).clicked() {
+                        self.set_language(english);
+                    }
+                }
+            });
+        });
+        card(ui, tr("시작", "Startup"), |ui| {
+            let mut restore = self.restore_tabs;
+            row(ui, tr("시작할 때 이전 탭 복원", "Restore tabs on start"), tr("끄면 항상 '내 PC'에서 시작합니다", "Off: always start at 'This PC'"), |ui| {
+                if switch(ui, &mut restore).changed() {
+                    self.set_restore_tabs(restore);
+                }
+            });
+        });
+        card(ui, tr("화면 구성", "Layout"), |ui| {
+            row(ui, tr("화면 분할", "Split view"), tr("한 번에 보는 패널 수", "Number of panels shown"), |ui| {
+                for n in (1..=4).rev() {
+                    if ui.selectable_label(self.panel_count == n, format!(" {n} ")).clicked() {
+                        self.set_panel_count(n);
+                    }
+                }
+            });
+            ui.separator();
+            row(ui, tr("미리보기 위치", "Preview position"), tr("이미지·PDF를 보여 주는 곳", "Where images and PDFs appear"), |ui| {
+                for (label, pos) in [(tr("끄기", "Off"), PreviewPos::Off), (tr("아래", "Bottom"), PreviewPos::Bottom), (tr("오른쪽", "Right"), PreviewPos::Right)] {
+                    if ui.selectable_label(self.preview_pos == pos, label).clicked() {
+                        self.set_preview_pos(pos);
+                    }
+                }
+            });
+        });
+    }
+
+    fn settings_look(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        card(ui, tr("테마", "Theme"), |ui| {
+            ui.label(egui::RichText::new(tr("시스템은 Windows 설정을 따릅니다", "System follows the Windows setting")).weak().small());
+            let current = ctx.options(|o| o.theme_preference);
+            ui.horizontal(|ui| {
+                for (label, value) in [
+                    (tr("밝게", "Light"), egui::ThemePreference::Light),
+                    (tr("어둡게", "Dark"), egui::ThemePreference::Dark),
+                    (tr("시스템", "System"), egui::ThemePreference::System),
+                ] {
+                    if theme_card(ui, label, value, current == value).clicked() {
+                        self.set_theme(&ctx, value);
+                    }
+                }
+            });
+        });
+        card(ui, tr("목록과 미리보기", "List and preview"), |ui| {
+            let percent = tf!("지금 {:.0}% · 목록에서 Ctrl+휠로도 바꿉니다", "Now {:.0}% · also Ctrl+wheel over the list", self.row_scale * 100.0);
+            row(ui, tr("목록 크기", "List size"), &percent, |ui| {
+                ui.add(egui::Slider::new(&mut self.row_scale, views::MIN_SCALE..=views::MAX_SCALE).show_value(false));
+            });
+            ui.separator();
+            let mut pinned = self.info_pinned;
+            row(ui, tr("상세 정보 항상 펼치기", "Always expand details"), tr("미리보기 아래의 파일 정보", "File information below the preview"), |ui| {
+                if switch(ui, &mut pinned).changed() {
+                    self.set_info_pinned(pinned);
+                    if !pinned {
+                        self.info_open = false;
+                    }
+                }
+            });
+        });
+    }
+
+    fn settings_browse(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("표시할 항목", "Items to show"), |ui| {
+            let mut hidden = self.show_hidden;
+            row(ui, tr("숨김·시스템 파일 보기", "Show hidden and system files"), tr("Windows가 숨김으로 표시한 항목", "Items that Windows marks as hidden"), |ui| {
+                if switch(ui, &mut hidden).changed() {
+                    self.set_show_hidden(hidden);
+                }
+            });
+        });
+    }
+
+    fn settings_search(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("검색할 곳", "Where to search"), |ui| {
+            ui.label(egui::RichText::new(tr("사용자 폴더는 항상 포함합니다. 더 넣을 드라이브를 켜세요.", "Your user folder is always included. Turn on extra drives.")).weak().small());
+            for d in mypc::drives() {
+                if !matches!(d.kind, mypc::DriveKind::Local | mypc::DriveKind::Removable) {
+                    continue;
+                }
+                ui.separator();
+                let mut on = self.index_drives.contains(&d.root);
+                row(ui, &d.display_name(), "", |ui| {
+                    if switch(ui, &mut on).changed() {
+                        self.set_index_drive(d.root.clone(), on);
+                    }
+                });
+            }
+        });
+        card(ui, tr("색인", "Index"), |ui| {
+            let state = if self.indexing_done { tr("색인 완료", "Index ready") } else { tr("색인 중…", "Indexing…") };
+            let status = tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count);
+            row(ui, tr("색인 상태", "Index status"), &status, |ui| {
+                if ui.button(tr("지금 다시 색인", "Reindex now")).clicked() {
+                    self.reindex();
+                }
+            });
+            ui.label(egui::RichText::new(tr("추가한 드라이브의 변경은 다시 색인할 때 반영됩니다.", "Changes on extra drives appear after reindexing.")).weak().small());
+            ui.separator();
+            row(ui, tr("색인 최대 개수", "Index limit"), tr("늘리면 메모리를 더 씁니다 (100만 개에 대략 수백 MB)", "A higher limit uses more memory (about several hundred MB per million)"), |ui| {
+                for (label, limit) in [(tr("300만", "3M"), 3_000_000), (tr("150만", "1.5M"), 1_500_000), (tr("60만", "600K"), indexer::MAX_INDEXED_FILES)] {
+                    if ui.selectable_label(self.index_limit == limit, label).clicked() && self.index_limit != limit {
+                        self.set_index_limit(limit);
+                    }
+                }
+            });
+        });
+        card(ui, tr("검색에서 뺄 폴더", "Folders excluded from search"), |ui| {
+            ui.label(egui::RichText::new(tr("폴더 이름(예: backup)이나 전체 경로를 넣습니다.", "Enter a folder name (e.g. backup) or a full path.")).weak().small());
+            let mut remove = None;
+            for rule in &self.excluded {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text(tr("다시 검색에 넣기", "Include in search again")).clicked() {
+                        remove = Some(rule.clone());
+                    }
+                    ui.label(rule);
+                });
+            }
+            if let Some(rule) = remove {
+                self.set_excluded(&rule, false);
+            }
+            let mut add = None;
+            ui.horizontal(|ui| {
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.exclude_input).desired_width(240.0));
+                self.exclude_box_id = Some(resp.id);
+                let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(tr("추가", "Add")).clicked() || entered {
+                    add = Some(std::mem::take(&mut self.exclude_input));
+                }
+                if ui.button(tr("폴더 고르기…", "Choose folder…")).clicked() {
+                    add = rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().into_owned());
+                }
+            });
+            if let Some(rule) = add {
+                self.set_excluded(&rule, true);
+            }
+            ui.add_space(4.0);
+            ui.collapsing(tr("항상 빼는 폴더 (프로그램이 쉬지 않고 쓰는 곳)", "Always excluded (folders that programs write constantly)"), |ui| {
+                ui.label(egui::RichText::new(indexer::SKIP_DIRS.join(", ")).weak());
+                ui.label(egui::RichText::new(tr("추가 드라이브에서는 맨 위의 Windows 폴더도 뺍니다.", "On extra drives the top-level Windows folder is excluded too.")).weak());
+            });
+        });
+    }
+
+    fn settings_keys(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("바꿀 수 있는 단축키", "Shortcuts you can change"), |ui| {
+            ui.label(egui::RichText::new(tr("키 단추를 누른 뒤 새 키를 누릅니다. Esc는 취소, ×는 지우기.", "Click a key button, then press the new key. Esc cancels, × clears.")).weak().small());
+            if !self.keys_note.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, &self.keys_note);
+            }
+            for &(cmd, _, ko, en) in keymap::ALL.iter() {
+                let name = tr(ko, en);
+                ui.separator();
+                let waiting = self.capturing == Some(cmd);
+                let current = self.keys.label(cmd);
+                let text = if waiting {
+                    tr("키를 누르세요…", "Press a key…").to_string()
+                } else if current.is_empty() {
+                    tr("설정 안 됨", "Not set").to_string()
+                } else {
+                    current
+                };
+                row(ui, name, "", |ui| {
+                    if ui.small_button("×").on_hover_text(tr("단축키 지우기", "Clear shortcut")).clicked() {
+                        self.keys.set(cmd, None);
+                        self.save_keys();
+                    }
+                    if ui.selectable_label(waiting, egui::RichText::new(text).monospace()).clicked() {
+                        self.capturing = Some(cmd);
+                        self.keys_note.clear();
+                    }
+                });
+            }
+        });
+        card(ui, tr("고정된 키", "Fixed keys"), |ui| {
+            for (i, &(name, name_en, keys, keys_en)) in FIXED_KEYS.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                row(ui, tr(name, name_en), "", |ui| {
+                    ui.label(egui::RichText::new(tr(keys, keys_en)).monospace());
+                });
+            }
+        });
+    }
+
+    fn settings_about(&mut self, ui: &mut egui::Ui) {
+        card(ui, "R.S AllDir", |ui| {
+            ui.label(tf!("버전 {}", "Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label(tr("멀티 패널·탭 파일 탐색기 + 이미지/PDF 미리보기 + 즉시 파일 검색", "Multi-panel, tabbed file explorer + image/PDF preview + instant file search"));
+            ui.label(tr("라이선스: MIT + Commons Clause (무료 사용, 판매 금지)", "License: MIT + Commons Clause (free to use, not to be sold)"));
+            ui.hyperlink_to(tr("소스 코드와 새 버전 (GitHub)", "Source code and new versions (GitHub)"), REPOSITORY);
+        });
+        card(ui, tr("버전 기록", "Version history"), |ui| version_history(ui));
+    }
+}

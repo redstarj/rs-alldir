@@ -3,6 +3,7 @@
 //! 압축 파일 안의 위치는 `C:\a.zip|폴더/하위` 모양의 가상 경로로 나타낸다.
 //! `|`는 윈도우 파일 이름에 쓸 수 없는 글자라 실제 경로와 겹치지 않는다.
 
+use crate::lang::tr;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
@@ -15,6 +16,15 @@ pub const SEP: char = '|';
 /// 암호가 필요할 때 / 틀렸을 때의 오류 문구 (화면에 그대로 보인다).
 pub const PW_REQUIRED: &str = "암호가 필요합니다";
 pub const PW_WRONG: &str = "암호가 틀렸습니다";
+
+/// 화면에 보여 줄 문구. 암호 오류는 위의 고정 값으로 주고받으므로 여기서 옮긴다.
+pub fn message(e: &str) -> String {
+    match e {
+        PW_REQUIRED => tr(PW_REQUIRED, "A password is required").to_string(),
+        PW_WRONG => tr(PW_WRONG, "Wrong password").to_string(),
+        _ => e.to_string(),
+    }
+}
 
 /// 오류가 암호 문제인지.
 pub fn is_password_error(e: &str) -> bool {
@@ -148,7 +158,7 @@ fn sz_err(e: sevenz_rust2::Error, has_pw: bool) -> String {
     match e {
         sevenz_rust2::Error::PasswordRequired => PW_REQUIRED.to_string(),
         sevenz_rust2::Error::MaybeBadPassword(_) => if has_pw { PW_WRONG } else { PW_REQUIRED }.to_string(),
-        other => format!("7z 파일을 읽을 수 없습니다: {other}"),
+        other => tf!("7z 파일을 읽을 수 없습니다: {other}", "Cannot read the 7z file: {other}"),
     }
 }
 
@@ -159,8 +169,8 @@ fn open_7z(zip: &Path) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
 }
 
 fn open_zip(zip: &Path) -> Result<zip::ZipArchive<File>, String> {
-    let f = File::open(zip).map_err(|e| format!("압축 파일을 열 수 없습니다: {e}"))?;
-    zip::ZipArchive::new(f).map_err(|e| format!("올바른 zip 파일이 아닙니다: {e}"))
+    let f = File::open(zip).map_err(|e| tf!("압축 파일을 열 수 없습니다: {e}", "Cannot open the archive: {e}"))?;
+    zip::ZipArchive::new(f).map_err(|e| tf!("올바른 zip 파일이 아닙니다: {e}", "Not a valid zip file: {e}"))
 }
 
 /// 압축 파일의 항목 목록 (암호 확인 전).
@@ -254,7 +264,7 @@ fn visit(
                 let mut f = match opened {
                     Ok(f) => f,
                     Err(zip::result::ZipError::InvalidPassword) => return Err(PW_WRONG.to_string()),
-                    Err(e) => return Err(wrap(r, format!("읽기 실패: {e}"))),
+                    Err(e) => return Err(wrap(r, tf!("읽기 실패: {e}", "Read failed: {e}"))),
                 };
                 sink(r, &mut f).map_err(|e| wrap(r, e))?;
             }
@@ -356,18 +366,18 @@ pub fn read(zip: &Path, inner: &str, max: u64) -> Result<Vec<u8>, String> {
     let inner = clean_inner(inner);
     let raws = scan_checked(zip)?;
     let Some(e) = raws.iter().find(|e| e.path == inner && !e.is_dir) else {
-        return Err(format!("압축 파일 안에 없습니다: {inner}"));
+        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"));
     };
     if e.size > max {
-        return Err(format!("파일이 너무 큽니다 ({} MB 넘음)", max / 1_000_000));
+        return Err(tf!("파일이 너무 큽니다 ({} MB 넘음)", "The file is too large (over {} MB)", max / 1_000_000));
     }
     let mut buf = Vec::new();
     let mut sink = |_: &Raw, rd: &mut dyn Read| -> Result<(), String> {
-        rd.take(max + 1).read_to_end(&mut buf).map(|_| ()).map_err(|e| format!("압축 해제 실패: {e}"))
+        rd.take(max + 1).read_to_end(&mut buf).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"))
     };
     visit(zip, &raws, &|r| r.path == inner, &mut sink)?;
     if buf.len() as u64 > max {
-        return Err("파일이 너무 큽니다".to_string());
+        return Err(tr("파일이 너무 큽니다", "The file is too large").to_string());
     }
     Ok(buf)
 }
@@ -435,22 +445,22 @@ pub fn extract_to(zip: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, S
     let is_file = raws.iter().any(|e| e.path == inner && !e.is_dir);
     let name = match inner.rsplit('/').next() {
         Some(n) if !n.is_empty() => n.to_string(),
-        _ => zip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "압축풀기".into()),
+        _ => zip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| tr("압축풀기", "extracted").into()),
     };
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
     let under = |e: &Raw| e.path.starts_with(prefix.as_str()) || e.path == inner;
     if !is_file && !inner.is_empty() && !raws.iter().any(|e| under(e)) {
-        return Err(format!("압축 파일 안에 없습니다: {inner}"));
+        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"));
     }
     let dest = crate::fileops::resolve_conflict(dest_dir, &name);
     let result = (|| -> Result<(), String> {
         if !is_file {
-            std::fs::create_dir_all(&dest).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
+            std::fs::create_dir_all(&dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
             for e in raws.iter().filter(|e| e.is_dir && e.path.starts_with(prefix.as_str())) {
                 let rel = &e.path[prefix.len()..];
                 if !rel.is_empty() {
                     let t = rel.split('/').fold(dest.clone(), |p, c| p.join(c));
-                    std::fs::create_dir_all(t).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
+                    std::fs::create_dir_all(t).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
                 }
             }
         }
@@ -461,12 +471,12 @@ pub fn extract_to(zip: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, S
                 let rel = &r.path[prefix.len()..];
                 let t = rel.split('/').fold(dest.clone(), |p, c| p.join(c));
                 if let Some(parent) = t.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
+                    std::fs::create_dir_all(parent).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
                 }
                 t
             };
-            let mut out = File::create(&target).map_err(|e| format!("파일 만들기 실패: {e}"))?;
-            std::io::copy(rd, &mut out).map(|_| ()).map_err(|e| format!("압축 해제 실패: {e}"))
+            let mut out = File::create(&target).map_err(|e| tf!("파일 만들기 실패: {e}", "Could not create file: {e}"))?;
+            std::io::copy(rd, &mut out).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"))
         };
         visit(zip, &raws, &|r| if is_file { r.path == inner } else { r.path.starts_with(prefix.as_str()) }, &mut sink)
     })();

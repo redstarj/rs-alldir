@@ -37,24 +37,43 @@ fn system_fonts() -> Vec<PathBuf> {
 
 /// 한글 글꼴을 egui에 등록하고, 사용한 파일 경로를 돌려준다.
 pub fn install(ctx: &egui::Context, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let (path, data) = dirs
+    let korean = dirs
         .iter()
         .flat_map(|d| fonts_in(d))
         .chain(system_fonts())
         .find_map(|p| {
             let data = std::fs::read(&p).ok()?;
             looks_like_font(&data).then_some((p, data))
-        })?;
+        });
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "korean".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_owned(data)),
-    );
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(family).or_default().push("korean".to_owned());
-    }
+    let path = korean.map(|(path, data)| {
+        fonts.font_data.insert("korean".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("korean".to_owned());
+        }
+        path
+    });
+    add_icon_font(&mut fonts);
     ctx.set_fonts(fonts);
-    Some(path)
+    path
+}
+
+/// Windows 11(Segoe Fluent Icons) 또는 10(Segoe MDL2 Assets)의 아이콘 글꼴을 따로 둔 모음에 넣는다.
+fn add_icon_font(fonts: &mut egui::FontDefinitions) {
+    let Some(windir) = std::env::var_os("WINDIR") else {
+        return;
+    };
+    let dir = PathBuf::from(windir).join("Fonts");
+    let Some(data) = ["SegoeIcons.ttf", "segmdl2.ttf"]
+        .iter()
+        .find_map(|name| std::fs::read(dir.join(name)).ok().filter(|d| looks_like_font(d)))
+    else {
+        return;
+    };
+    fonts.font_data.insert(crate::winicons::FAMILY.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+    let mut list = vec![crate::winicons::FAMILY.to_owned()];
+    list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+    fonts.families.insert(egui::FontFamily::Name(crate::winicons::FAMILY.into()), list);
 }
 
 #[cfg(test)]
