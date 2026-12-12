@@ -1,0 +1,35 @@
+[package]
+name = "rs-alldir"
+version = "0.6.0"
+edition = "2021"
+description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
+license-file = "LICENSE"
+
+[dependencies]
+# 일부 AMD OpenGL 드라이버(atig6pxx.dll)에서 시작 직후 충돌해 wgpu(DirectX/Vulkan)를 쓴다.
+eframe = { version = "0.32", features = ["wgpu"] }
+egui = "0.32"
+walkdir = "2"
+image = "0.25"
+lopdf = "0.38"
+chrono = "0.4"
+dirs = "6"
+pdfium-render = "0.8"
+trash = "5"
+rfd = "0.16"
+notify = "8"
+# 압축 파일(zip) 읽기. 기본 기능은 끄고 deflate만 쓴다 (가볍게).
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
+# 한글 윈도우에서 만든 zip의 CP949 파일 이름을 읽는다.
+encoding_rs = "0.8"
+# 7z 읽기 (순수 Rust, 암호 지원)
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256"] }
+
+[build-dependencies]
+# 실행 파일(exe)에 아이콘 리소스를 넣는다 (Windows에서만 쓰인다).
+embed-resource = "3"
+
+[profile.release]
+opt-level = 2
+# 실행 파일에서 빌드한 PC의 경로가 든 심볼을 뺀다.
+strip = true
