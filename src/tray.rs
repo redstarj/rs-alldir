@@ -3,6 +3,7 @@
 //! 창을 숨기면 eframe은 화면을 갱신하지 않는다. 그래서 트레이는 자기 스레드에서 메시지를 받고,
 //! 앱 창을 Windows API로 직접 띄운 다음 무슨 일이 있었는지 알려 준다.
 
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -115,6 +116,33 @@ pub fn hide_window(main: isize) {
 /// 창을 트레이로 숨긴 상태인지.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+thread_local! {
+    /// 붙여넣기 키를 눌렀다. egui는 클립보드에 글자가 없으면(파일만 있으면) Ctrl+V를 버리므로 따로 알린다.
+    static PASTE_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static MODIFIERS: std::cell::Cell<ModifiersState> = const { std::cell::Cell::new(ModifiersState::empty()) };
+}
+
+/// Ctrl+V 또는 Shift+Insert. 한글 자판처럼 글자 키가 라틴 문자가 아니면 자리로 본다.
+fn is_paste_key(physical: PhysicalKey, logical: &Key, mods: ModifiersState) -> bool {
+    let v = match logical {
+        Key::Character(c) if c.is_ascii() => c.eq_ignore_ascii_case("v"),
+        _ => physical == PhysicalKey::Code(KeyCode::KeyV),
+    };
+    (mods.control_key() && !mods.alt_key() && v) || (mods.shift_key() && !mods.control_key() && physical == PhysicalKey::Code(KeyCode::Insert))
+}
+
+pub fn note_paste_key() {
+    PASTE_KEY.with(|p| p.set(true));
+}
+
+/// 눌렸으면 한 번만 true.
+pub fn take_paste_key() -> bool {
+    PASTE_KEY.with(|p| p.replace(false))
+}
+
 /// eframe 0.32는 숨은 창에 다시 그리기를 요청하면 화면이 올 때까지 쉬지 않고 돈다
 /// (CPU 코어 하나를 계속 쓴다). 숨어 있는 동안에는 일이 올 때까지 재운다.
 pub struct SleepWhileHidden<A>(pub A);
@@ -130,6 +158,15 @@ impl<T: 'static, A: ApplicationHandler<T>> ApplicationHandler<T> for SleepWhileH
         self.0.user_event(event_loop, event);
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(m) => MODIFIERS.with(|state| state.set(m.state())),
+            WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } if key.state.is_pressed() && !key.repeat => {
+                if is_paste_key(key.physical_key, &key.logical_key, MODIFIERS.with(|state| state.get())) {
+                    note_paste_key();
+                }
+            }
+            _ => {}
+        }
         self.0.window_event(event_loop, id, event);
     }
     fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
@@ -591,5 +628,24 @@ mod tests {
         assert!(autostart_enabled());
         set_autostart(false).unwrap();
         assert!(!autostart_enabled());
+    }
+}
+
+#[cfg(test)]
+mod paste_key_tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_v_and_shift_insert_are_paste_keys_on_any_layout() {
+        let v = PhysicalKey::Code(KeyCode::KeyV);
+        let insert = PhysicalKey::Code(KeyCode::Insert);
+        let ch = |c: &str| Key::Character(c.into());
+        let other = Key::Named(winit::keyboard::NamedKey::Insert);
+        assert!(is_paste_key(v, &ch("v"), ModifiersState::CONTROL));
+        assert!(is_paste_key(v, &ch("ㅍ"), ModifiersState::CONTROL));
+        assert!(is_paste_key(insert, &other, ModifiersState::SHIFT));
+        assert!(!is_paste_key(v, &ch("v"), ModifiersState::empty()));
+        assert!(!is_paste_key(v, &ch("v"), ModifiersState::CONTROL | ModifiersState::ALT), "AltGr");
+        assert!(!is_paste_key(v, &ch("k"), ModifiersState::CONTROL), "다른 라틴 자판");
     }
 }

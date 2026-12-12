@@ -2,6 +2,7 @@
 
 use crate::lang::tr;
 use crate::panel::PcSort;
+use crate::app::context_menu::{folder_menu, item_menu, ItemMenu, MenuCmd};
 use crate::*;
 
 pub(crate) const PC_COLS: f32 = 270.0;
@@ -678,20 +679,14 @@ impl App {
                         let inside_arc = self.panels[idx].is_archive();
                         let can_other = self.panel_count >= 2;
                         let mut picked: Option<ExtractTo> = None;
-                        let mut edit: Option<EditCmd> = None;
-                        let enabled = |c| {
-                            if c == EditCmd::Paste || c == EditCmd::SelectAll {
-                                true
-                            } else {
-                                self.panels[idx].selection.iter().any(|_| true)
-                                    && (c != EditCmd::Rename || self.panels[idx].selection.len() == 1)
-                                    && !self.panels[idx].is_my_pc()
-                            }
+                        let mut chosen: Option<MenuCmd> = None;
+                        let menu = ItemMenu {
+                            is_dir: entry.is_dir,
+                            inside_archive: inside_arc,
+                            my_pc: self.panels[idx].is_my_pc(),
+                            selected: self.panels[idx].selection.len(),
+                            can_paste: self.clipboard.is_some(),
                         };
-                        let on: Vec<bool> = [EditCmd::Copy, EditCmd::Cut, EditCmd::Paste, EditCmd::Rename, EditCmd::Delete, EditCmd::SelectAll]
-                            .into_iter()
-                            .map(enabled)
-                            .collect();
                         resp.context_menu(|ui| {
                             if is_arc_file || inside_arc {
                                 let (here, other, pick) = if is_arc_file {
@@ -710,31 +705,13 @@ impl App {
                                 }
                                 ui.separator();
                             }
-                            for (i, (cmd, label)) in [
-                                (EditCmd::Copy, tr("복사", "Copy")),
-                                (EditCmd::Cut, tr("잘라내기", "Cut")),
-                                (EditCmd::Paste, tr("붙여넣기", "Paste")),
-                                (EditCmd::Rename, tr("이름 변경", "Rename")),
-                                (EditCmd::Delete, tr("삭제", "Delete")),
-                                (EditCmd::SelectAll, tr("모두 선택", "Select all")),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                if i == 3 || i == 5 {
-                                    ui.separator();
-                                }
-                                if ui.add_enabled(on[i], egui::Button::new(label)).clicked() {
-                                    edit = Some(cmd);
-                                }
-                            }
-                            if picked.is_some() || edit.is_some() {
+                            item_menu(ui, &menu, &mut chosen);
+                            if picked.is_some() {
                                 ui.close();
                             }
                         });
-                        if let Some(cmd) = edit {
-                            self.active_panel = idx;
-                            self.run_edit(ui.ctx(), cmd);
+                        if let Some(cmd) = chosen {
+                            self.run_menu(ui.ctx(), idx, Some(entry.path.clone()), cmd);
                         }
                         if let Some(to) = picked {
                             let srcs: Vec<PathBuf> = if is_arc_file {
@@ -792,6 +769,14 @@ impl App {
                     }
                 });
             self.scroll_off[idx] = scrolled.state.offset.y;
+            // 목록 아래의 빈 곳.
+            let inner = scrolled.inner_rect;
+            let used = (row_total as f32 * step - scrolled.state.offset.y).max(0.0);
+            if used < inner.height() {
+                let blank = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.top() + used), inner.max);
+                let background = ui.interact(blank, ui.id().with(("list_blank", idx)), egui::Sense::click());
+                self.folder_context_menu(ui.ctx(), idx, &background);
+            }
         });
         self.panel_rects[idx] = group_resp.response.rect;
         if hover_drop {
@@ -910,5 +895,27 @@ impl App {
             tf!("외부에서 가져오기: {}개 완료, 실패 {}개 — {}", "Import: {} done, {} failed — {}", ok, errs.len(), errs[0])
         });
         self.refresh_all_panels();
+    }
+}
+
+impl App {
+    /// 목록의 빈 곳: 누르면 선택을 풀고, 우클릭하면 폴더 메뉴.
+    fn folder_context_menu(&mut self, ctx: &egui::Context, idx: usize, resp: &egui::Response) {
+        if resp.clicked() || resp.secondary_clicked() {
+            self.active_panel = idx;
+            self.panels[idx].clear_selection();
+        }
+        let menu = ItemMenu {
+            is_dir: true,
+            inside_archive: self.panels[idx].is_archive(),
+            my_pc: self.panels[idx].is_my_pc(),
+            selected: 0,
+            can_paste: self.clipboard.is_some(),
+        };
+        let mut chosen = None;
+        resp.context_menu(|ui| folder_menu(ui, &menu, &mut chosen));
+        if let Some(cmd) = chosen {
+            self.run_menu(ctx, idx, None, cmd);
+        }
     }
 }

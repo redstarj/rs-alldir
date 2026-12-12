@@ -29,6 +29,8 @@ impl App {
                 }
             }
         }
+        // 입력 칸에 막혀도 남지 않도록 여기서 가져간다.
+        let paste_key = tray::take_paste_key();
         // 버튼을 클릭해도 포커스가 잡히므로, 검색창·주소창에 글자를 입력 중일 때만 막는다.
         if ctx.memory(|m| m.focused()).is_some_and(|f| {
             self.search_box_id == Some(f) || self.exclude_box_id == Some(f) || self.find_box_id == Some(f) || self.path_box_ids.contains(&Some(f))
@@ -79,7 +81,7 @@ impl App {
                 egui::Event::Paste(_) => Some(Act::Paste),
                 _ => None,
             });
-            clip.or_else(|| {
+            clip.or(paste_key.then_some(Act::Paste)).or_else(|| {
                 // 방향키·Home/End·PageUp/Down: 행 이동 (Ctrl/Alt와 함께면 다른 단축키)
                 if !i.modifiers.command && !i.modifiers.alt {
                     let page = self.page_rows() as isize;
@@ -158,8 +160,8 @@ impl App {
                 }
             }
             Some(Act::Rename) => self.run_edit(ctx, EditCmd::Rename),
-            Some(Act::Copy) => self.set_clipboard(ctx, ClipboardKind::Copy),
-            Some(Act::Cut) => self.set_clipboard(ctx, ClipboardKind::Cut),
+            Some(Act::Copy) => self.set_clipboard(ClipboardKind::Copy),
+            Some(Act::Cut) => self.set_clipboard(ClipboardKind::Cut),
             Some(Act::Paste) => self.do_paste(),
             Some(Act::NewTab) => {
                 let i = self.active_panel;

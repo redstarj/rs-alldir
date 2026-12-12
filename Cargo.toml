@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
 license-file = "LICENSE"
@@ -28,6 +28,23 @@ zip = { version = "2", default-features = false, features = ["deflate", "aes-cry
 encoding_rs = "0.8"
 # 7z 읽기 (순수 Rust, 암호 지원)
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256"] }
+
+# 우클릭의 Windows 탐색기 메뉴, 속성 창, 바로가기.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.61"
 
 [build-dependencies]
 # 실행 파일(exe)에 아이콘 리소스를 넣는다 (Windows에서만 쓰인다).

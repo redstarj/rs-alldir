@@ -52,7 +52,7 @@ impl App {
             },
             Page {
                 title: tr("파일 작업", "Working with files"),
-                lead: tr("탐색기와 같은 방식으로 고르고 옮깁니다. 우클릭 메뉴에도 같은 명령이 있습니다.", "Select and move files as in Explorer. The right-click menu has the same commands."),
+                lead: tr("탐색기와 같은 방식으로 고르고 옮깁니다. 파일이나 빈 곳을 우클릭하면 메뉴가 나오고, 'Windows 메뉴 더 보기'는 탐색기 메뉴를 그대로 띄웁니다. 복사·붙여넣기는 탐색기와도 통합니다.", "Select and move files as in Explorer. Right-click a file or empty space; 'More Windows options' opens the Explorer menu. Copy and paste work with Explorer too."),
                 pictures: &[],
                 rows: vec![
                     row(tr("Ctrl+클릭 · Shift+클릭", "Ctrl+click · Shift+click"), tr("하나씩 고르기 · 범위 고르기", "Pick one by one · pick a range")),

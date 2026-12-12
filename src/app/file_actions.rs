@@ -1,6 +1,7 @@
 //! 파일 작업: 클립보드, 복사·이동·삭제, 압축 풀기.
 
 use crate::lang::tr;
+use crate::clipboard;
 use crate::*;
 
 impl App {
@@ -40,10 +41,10 @@ impl App {
         }
     }
 
-    pub(crate) fn run_edit(&mut self, ctx: &egui::Context, cmd: EditCmd) {
+    pub(crate) fn run_edit(&mut self, _ctx: &egui::Context, cmd: EditCmd) {
         match cmd {
-            EditCmd::Copy => self.set_clipboard(ctx, ClipboardKind::Copy),
-            EditCmd::Cut => self.set_clipboard(ctx, ClipboardKind::Cut),
+            EditCmd::Copy => self.set_clipboard(ClipboardKind::Copy),
+            EditCmd::Cut => self.set_clipboard(ClipboardKind::Cut),
             EditCmd::Paste => self.do_paste(),
             EditCmd::Delete => {
                 let targets = self.selection_paths();
@@ -222,25 +223,37 @@ impl App {
         self.panels[self.active_panel].current_dir.clone()
     }
 
-    /// 앱 클립보드에 담는다. OS 클립보드에도 경로 글자를 넣어야
-    /// Ctrl+V 때 egui가 Paste 이벤트를 보낸다.
-    pub(crate) fn set_clipboard(&mut self, ctx: &egui::Context, kind: ClipboardKind) {
+    /// 선택한 것을 Windows 클립보드에 담는다. 탐색기에도 붙여넣을 수 있다.
+    /// 압축 파일 안의 항목은 진짜 파일이 아니라서 경로 글자만 넣고, 파일은 앱만 기억한다.
+    pub(crate) fn set_clipboard(&mut self, kind: ClipboardKind) {
         let srcs = self.selection_paths();
         if srcs.is_empty() {
             return;
         }
-        ctx.copy_text(
-            srcs.iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        self.fileop_msg = Some(if kind == ClipboardKind::Copy {
-            tf!("복사했습니다: {}개", "Copied {} item(s)", srcs.len())
-        } else {
-            tf!("잘라냈습니다: {}개", "Cut {} item(s)", srcs.len())
+        let text = srcs.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n");
+        let real = srcs.iter().all(|p| crate::archive::split(p).is_none());
+        let files = real.then(|| clipboard::Files { paths: srcs.clone(), cut: kind == ClipboardKind::Cut });
+        let written = clipboard::write(files.as_ref(), &text);
+        self.clip_seq = clipboard::sequence();
+        self.fileop_msg = Some(match written {
+            Err(_) => tr("Windows 클립보드에 넣지 못했습니다. 이 프로그램 안에서만 붙여넣을 수 있습니다.", "Could not use the Windows clipboard; paste works only inside this program.").to_string(),
+            Ok(()) if kind == ClipboardKind::Copy => tf!("복사했습니다: {}개", "Copied {} item(s)", srcs.len()),
+            Ok(()) => tf!("잘라냈습니다: {}개", "Cut {} item(s)", srcs.len()),
         });
         self.clipboard = Some(ClipboardItem { kind, srcs });
+    }
+
+    /// 다른 프로그램(탐색기 등)이 클립보드를 바꿨으면 따라간다.
+    /// 지금 내용을 모르면 false (다른 프로그램이 붙잡고 있음). 다음에 다시 본다.
+    pub(crate) fn sync_clipboard(&mut self) -> bool {
+        let seq = clipboard::sequence();
+        if seq == self.clip_seq {
+            return true;
+        }
+        let Ok(files) = clipboard::read() else { return false };
+        self.clip_seq = seq;
+        self.clipboard = files.map(|f| ClipboardItem { kind: if f.cut { ClipboardKind::Cut } else { ClipboardKind::Copy }, srcs: f.paths });
+        true
     }
 
     /// 선택한 파일들(하나 또는 여러 개)을 대상 폴더로 복사한다.
@@ -331,6 +344,11 @@ impl App {
     /// 클립보드 붙여넣기: 복사면 복사, 잘라내기면 이동. 대상은 선택 파일의 부모 폴더.
     /// 클립보드에 여러 개가 있으면 전부 붙여넣는다.
     pub(crate) fn do_paste(&mut self) {
+        // 읽지 못한 채 예전 항목을 붙이면 엉뚱한 파일이 옮겨질 수 있다.
+        if !self.sync_clipboard() {
+            self.fileop_msg = Some(tr("클립보드를 읽지 못했습니다. 잠시 뒤에 다시 붙여넣으세요.", "Could not read the clipboard. Paste again in a moment.").to_string());
+            return;
+        }
         let Some(cb) = self.clipboard.clone() else {
             self.fileop_msg = Some(tr("붙여넣을 파일이 없습니다 (먼저 Ctrl+C / Ctrl+X).", "Nothing to paste (press Ctrl+C or Ctrl+X first).").to_string());
             return;
@@ -384,7 +402,10 @@ impl App {
                     tf!("붙여넣기(이동) 완료: {}개, 실패 {}개 — {}", "Pasted (move) {}, failed {} — {}", ok, errs.len(), errs[0])
                 });
                 if errs.is_empty() {
+                    // 옮긴 파일은 더 붙여넣을 수 없다. 탐색기처럼 클립보드를 비운다.
                     self.clipboard = None;
+                    let _ = clipboard::write(None, "");
+                    self.clip_seq = clipboard::sequence();
                 }
                 self.clear_selection_paths(
                     &moved.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),

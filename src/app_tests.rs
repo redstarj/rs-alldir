@@ -6,6 +6,7 @@ use eframe::egui;
 
 use super::*;
 use crate::fileops;
+use crate::app::context_menu::MenuCmd;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -2310,4 +2311,192 @@ fn every_guide_picture_can_be_read() {
         let image = image::load_from_memory(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(image.width() >= 600 && image.height() >= 500, "{name}");
     }
+}
+
+/// 화면에서 `name` 글자를 찾아 오른쪽 클릭하고, 그 뒤에 보이는 글자를 돌려준다. `None`이면 빈 곳.
+fn right_click(app: &mut App, ctx: &egui::Context, name: Option<&str>) -> Vec<String> {
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| app.run_frame(ctx));
+        out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)), _ => None }).collect()
+    }
+    for _ in 0..3 {
+        frame(app, ctx, vec![]);
+    }
+    let at = match name {
+        Some(name) => frame(app, ctx, vec![]).iter().find(|(t, _)| t == name).expect("row").1 + egui::vec2(5.0, 5.0),
+        None => app.panel_rects[0].center_bottom() - egui::vec2(0.0, 60.0),
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+    frame(app, ctx, vec![egui::Event::PointerMoved(at), button(true)]);
+    frame(app, ctx, vec![button(false)]);
+    frame(app, ctx, vec![]);
+    frame(app, ctx, vec![]).into_iter().map(|t| t.0).collect()
+}
+
+fn has(texts: &[String], label: &str) -> bool {
+    texts.iter().any(|t| t == label)
+}
+
+#[test]
+fn right_click_on_a_file_offers_the_explorer_basics() {
+    let home = kb_home("menu_file");
+    let (mut app, ctx) = app(&home);
+    let menu = right_click(&mut app, &ctx, Some("b.txt"));
+    for label in ["열기", "연결 프로그램", "탐색기에서 보기", "복사", "잘라내기", "붙여넣기", "경로 복사", "바로가기 만들기", "zip으로 압축", "이름 변경", "삭제", "속성", "Windows 메뉴 더 보기"] {
+        assert!(has(&menu, label), "{label}: {menu:?}");
+    }
+    assert!(!has(&menu, "새 탭에서 열기"), "파일은 탭으로 열지 않는다");
+    assert_eq!(app.panels[0].selection, vec![home.join("b.txt")]);
+}
+
+#[test]
+fn right_click_on_a_folder_offers_a_new_tab() {
+    let home = kb_home("menu_dir");
+    std::fs::create_dir_all(home.join("zzdir")).unwrap();
+    let (mut app, ctx) = app(&home);
+    let menu = right_click(&mut app, &ctx, Some("zzdir"));
+    assert!(has(&menu, "새 탭에서 열기") && !has(&menu, "연결 프로그램"), "{menu:?}");
+}
+
+#[test]
+fn right_click_on_empty_space_offers_folder_commands() {
+    let home = kb_home("menu_empty");
+    let (mut app, ctx) = app(&home);
+    app.panels[0].click_select(&home.join("b.txt"), false, false);
+    let menu = right_click(&mut app, &ctx, None);
+    for label in ["새 폴더", "새 텍스트 파일", "붙여넣기", "새로 고침", "모두 선택", "터미널 열기", "속성", "Windows 메뉴 더 보기"] {
+        assert!(has(&menu, label), "{label}: {menu:?}");
+    }
+    assert!(!has(&menu, "이름 변경"), "{menu:?}");
+    assert!(app.panels[0].selection.is_empty(), "빈 곳을 누르면 선택이 풀린다");
+}
+
+#[test]
+fn folder_menu_commands_work_on_the_panel_folder() {
+    let home = kb_home("menu_new");
+    let (mut app, ctx) = app(&home);
+    app.run_menu(&ctx, 0, None, MenuCmd::NewTextFile);
+    let made = app.rename_target.clone().expect("바로 이름을 바꿀 수 있다");
+    assert!(made.is_file() && made.parent() == Some(home.as_path()));
+    app.rename_target = None;
+    app.run_menu(&ctx, 0, None, MenuCmd::Properties);
+    app.run_menu(&ctx, 0, None, MenuCmd::Terminal);
+    app.run_menu(&ctx, 0, None, MenuCmd::WindowsMenu);
+    assert_eq!(app.shell_log, vec![
+        shell::Request::Properties(vec![home.clone()]),
+        shell::Request::Terminal(home.clone()),
+        shell::Request::Menu { paths: vec![home.clone()], background: true },
+    ]);
+}
+
+#[test]
+fn file_menu_commands_act_on_the_selection() {
+    let home = kb_home("menu_files");
+    let (mut app, ctx) = app(&home);
+    let (b, c) = (home.join("b.txt"), home.join("c.txt"));
+    app.panels[0].click_select(&b, false, false);
+    app.panels[0].click_select(&c, true, false);
+    let target = Some(c.clone());
+    app.run_menu(&ctx, 0, target.clone(), MenuCmd::Properties);
+    app.run_menu(&ctx, 0, target.clone(), MenuCmd::WindowsMenu);
+    app.run_menu(&ctx, 0, target.clone(), MenuCmd::Shortcut);
+    app.run_menu(&ctx, 0, target.clone(), MenuCmd::Reveal);
+    assert_eq!(app.shell_log[0], shell::Request::Properties(vec![b.clone(), c.clone()]));
+    assert_eq!(app.shell_log[1], shell::Request::Menu { paths: vec![b.clone(), c.clone()], background: false });
+    assert!(matches!(&app.shell_log[2], shell::Request::Shortcut { target, link } if target == &c && link.extension().is_some_and(|e| e == "lnk")));
+    assert_eq!(app.shell_log[3], shell::Request::Reveal(c.clone()));
+    app.run_menu(&ctx, 0, target.clone(), MenuCmd::CopyPath);
+    assert!(app.fileop_msg.as_deref().is_some_and(|m| m.contains("경로")), "{:?}", app.fileop_msg);
+    app.run_menu(&ctx, 0, target, MenuCmd::Zip);
+    let started = std::time::Instant::now();
+    while app.zip_rx.is_some() && started.elapsed().as_secs() < 10 {
+        screen_text(&mut app, &ctx);
+    }
+    assert!(home.join("b.zip").is_file(), "{:?}", app.fileop_msg);
+}
+
+#[test]
+fn files_copied_in_explorer_can_be_pasted() {
+    let home = temp_dir("from_explorer");
+    let other = home.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(home.join("a.txt"), "a").unwrap();
+    let (mut app, ctx) = app(&home);
+    app.panels[0].go_to(&other);
+    crate::clipboard::external_copy(Some(crate::clipboard::Files { paths: vec![home.join("a.txt")], cut: false }));
+
+    // 클립보드에 파일만 있으면 egui는 Paste 이벤트를 보내지 않는다. 키만 안다.
+    crate::tray::note_paste_key();
+    screen_text(&mut app, &ctx);
+
+    assert!(other.join("a.txt").exists() && home.join("a.txt").exists());
+}
+
+#[test]
+fn files_cut_in_explorer_are_moved_and_leave_the_clipboard() {
+    let home = temp_dir("cut_explorer");
+    let other = home.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(home.join("a.txt"), "a").unwrap();
+    let (mut app, ctx) = app(&home);
+    app.panels[0].go_to(&other);
+    crate::clipboard::external_copy(Some(crate::clipboard::Files { paths: vec![home.join("a.txt")], cut: true }));
+
+    crate::tray::note_paste_key();
+    screen_text(&mut app, &ctx);
+
+    assert!(other.join("a.txt").exists() && !home.join("a.txt").exists());
+    assert_eq!(crate::clipboard::read().unwrap(), None);
+    assert!(app.clipboard.is_none());
+}
+
+#[test]
+fn copy_and_cut_put_the_files_on_the_windows_clipboard() {
+    let home = temp_dir("to_explorer");
+    fs::write(home.join("a.txt"), "a").unwrap();
+    let (mut app, ctx) = app(&home);
+    click(&mut app, 0, &home.join("a.txt"));
+    for (event, cut) in [(egui::Event::Copy, false), (egui::Event::Cut, true)] {
+        key_frame(&mut app, &ctx, event, egui::Modifiers::COMMAND);
+        assert_eq!(crate::clipboard::read().unwrap(), Some(crate::clipboard::Files { paths: vec![home.join("a.txt")], cut }));
+    }
+}
+
+#[test]
+fn copying_something_else_elsewhere_forgets_our_files() {
+    let home = temp_dir("forget");
+    fs::write(home.join("a.txt"), "a").unwrap();
+    let (mut app, ctx) = app(&home);
+    click(&mut app, 0, &home.join("a.txt"));
+    key_frame(&mut app, &ctx, egui::Event::Copy, egui::Modifiers::COMMAND);
+    assert!(app.clipboard.is_some());
+
+    crate::clipboard::external_copy(None);
+    screen_text(&mut app, &ctx);
+
+    assert!(app.clipboard.is_none());
+}
+
+#[test]
+fn nothing_is_pasted_while_the_clipboard_cannot_be_read() {
+    let home = temp_dir("busy_clip");
+    let other = home.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(home.join("a.txt"), "a").unwrap();
+    let (mut app, ctx) = app(&home);
+    click(&mut app, 0, &home.join("a.txt"));
+    key_frame(&mut app, &ctx, egui::Event::Cut, egui::Modifiers::COMMAND);
+    app.panels[0].go_to(&other);
+    crate::clipboard::external_copy(None);
+    crate::clipboard::make_unreadable();
+
+    crate::tray::note_paste_key();
+    screen_text(&mut app, &ctx);
+
+    assert!(home.join("a.txt").exists() && !other.join("a.txt").exists(), "옛 잘라내기를 실행하지 않는다");
 }

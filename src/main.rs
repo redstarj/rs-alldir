@@ -18,6 +18,7 @@ use crate::lang::tr;
 #[cfg(test)]
 use app::panel_ui::*;
 mod archive;
+mod clipboard;
 mod favorites;
 mod fileops;
 mod fonts;
@@ -30,6 +31,7 @@ mod mypc;
 mod panel;
 mod preview;
 mod search;
+mod shell;
 mod tabs;
 mod thumbs;
 mod tray;
@@ -301,6 +303,11 @@ struct App {
     saved_views_text: String,
     last_views_save: Instant,
     show_help: bool,
+    /// Windows 셸 작업 스레드. 처음 쓸 때 만든다.
+    shell: Option<shell::Shell>,
+    #[cfg(test)]
+    shell_log: Vec<shell::Request>,
+    zip_rx: Option<Receiver<Result<PathBuf, String>>>,
     help_page: usize,
     help_images: std::collections::HashMap<&'static str, egui::TextureHandle>,
     /// 프로그램 정보 창에서 버전 기록을 펼쳤는지.
@@ -369,6 +376,8 @@ struct App {
 
     // --- 3단계: 파일 작업 ---
     clipboard: Option<ClipboardItem>,
+    /// 마지막으로 본 Windows 클립보드 번호.
+    clip_seq: u32,
     /// 삭제 확인 중인 경로들.
     confirm_delete: Vec<PathBuf>,
     pw_prompt: Option<PwPrompt>,
@@ -623,6 +632,10 @@ impl App {
             last_views_save: Instant::now(),
             seen_dir: [None, None, None, None],
             show_help: false,
+            shell: None,
+            #[cfg(test)]
+            shell_log: Vec::new(),
+            zip_rx: None,
             help_page: 0,
             help_images: Default::default(),
             show_history: false,
@@ -670,6 +683,7 @@ impl App {
             panel_rects: [egui::Rect::NOTHING; 4],
             drag_hover_panel: None,
             clipboard: None,
+            clip_seq: 0,
             confirm_delete: Vec::new(),
             pw_prompt: None,
             async_preview: start_at_my_pc,
@@ -1013,6 +1027,7 @@ impl App {
     /// 한 프레임 전체 (테스트에서도 같은 경로를 쓰기 위해 `update`에서 분리했다).
     fn run_frame(&mut self, ctx: &egui::Context) {
         self.run_background(ctx);
+        self.poll_file_jobs();
         // Ctrl+휠: 파일 목록 크기 (이 프로그램은 화면 전체 확대를 쓰지 않는다).
         let z = ctx.input(|i| i.zoom_delta());
         if (z - 1.0).abs() > 1e-4 {

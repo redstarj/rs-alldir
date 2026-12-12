@@ -244,6 +244,73 @@ pub fn create_folder(dir: &Path) -> Result<PathBuf, String> {
     Err(tr("폴더를 만들 수 없습니다: 같은 이름이 너무 많습니다", "Cannot create the folder: too many with the same name").to_string())
 }
 
+/// `dir` 안에서 비어 있는 이름을 고른다: "이름.확장자", "이름 (2).확장자", …
+fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut path = dir.join(format!("{stem}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}).{ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// 빈 텍스트 파일을 만든다.
+pub fn create_text_file(dir: &Path) -> Result<PathBuf, String> {
+    let path = free_name(dir, tr("새 텍스트 문서", "New text document"), "txt");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| tf!("파일을 만들 수 없습니다: {e}", "Cannot create the file: {e}"))?;
+    Ok(path)
+}
+
+/// 고른 파일·폴더를 첫 항목 옆의 zip 하나로 묶는다. 링크(정션 포함)는 따라가지 않는다.
+/// 이미 있는 파일은 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
+pub fn compress(sources: &[PathBuf]) -> Result<PathBuf, String> {
+    let fail = |e: String| tf!("압축하지 못했습니다: {e}", "Could not compress: {e}");
+    let first = sources.first().ok_or_else(|| fail("-".to_string()))?;
+    let dir = first.parent().ok_or_else(|| fail(first.display().to_string()))?;
+    let stem = if first.is_dir() { first.file_name() } else { first.file_stem() };
+    let stem = stem.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".to_string());
+    let target = free_name(dir, &stem, "zip");
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| fail(e.to_string()))?;
+    let written = (|| -> Result<(), String> {
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true);
+        for source in sources {
+            let base = source.parent().unwrap_or(dir);
+            for entry in walkdir::WalkDir::new(source) {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_type().is_symlink() || entry.path() == target {
+                    continue;
+                }
+                let name = entry.path().strip_prefix(base).map_err(|e| e.to_string())?;
+                let name = name.to_string_lossy().replace('\\', "/");
+                if entry.file_type().is_dir() {
+                    zip.add_directory(name, options).map_err(|e| e.to_string())?;
+                } else {
+                    zip.start_file(name, options).map_err(|e| e.to_string())?;
+                    let mut input = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut input, &mut zip).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match written {
+        Ok(()) => Ok(target),
+        Err(e) => {
+            let _ = std::fs::remove_file(&target);
+            Err(fail(e))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +545,38 @@ mod tests {
         assert_eq!(create_folder(&dir).unwrap(), dir.join("새 폴더"));
         assert_eq!(create_folder(&dir).unwrap(), dir.join("새 폴더 (2)"));
         assert!(dir.join("새 폴더").is_dir() && dir.join("새 폴더 (2)").is_dir());
+    }
+
+    #[test]
+    fn compressing_keeps_folder_contents_and_never_overwrites() {
+        let dir = temp_dir("zip_make");
+        std::fs::create_dir_all(dir.join("pics/inner")).unwrap();
+        std::fs::write(dir.join("pics/a.txt"), "a").unwrap();
+        std::fs::write(dir.join("pics/inner/b.txt"), "b").unwrap();
+        std::fs::write(dir.join("note.txt"), "n").unwrap();
+        let first = compress(&[dir.join("pics")]).unwrap();
+        assert_eq!(first, dir.join("pics.zip"));
+        assert_eq!(compress(&[dir.join("pics")]).unwrap(), dir.join("pics (2).zip"));
+        let names = |p: &Path| {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(p).unwrap()).unwrap();
+            (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect::<std::collections::BTreeSet<_>>()
+        };
+        let expected = ["pics/", "pics/a.txt", "pics/inner/", "pics/inner/b.txt"].map(String::from);
+        assert_eq!(names(&first), expected.into_iter().collect());
+        let two = compress(&[dir.join("note.txt"), dir.join("pics")]).unwrap();
+        assert_eq!(two, dir.join("note.zip"));
+        assert!(names(&two).contains("note.txt") && names(&two).contains("pics/a.txt"));
+        assert!(compress(&[dir.join("missing")]).is_err());
+        assert!(!dir.join("missing.zip").exists(), "실패하면 반쪽짜리를 남기지 않는다");
+    }
+
+    #[test]
+    fn a_new_text_file_gets_a_free_name() {
+        let dir = temp_dir("new_text");
+        let a = create_text_file(&dir).unwrap();
+        let b = create_text_file(&dir).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.extension().unwrap(), "txt");
+        assert!(a.is_file() && b.is_file());
     }
 }
