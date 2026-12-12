@@ -3,6 +3,8 @@
 use crate::lang::tr;
 use crate::*;
 
+const REPOSITORY: &str = "https://github.com/redstarj/rs-alldir";
+
 /// `CHANGELOG.md`를 실행 파일에 넣어 그대로 보여준다.
 pub(crate) fn version_history(ui: &mut egui::Ui) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -20,6 +22,20 @@ pub(crate) fn version_history(ui: &mut egui::Ui) {
 }
 
 impl App {
+    /// 새 버전이 있는지 GitHub에 묻는다. 사용자가 눌렀을 때만 부른다.
+    pub(crate) fn check_for_update(&mut self, ctx: &egui::Context) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check(env!("CARGO_PKG_VERSION")));
+            ctx.request_repaint();
+        });
+        self.update_rx = Some(rx);
+    }
+
     /// 미리보기를 끄거나, 끈 상태면 직전 위치로 다시 켠다.
     pub(crate) fn toggle_preview(&mut self) {
         if self.preview_pos == PreviewPos::Off {
@@ -132,7 +148,7 @@ impl App {
         self.path_popup = None;
     }
 
-    fn save_setting(&mut self, name: &str, text: &str) {
+    pub(crate) fn save_setting(&mut self, name: &str, text: &str) {
         let file = self.cache_file.with_file_name(name);
         let written = file
             .parent()
@@ -204,10 +220,38 @@ impl App {
         self.save_keys();
     }
 
+    /// 메모리를 덜 쓰는 Vulkan으로 그릴지 고른다. 다음에 켤 때부터 적용된다.
+    pub(crate) fn set_vulkan(&mut self, on: bool) {
+        self.vulkan = on;
+        self.save_setting(crate::graphics::SETTING, if on { "vulkan" } else { "dx12" });
+    }
+
+    /// 색인을 켜고 끈다. 끄면 색인이 쓰던 메모리를 놓고, 저장해 둔 캐시 파일은 남긴다.
+    pub(crate) fn set_index_on(&mut self, on: bool) {
+        self.index_on = on;
+        self.save_setting(INDEX_ON_FILE_NAME, if on { "on" } else { "off" });
+        if on {
+            self.reindex();
+        } else {
+            self.index = Default::default();
+            // 받는 쪽을 버리면 색인 스레드가 스스로 멈춘다.
+            self.index_rx = std::sync::mpsc::channel().1;
+            self.indexing_done = true;
+            self.indexed_count = 0;
+        }
+        self.cache_loaded_count = 0;
+        self.find.results = Vec::new();
+        self.find.key = Default::default();
+        self.recompute_search();
+    }
+
     /// 색인을 처음부터 다시 읽는다. 끝날 때까지는 기존 색인으로 검색된다.
     pub(crate) fn reindex(&mut self) {
+        if !self.index_on {
+            return;
+        }
         self.index_rx = indexer::start_indexing(self.home.clone(), self.index_drives.clone(), self.excluded.clone(), self.index_limit);
-        self.scan_seen.clear();
+        self.index.begin_scan();
         self.indexing_done = false;
     }
 
@@ -242,13 +286,13 @@ impl App {
         if self.excluded.is_empty() {
             return;
         }
-        let gone: HashSet<PathBuf> = self.index.iter().filter(|p| self.is_excluded(p)).cloned().collect();
-        if gone.is_empty() {
+        // `is_excluded`가 `self`를 읽으므로 색인을 잠시 꺼내 둔다.
+        let mut index = std::mem::take(&mut self.index);
+        let changed = index.retain(|item| !self.is_excluded(&item.path()));
+        self.index = index;
+        if !changed {
             return;
         }
-        self.index.retain(|p| !gone.contains(p));
-        self.index_set.retain(|p| !gone.contains(p));
-        self.index_meta.retain(|p, _| !gone.contains(p));
         self.indexed_count = self.index.len();
         self.recompute_search();
     }
@@ -303,10 +347,37 @@ impl App {
             ui.label(tr("zip·cbz·7z 파일은 더블클릭으로 열고, 우클릭으로 풀고, 다른 패널로 끌어 꺼냅니다.", "Open zip, cbz and 7z with a double-click, extract with right-click, or drag items to another panel."));
         });
         self.show_help = open;
+        if let Some(status) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update_status = Some(status);
+            self.update_rx = None;
+        }
         let mut open = self.show_about;
         egui::Window::new(tr("프로그램 정보", "About")).id(egui::Id::new("about_window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.heading("R.S AllDir");
             ui.label(tf!("버전 {}", "Version {}", env!("CARGO_PKG_VERSION")));
+            ui.horizontal(|ui| {
+                let checking = self.update_rx.is_some();
+                if ui.add_enabled(!checking, egui::Button::new(tr("업데이트 확인", "Check for updates"))).clicked() {
+                    self.check_for_update(ui.ctx());
+                }
+                if checking {
+                    ui.label(tr("확인 중…", "Checking…"));
+                } else {
+                    match &self.update_status {
+                        Some(update::Status::Newer(v)) => {
+                            ui.label(tf!("새 버전 {v}이 있습니다.", "Version {v} is available."));
+                            ui.hyperlink_to(tr("내려받기 페이지", "Download page"), update::LATEST_URL);
+                        }
+                        Some(update::Status::Latest) => {
+                            ui.label(tr("최신 버전입니다.", "You have the latest version."));
+                        }
+                        Some(update::Status::Failed) => {
+                            ui.label(tr("확인하지 못했습니다. 인터넷 연결을 확인해 주세요.", "Could not check. See your internet connection."));
+                        }
+                        None => {}
+                    }
+                }
+            });
             let label = if self.show_history { tr("버전 기록 닫기", "Close version history") } else { tr("버전 기록 보기", "Version history") };
             if ui.button(label).clicked() {
                 self.show_history = !self.show_history;
@@ -320,6 +391,7 @@ impl App {
             ui.label(tr("라이선스: MIT + Commons Clause (무료 사용, 판매 금지)", "License: MIT + Commons Clause (free to use, not to be sold)"));
             ui.label(tr("PDF 표시: PDFium  ·  화면: egui/eframe  ·  압축: zip, 7z", "PDF: PDFium  ·  UI: egui/eframe  ·  Archives: zip, 7z"));
             ui.label(egui::RichText::new(tr("설정은 사용자 폴더의 앱 데이터에 저장됩니다.", "Settings are saved in your user app data folder.")).weak());
+            ui.hyperlink_to(tr("소스 코드 (GitHub)", "Source code (GitHub)"), REPOSITORY);
         });
         self.show_about = open;
     }

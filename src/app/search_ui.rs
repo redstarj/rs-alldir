@@ -18,13 +18,12 @@ impl App {
         let q = search::Query::new(&self.find.query);
         let mut out = Vec::new();
         if !q.is_empty() {
-            for p in &self.index {
+            for item in self.index.items() {
                 if out.len() >= FIND_LIMIT {
                     break;
                 }
-                if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| q.matches(n)) {
-                    let (len, secs, _) = self.index_meta.get(p).copied().unwrap_or((0, 0, 0));
-                    out.push((p.clone(), len, secs));
+                if item.name().is_some_and(|n| q.matches(n)) {
+                    out.push((item.path(), item.size(), item.secs()));
                 }
             }
         }
@@ -57,6 +56,10 @@ impl App {
     /// 검색 창에서 고른 것을 탐색기에서 연다 (검색 창은 그대로 둔다).
     pub(crate) fn find_jump(&mut self, ctx: &egui::Context, i: usize) {
         if let Some(path) = self.find.results.get(i).map(|r| r.0.clone()) {
+            if self.search_only {
+                self.find.open = false;
+                self.leave_search_only(ctx);
+            }
             self.open_search_result(path);
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
@@ -149,6 +152,10 @@ impl App {
             jump = Some(self.find.sel);
         }
         ui.separator();
+        if !self.index_on {
+            ui.label(tr("색인이 꺼져 있습니다. 설정 → 검색에서 켜면 검색할 수 있습니다.", "The index is off. Turn it on in Settings → Search to search."));
+            return;
+        }
 
         egui::SidePanel::right("find_preview")
             .resizable(true)
@@ -350,6 +357,10 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(width);
+                    if !self.index_on {
+                        ui.label(tr("색인이 꺼져 있습니다. 설정 → 검색에서 켜세요.", "The index is off. Turn it on in Settings → Search."));
+                        return;
+                    }
                     let n = self.cached_results.len();
                     ui.label(egui::RichText::new(tf!("{n}개 (최대 200개) · ↑↓ 고르기 · Enter 이동 · Esc 닫기", "{n} items (max 200) · ↑↓ select · Enter go · Esc close")).weak().small());
                     egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {

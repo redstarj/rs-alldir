@@ -1,17 +1,15 @@
 //! 설정 창: 왼쪽에 분류, 오른쪽에 카드로 묶은 항목.
 
 use crate::lang::tr;
-use crate::app::settings::version_history;
 use crate::*;
 
 /// (페이지, 한국어 이름, 영어 이름)
-const PAGES: [(SettingsTab, &str, &str); 6] = [
+const PAGES: [(SettingsTab, &str, &str); 5] = [
     (SettingsTab::General, "일반", "General"),
     (SettingsTab::Look, "모양", "Appearance"),
     (SettingsTab::Browse, "탐색", "Browsing"),
     (SettingsTab::Search, "검색", "Search"),
     (SettingsTab::Keys, "단축키", "Shortcuts"),
-    (SettingsTab::About, "정보", "About"),
 ];
 
 /// 바꿀 수 없는 키.
@@ -23,7 +21,13 @@ const FIXED_KEYS: [(&str, &str, &str, &str); 5] = [
     ("목록 크기", "List size", "Ctrl+휠", "Ctrl+wheel"),
 ];
 
-const REPOSITORY: &str = "https://github.com/redstarj/rs-alldir";
+
+fn hotkey_name(hotkey: tray::Hotkey) -> &'static str {
+    match hotkey {
+        tray::Hotkey::Off => tr("사용 안 함", "None"),
+        h => tray::HOTKEYS.iter().find(|x| x.0 == h).map_or("", |x| x.1),
+    }
+}
 
 /// 켜고 끄는 스위치.
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -180,7 +184,6 @@ impl App {
             SettingsTab::Browse => self.settings_browse(ui),
             SettingsTab::Search => self.settings_search(ui),
             SettingsTab::Keys => self.settings_keys(ui),
-            SettingsTab::About => self.settings_about(ui),
         });
     }
 
@@ -191,6 +194,7 @@ impl App {
                 self.set_restore_tabs(false);
                 self.set_panel_count(DEFAULT_PANEL_COUNT);
                 self.set_preview_pos(PreviewPos::Right);
+                self.set_vulkan(false);
             }
             SettingsTab::Look => {
                 self.set_theme(ctx, egui::ThemePreference::System);
@@ -205,7 +209,7 @@ impl App {
                 self.capturing = None;
                 self.save_keys();
             }
-            SettingsTab::Search | SettingsTab::About => {}
+            SettingsTab::Search => {}
         }
     }
 
@@ -217,6 +221,36 @@ impl App {
                         self.set_language(english);
                     }
                 }
+            });
+        });
+        card(ui, tr("백그라운드", "Background"), |ui| {
+            let ctx = ui.ctx().clone();
+            let mut on = self.tray_enabled;
+            row(ui, tr("트레이에 상주", "Keep in the tray"), tr("창을 닫으면 트레이로 숨고, 검색을 바로 부를 수 있습니다", "Closing hides the window; search stays one key away"), |ui| {
+                if switch(ui, &mut on).changed() {
+                    self.set_tray(&ctx, on);
+                }
+            });
+            ui.separator();
+            let mut auto = tray::autostart_enabled();
+            row(ui, tr("Windows 시작 시 실행", "Start with Windows"), tr("창 없이 트레이에서 시작합니다", "Starts in the tray without a window"), |ui| {
+                if switch(ui, &mut auto).changed() {
+                    self.set_autostart(&ctx, auto);
+                }
+            });
+            ui.separator();
+            row(ui, tr("검색 전역 단축키", "Global search hotkey"), tr("트레이에 있을 때 어디서나 검색 창을 부릅니다", "Opens search from anywhere while in the tray"), |ui| {
+                ui.add_enabled_ui(self.tray_enabled, |ui| {
+                    egui::ComboBox::from_id_salt("hotkey")
+                        .selected_text(hotkey_name(self.hotkey))
+                        .show_ui(ui, |ui| {
+                            for (hotkey, _) in tray::HOTKEYS {
+                                if ui.selectable_label(self.hotkey == hotkey, hotkey_name(hotkey)).clicked() {
+                                    self.set_hotkey(&ctx, hotkey);
+                                }
+                            }
+                        });
+                });
             });
         });
         card(ui, tr("시작", "Startup"), |ui| {
@@ -243,6 +277,15 @@ impl App {
                     }
                 }
             });
+        });
+        card(ui, tr("메모리", "Memory"), |ui| {
+            let mut on = self.vulkan;
+            row(ui, tr("메모리 절약 (Vulkan)", "Save memory (Vulkan)"), tr("화면을 Vulkan으로 그립니다. 프로그램을 완전히 끝냈다 켜면 적용됩니다", "Draws with Vulkan. Takes effect after you quit completely and start again"), |ui| {
+                if switch(ui, &mut on).changed() {
+                    self.set_vulkan(on);
+                }
+            });
+            ui.label(egui::RichText::new(tr("Vulkan으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If Vulkan fails to start, the next start goes back to DirectX 12.")).weak().small());
         });
     }
 
@@ -309,16 +352,27 @@ impl App {
             }
         });
         card(ui, tr("색인", "Index"), |ui| {
-            let state = if self.indexing_done { tr("색인 완료", "Index ready") } else { tr("색인 중…", "Indexing…") };
-            let status = tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count);
-            row(ui, tr("색인 상태", "Index status"), &status, |ui| {
-                if ui.button(tr("지금 다시 색인", "Reindex now")).clicked() {
+            let status = if !self.index_on {
+                tr("꺼짐 · 메모리를 덜 쓰고 파일 검색은 안 됩니다", "Off · uses less memory, file search is unavailable").to_string()
+            } else {
+                let state = if self.indexing_done { tr("색인 완료", "Index ready") } else { tr("색인 중…", "Indexing…") };
+                tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count)
+            };
+            row(ui, tr("검색 색인", "Search index"), &status, |ui| {
+                let mut on = self.index_on;
+                if switch(ui, &mut on).changed() {
+                    self.set_index_on(on);
+                }
+                if self.index_on && ui.button(tr("지금 다시 색인", "Reindex now")).clicked() {
                     self.reindex();
                 }
             });
+            if !self.index_on {
+                return;
+            }
             ui.label(egui::RichText::new(tr("추가한 드라이브의 변경은 다시 색인할 때 반영됩니다.", "Changes on extra drives appear after reindexing.")).weak().small());
             ui.separator();
-            row(ui, tr("색인 최대 개수", "Index limit"), tr("늘리면 메모리를 더 씁니다 (100만 개에 대략 수백 MB)", "A higher limit uses more memory (about several hundred MB per million)"), |ui| {
+            row(ui, tr("색인 최대 개수", "Index limit"), tr("늘리면 메모리를 더 씁니다", "A higher limit uses more memory"), |ui| {
                 for (label, limit) in [(tr("300만", "3M"), 3_000_000), (tr("150만", "1.5M"), 1_500_000), (tr("60만", "600K"), indexer::MAX_INDEXED_FILES)] {
                     if ui.selectable_label(self.index_limit == limit, label).clicked() && self.index_limit != limit {
                         self.set_index_limit(limit);
@@ -403,15 +457,5 @@ impl App {
                 });
             }
         });
-    }
-
-    fn settings_about(&mut self, ui: &mut egui::Ui) {
-        card(ui, "R.S AllDir", |ui| {
-            ui.label(tf!("버전 {}", "Version {}", env!("CARGO_PKG_VERSION")));
-            ui.label(tr("멀티 패널·탭 파일 탐색기 + 이미지/PDF 미리보기 + 즉시 파일 검색", "Multi-panel, tabbed file explorer + image/PDF preview + instant file search"));
-            ui.label(tr("라이선스: MIT + Commons Clause (무료 사용, 판매 금지)", "License: MIT + Commons Clause (free to use, not to be sold)"));
-            ui.hyperlink_to(tr("소스 코드와 새 버전 (GitHub)", "Source code and new versions (GitHub)"), REPOSITORY);
-        });
-        card(ui, tr("버전 기록", "Version history"), |ui| version_history(ui));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
 description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
 license-file = "LICENSE"
@@ -9,6 +9,10 @@ license-file = "LICENSE"
 # 일부 AMD OpenGL 드라이버(atig6pxx.dll)에서 시작 직후 충돌해 wgpu(DirectX/Vulkan)를 쓴다.
 eframe = { version = "0.32", features = ["wgpu"] }
 egui = "0.32"
+# 트레이에서 다시 띄우려면 앱 창의 핸들이 필요하다.
+raw-window-handle = "0.6"
+# 창을 숨긴 동안 이벤트 루프를 직접 재운다.
+winit = "0.30"
 walkdir = "2"
 image = "0.25"
 lopdf = "0.38"

@@ -12,9 +12,7 @@ impl App {
 
     /// 인덱스에서 경로(폴더면 하위 포함)를 제거한다.
     pub(crate) fn update_index_remove(&mut self, path: &std::path::Path) {
-        self.index.retain(|p| p != path && !p.starts_with(path));
-        self.index_set.retain(|p| p != path && !p.starts_with(path));
-        self.index_meta.retain(|p, _| p != path && !p.starts_with(path));
+        self.index.remove_under(&std::iter::once(path.to_path_buf()).collect());
         self.indexed_count = self.index.len();
         self.cached_query.clear(); // 다음 drain/recompute에서 다시 계산
         self.recompute_search();
@@ -22,26 +20,10 @@ impl App {
 
     /// 인덱스에 경로를 추가한다. 폴더면 안의 파일까지 다시 스캔한다.
     pub(crate) fn update_index_add(&mut self, path: &std::path::Path) {
-        if path.is_dir() {
-            let walker = walkdir::WalkDir::new(path)
-                .follow_links(false)
-                .max_depth(8)
-                .into_iter();
-            for entry in walker.flatten() {
-                let p = entry.path().to_path_buf();
-                if self.index_set.insert(p.clone()) {
-                    if let Some(m) = meta_of(&p) {
-                        self.index_meta.insert(p.clone(), m);
-                    }
-                    self.index.push(p);
-                }
-            }
-        } else if path.exists() && self.index_set.insert(path.to_path_buf()) {
-            if let Some(m) = meta_of(path) {
-                self.index_meta.insert(path.to_path_buf(), m);
-            }
-            self.index.push(path.to_path_buf());
+        if !self.index_on {
+            return;
         }
+        indexer::add_tree(&mut self.index, path);
         self.indexed_count = self.index.len();
         self.cached_query.clear();
         self.recompute_search();

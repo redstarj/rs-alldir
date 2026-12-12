@@ -10,6 +10,11 @@ pub struct WindowState {
 
 pub const MIN_SIZE: (f32, f32) = (900.0, 600.0);
 
+/// 모니터에서 보일 만한 위치인지.
+pub fn on_screen(x: f32, y: f32) -> bool {
+    (-3000.0..=8000.0).contains(&x) && (-100.0..=4000.0).contains(&y)
+}
+
 impl WindowState {
     pub fn serialize(&self) -> String {
         let (x, y) = self.pos.unwrap_or((f32::NAN, f32::NAN));
@@ -35,8 +40,7 @@ impl WindowState {
             return None;
         }
         // 모니터를 뗀 뒤 보이지 않는 곳에 열리지 않게, 터무니없는 위치는 버린다.
-        let pos = (x.is_finite() && y.is_finite() && (-3000.0..=8000.0).contains(&x) && (-100.0..=4000.0).contains(&y))
-            .then_some((x, y));
+        let pos = on_screen(x, y).then_some((x, y));
         Some(Self { pos, size: (w, h), maximized: v[4] == "1" })
     }
 }

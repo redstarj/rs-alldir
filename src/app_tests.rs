@@ -223,7 +223,7 @@ fn indexing_results_are_taken_in_small_steps_per_frame() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.index_rx = rx;
     for b in 0..40 {
-        let batch = (0..512).map(|i| (home.join(format!("{b}_{i}")), (0, 0, 0))).collect();
+        let batch = (0..512).map(|i| (home.join(format!("{b}_{i}")).into(), (0, 0, 0))).collect();
         tx.send(IndexMsg::Batch(batch)).unwrap();
     }
     tx.send(IndexMsg::Done(40 * 512)).unwrap();
@@ -472,9 +472,10 @@ fn a_broken_theme_file_falls_back_to_system() {
 fn windows_defaults_to_dx12_but_respects_the_env_choice() {
     use eframe::egui_wgpu::wgpu::Backends;
     if cfg!(windows) {
-        assert_eq!(pick_backends(None), Backends::DX12);
+        assert_eq!(pick_backends(None, false), Backends::DX12);
+        assert_eq!(pick_backends(None, true), Backends::VULKAN);
     }
-    assert_eq!(pick_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+    assert_eq!(pick_backends(Some(Backends::DX12), true), Backends::DX12, "환경 변수가 먼저");
 }
 
 #[test]
@@ -1556,7 +1557,7 @@ fn the_sort_order_of_each_panel_survives_a_restart() {
 fn a_wildcard_search_finds_files_by_extension() {
     let home = temp_dir("wild");
     let (mut app, _ctx) = app(&home);
-    app.index = vec![home.join("증명.PDF"), home.join("pdf.txt"), home.join("b.pdf")];
+    app.index = [home.join("증명.PDF"), home.join("pdf.txt"), home.join("b.pdf")].into_iter().collect();
     app.query = "*.pdf".into();
     app.recompute_search();
     assert_eq!(app.cached_results, vec![home.join("증명.PDF"), home.join("b.pdf")]);
@@ -1684,7 +1685,7 @@ fn ctrl_f_opens_the_quick_search_arrows_choose_and_enter_jumps_to_the_folder() {
     fs::write(sub.join("note2.txt"), "2").unwrap();
     let (mut app, ctx) = app(&home);
     wait_for_index(&mut app);
-    app.index = vec![sub.join("note1.txt"), sub.join("note2.txt")];
+    app.index = [sub.join("note1.txt"), sub.join("note2.txt")].into_iter().collect();
     app.active_panel = 1;
     frames(&mut app, &ctx, 2);
     let cmd = egui::Modifiers::COMMAND;
@@ -1814,7 +1815,7 @@ fn an_extra_drive_can_be_added_to_the_search_index_and_is_remembered() {
     wait_for_index(&mut b);
     b.set_index_drive(drive.clone(), false);
     wait_for_index(&mut b);
-    assert!(!b.index.iter().any(|p| p.starts_with(&drive)), "뺀 드라이브는 색인에서 사라진다");
+    assert!(!b.index.paths().iter().any(|p| p.starts_with(&drive)), "뺀 드라이브는 색인에서 사라진다");
 }
 
 #[cfg(windows)]
@@ -1997,7 +1998,7 @@ fn the_settings_window_has_a_sidebar_of_pages() {
     let (mut app, ctx) = app(&home);
     app.show_settings = true;
     let general = screen_text(&mut app, &ctx);
-    for name in ["일반", "모양", "탐색", "검색", "단축키", "정보", "화면 분할"] {
+    for name in ["일반", "모양", "탐색", "검색", "단축키", "화면 분할"] {
         assert!(general.contains(name), "{name}: {general}");
     }
     for (tab, expected) in [
@@ -2005,7 +2006,6 @@ fn the_settings_window_has_a_sidebar_of_pages() {
         (SettingsTab::Browse, "숨김·시스템 파일 보기"),
         (SettingsTab::Search, "검색에서 뺄 폴더"),
         (SettingsTab::Keys, "Ctrl+Shift+F"),
-        (SettingsTab::About, "Commons Clause"),
     ] {
         app.settings_tab = tab;
         let page = screen_text(&mut app, &ctx);
@@ -2078,5 +2078,188 @@ fn striped_rows_never_hide_the_names_under_them() {
     apply_style(&ctx);
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         assert!(ctx.style_of(theme).visuals.faint_bg_color.a() < 128, "{theme:?}: 줄무늬는 이름 위에 덧칠하므로 비쳐야 한다");
+    }
+}
+
+#[test]
+fn the_tray_settings_are_remembered_and_tray_exit_really_quits() {
+    let home = temp_dir("tray");
+    let cache = temp_dir("tray_cache").join("index.txt");
+    let ctx = egui::Context::default();
+    let mut app = App::with_home(&ctx, home.clone(), cache.clone());
+
+    app.set_tray(&ctx, true);
+    app.set_hotkey(&ctx, tray::Hotkey::CtrlAltSpace);
+    let again = App::with_home(&ctx, home, cache);
+    assert!(again.tray_enabled && again.hotkey == tray::Hotkey::CtrlAltSpace, "다시 켜도 유지");
+
+    app.tray_event(&ctx, tray::Event::Quit);
+    assert!(app.quitting);
+}
+
+#[test]
+fn the_tray_hotkey_shows_only_search_and_jumping_brings_back_the_explorer() {
+    let home = temp_dir("search_only");
+    fs::write(home.join("found.txt"), "x").unwrap();
+    let (mut app, ctx) = app(&home);
+
+    app.tray_event(&ctx, tray::Event::Search { was_hidden: true });
+    assert!(app.search_only && app.find.open);
+
+    app.find.results = vec![(home.join("found.txt"), 1, 0)];
+    app.find_jump(&ctx, 0);
+    assert!(!app.search_only, "폴더로 가면 탐색기 화면");
+
+    app.find.open = false;
+    app.tray_event(&ctx, tray::Event::Search { was_hidden: false });
+    assert!(!app.search_only && app.find.open, "창이 떠 있으면 검색 창만 연다");
+}
+
+#[test]
+fn starting_with_windows_also_turns_the_tray_on() {
+    let home = temp_dir("autostart");
+    let (mut app, ctx) = app(&home);
+
+    app.set_autostart(&ctx, true);
+    assert!(tray::autostart_enabled() && app.tray_enabled);
+    app.set_tray(&ctx, false);
+    assert!(!tray::autostart_enabled(), "트레이를 끄면 숨어서 시작하지 않는다");
+}
+
+#[test]
+fn the_off_screen_place_used_while_starting_in_the_tray_is_never_remembered() {
+    let home = temp_dir("offscreen");
+    let (mut app, ctx) = app(&home);
+    app.win_normal = None;
+    let rect = egui::Rect::from_min_size(egui::pos2(-26214.0, -26214.0), egui::vec2(1500.0, 864.0));
+    let mut input = egui::RawInput::default();
+    let view = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    view.inner_rect = Some(rect);
+    view.outer_rect = Some(rect);
+    let _ = ctx.run(input, |ctx| app.save_window_state(ctx));
+    assert_eq!(app.win_normal, None);
+}
+
+#[test]
+fn the_size_of_the_search_window_never_replaces_the_explorer_size() {
+    let home = temp_dir("search_size");
+    let (mut app, ctx) = app(&home);
+    let explorer = winstate::WindowState { pos: Some((100.0, 80.0)), size: (1500.0, 900.0), maximized: false };
+    app.win_normal = Some(explorer);
+
+    app.tray_event(&ctx, tray::Event::Search { was_hidden: true });
+    app.hide_to_tray(&ctx);
+    // 숨은 뒤에도 창은 검색 창 크기 그대로다.
+    let rect = egui::Rect::from_min_size(egui::pos2(248.0, 112.0), egui::vec2(1040.0, 640.0));
+    let mut input = egui::RawInput::default();
+    let view = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    view.inner_rect = Some(rect);
+    view.outer_rect = Some(rect);
+    let _ = ctx.run(input, |ctx| app.save_window_state(ctx));
+    assert_eq!(app.win_normal, Some(explorer));
+}
+
+#[test]
+fn indexing_does_not_redraw_the_screen_nonstop() {
+    let home = temp_dir("repaint");
+    let (mut app, ctx) = app(&home);
+    // 끝나지 않는 색인.
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.index_rx = rx;
+    app.indexing_done = false;
+    let mut delay = std::time::Duration::ZERO;
+    for _ in 0..5 {
+        let out = ctx.run(egui::RawInput::default(), |ctx| app.run_frame(ctx));
+        delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    }
+    assert!(delay >= std::time::Duration::from_millis(50), "{delay:?}");
+}
+
+#[test]
+fn turning_the_index_off_empties_it_keeps_the_cache_and_is_remembered() {
+    let home = temp_dir("index_off");
+    fs::write(home.join("needle.txt"), "x").unwrap();
+    let cache = temp_dir("index_off_cache").join("index.txt");
+    fs::write(&cache, format!("QH_INDEX_V1\n{}\n1\t1\t0\t{}\n", home.display(), home.join("needle.txt").display())).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_home(&ctx, home.clone(), cache.clone());
+    assert_eq!(app.index.len(), 1);
+
+    app.set_index_on(false);
+    assert!(app.index.is_empty() && app.indexing_done);
+    app.update_index_add(&home.join("needle.txt"));
+    app.reindex();
+    app.save_index_cache(true);
+    assert!(app.index.is_empty(), "꺼져 있으면 아무것도 넣지 않는다");
+    assert!(fs::read_to_string(&cache).unwrap().contains("needle.txt"), "캐시를 빈 것으로 덮지 않는다");
+
+    let again = App::with_home(&ctx, home.clone(), cache);
+    assert!(!again.index_on && again.index.is_empty(), "다시 켜도 꺼진 상태");
+}
+
+#[test]
+fn turning_the_index_on_again_searches_again() {
+    let home = temp_dir("index_on");
+    fs::write(home.join("needle.txt"), "x").unwrap();
+    let (mut app, _ctx) = app(&home);
+    app.set_index_on(false);
+    app.set_index_on(true);
+    for _ in 0..500 {
+        app.drain_index();
+        if app.indexing_done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    app.find.query = "needle".into();
+    app.refresh_find();
+    assert_eq!(app.find.results.len(), 1);
+}
+
+#[test]
+fn the_memory_saving_graphics_choice_is_remembered_and_reset_with_the_page() {
+    let home = temp_dir("vulkan_setting");
+    let cache = temp_dir("vulkan_setting_cache").join("index.txt");
+    let ctx = egui::Context::default();
+    let mut app = App::with_home(&ctx, home.clone(), cache.clone());
+    assert!(!app.vulkan);
+    app.set_vulkan(true);
+    assert!(graphics::wanted(cache.parent().unwrap()));
+    let mut again = App::with_home(&ctx, home, cache.clone());
+    assert!(again.vulkan);
+    again.reset_settings_page(&ctx, SettingsTab::General);
+    assert!(!again.vulkan && !graphics::wanted(cache.parent().unwrap()));
+}
+
+#[test]
+fn program_information_lives_in_help_and_not_in_settings() {
+    let home = temp_dir("about_place");
+    let (mut app, ctx) = app(&home);
+    app.show_settings = true;
+    let settings = screen_text(&mut app, &ctx);
+    assert!(!settings.contains("정보") && !settings.contains("버전 기록"), "{settings}");
+    app.show_settings = false;
+    app.show_about = true;
+    let about = screen_text(&mut app, &ctx);
+    assert!(about.contains("GitHub") && about.contains("업데이트 확인"), "{about}");
+}
+
+#[test]
+fn the_about_window_tells_whether_a_newer_version_exists() {
+    let home = temp_dir("update_state");
+    let (mut app, ctx) = app(&home);
+    app.show_about = true;
+    assert!(app.update_status.is_none() && app.update_rx.is_none(), "누르기 전에는 묻지 않는다");
+    for (status, expected) in [
+        (update::Status::Newer("9.9.9".to_string()), "새 버전 9.9.9"),
+        (update::Status::Latest, "최신 버전입니다"),
+        (update::Status::Failed, "확인하지 못했습니다"),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.update_rx = Some(rx);
+        assert!(screen_text(&mut app, &ctx).contains("확인 중"));
+        tx.send(status).unwrap();
+        let text = screen_text(&mut app, &ctx);
+        assert!(text.contains(expected), "{expected}: {text}");
     }
 }

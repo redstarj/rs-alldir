@@ -21,8 +21,10 @@ mod archive;
 mod favorites;
 mod fileops;
 mod fonts;
+mod graphics;
 mod index_cache;
 mod keymap;
+mod index_store;
 mod indexer;
 mod mypc;
 mod panel;
@@ -30,18 +32,20 @@ mod preview;
 mod search;
 mod tabs;
 mod thumbs;
+mod tray;
+mod update;
 mod winicons;
 mod views;
 mod winstate;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fileops::{copy_to, delete_permanent, delete_to_trash, move_to, rename_path, ClipboardItem, ClipboardKind};
-use index_cache::{cache_path, load_cache, meta_of, save_cache, IndexEntry};
+use index_cache::{cache_path, load_cache, save_cache};
 use indexer::{apply_watch_ops, event_to_ops, IndexMsg, WatchOp};
 use panel::{human_size, is_my_pc, my_pc, Panel};
 use preview::{
@@ -145,13 +149,18 @@ const HIDDEN_FILE_NAME: &str = "show-hidden-v1.txt";
 const KEYS_FILE_NAME: &str = "keys-v1.txt";
 const LIMIT_FILE_NAME: &str = "index-limit-v1.txt";
 const LANGUAGE_FILE_NAME: &str = "language-v1.txt";
+const INDEX_ON_FILE_NAME: &str = "index-on-v1.txt";
+const TRAY_FILE_NAME: &str = "tray-v1.txt";
+const HOTKEY_FILE_NAME: &str = "hotkey-v1.txt";
 const INFO_FILE_NAME: &str = "preview-info-v1.txt";
 const VIEWS_FILE_NAME: &str = "views-v1.txt";
 const FAVORITES_FILE_NAME: &str = "favorites-v1.txt";
 /// 탭 구성을 저장하는 파일 (인덱스 캐시와 같은 폴더).
 const TABS_FILE_NAME: &str = "tabs-v1.txt";
 /// 한 프레임에 받아들이는 인덱서 묶음 수 (묶음 하나는 512개).
-const BATCHES_PER_FRAME: usize = 8;
+const BATCHES_PER_FRAME: usize = 16;
+/// 색인하는 동안 화면을 다시 그리는 간격.
+const INDEX_REPAINT: Duration = Duration::from_millis(100);
 /// 인덱스 캐시를 다시 저장하는 최소 간격.
 const CACHE_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -249,7 +258,6 @@ enum SettingsTab {
     Browse,
     Search,
     Keys,
-    About,
 }
 
 struct App {
@@ -270,6 +278,9 @@ struct App {
     /// 주소창을 눌렀을 때 아래에 펼치는 빠른 이동 목록 (패널 번호, 항목들).
     path_popup: Option<(usize, Vec<(String, PathBuf)>)>,
     show_about: bool,
+    /// 새 버전 확인 결과. 확인하는 동안에는 `update_rx`가 있다.
+    update_status: Option<update::Status>,
+    update_rx: Option<Receiver<update::Status>>,
     /// 주소창 목록에 보여 줄 즐겨찾기 폴더.
     favorites: Vec<PathBuf>,
     /// 마지막으로 기본 프로그램으로 열려고 한 파일.
@@ -312,14 +323,17 @@ struct App {
     alt: PreviewSlot,
 
     query: String,
-    index: Vec<PathBuf>,
-    index_set: HashSet<PathBuf>,
-    index_meta: HashMap<PathBuf, (u64, u64, u32)>,
+    index: index_store::Index,
+    /// 색인을 쓰는지. 끄면 메모리에 올리지도 읽지도 않고 검색이 안 된다.
+    index_on: bool,
+    /// 다음에 켤 때 Vulkan으로 그릴지 (메모리 절약).
+    vulkan: bool,
+    /// Vulkan으로 시작하는 중이면 남은 확인 횟수. 화면이 한 번 그려지면 표시를 지운다.
+    vulkan_check: u8,
     index_rx: Receiver<IndexMsg>,
     indexing_done: bool,
     indexed_count: usize,
     /// 전체 스캔에서 본 경로들 (캐시와 비교해 사라진 항목을 지울 때 쓴다).
-    scan_seen: HashSet<PathBuf>,
     /// 검색 결과 캐시 (쿼리/인덱스 변경 시에만 다시 계산).
     cached_query: String,
     cached_results: Vec<PathBuf>,
@@ -413,6 +427,20 @@ struct App {
     win_normal: Option<winstate::WindowState>,
     win_saved: String,
     win_last_write: Instant,
+    /// 닫으면 트레이로 숨길지, 검색 전역 단축키.
+    tray_enabled: bool,
+    hotkey: tray::Hotkey,
+    tray: Option<tray::Tray>,
+    /// 앱 창의 핸들 (트레이가 창을 띄울 때 쓴다). 테스트에서는 없다.
+    main_hwnd: Option<isize>,
+    /// 트레이 메뉴나 파일 메뉴의 "끝내기"를 골랐다.
+    quitting: bool,
+    /// 창에 검색 화면만 띄운 상태.
+    search_only: bool,
+    /// 창이 검색 창 크기인 동안(과 되돌리는 동안)에는 창 상태를 기억하지 않는다. 남은 화면 수.
+    state_hold: u8,
+    /// 트레이로 시작할 때 창을 숨기기까지 남은 화면 수.
+    hide_after: Option<u8>,
 }
 
 impl App {
@@ -426,6 +454,11 @@ impl App {
         let mut app = Self::build(&cc.egui_ctx, home_dir(), cache_path(), true);
         if font.is_none() {
             app.fileop_msg = Some("Korean font not found: put a .ttf file in the fonts folder".into());
+        }
+        app.main_hwnd = window_handle(cc);
+        app.apply_tray(&cc.egui_ctx);
+        if app.tray.is_some() && started_by_windows() {
+            app.hide_after = Some(1);
         }
         app
     }
@@ -458,6 +491,8 @@ impl App {
         });
         apply_style(ctx);
         ctx.set_theme(theme);
+        let tray_enabled = std::fs::read_to_string(cache_file.with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
+        let hotkey = tray::Hotkey::parse(&std::fs::read_to_string(cache_file.with_file_name(HOTKEY_FILE_NAME)).unwrap_or_default());
         let preview_pos = match std::fs::read_to_string(cache_file.with_file_name(PREVIEW_FILE_NAME))
             .unwrap_or_default()
             .trim()
@@ -518,27 +553,19 @@ impl App {
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-        let mut index: Vec<PathBuf> = Vec::new();
-        let mut index_set: HashSet<PathBuf> = HashSet::new();
-        let mut index_meta: HashMap<PathBuf, (u64, u64, u32)> = HashMap::new();
-        let mut cache_loaded_count = 0usize;
-        if let Some((cached_home, entries)) = load_cache(&cache_file) {
-            if cached_home == home {
-                for e in entries {
-                    // 캐시에 있는 경로는 일단 믿고 넣는다.
-                    // 전체 스캔이 끝나면 사라진 항목은 지운다.
-                    let root = index_drives.iter().find(|r| e.path.starts_with(r) && !e.path.starts_with(&home)).unwrap_or(&home);
-                    if indexer::excluded(&excluded, root, &e.path) {
-                        continue;
-                    }
-                    if index_set.insert(e.path.clone()) {
-                        index_meta.insert(e.path.clone(), (e.len, e.mtime_secs, e.mtime_nanos));
-                        index.push(e.path);
-                    }
+        let index_on = !std::fs::read_to_string(cache_file.with_file_name(INDEX_ON_FILE_NAME)).is_ok_and(|t| t.trim() == "off");
+        let mut index = index_store::Index::default();
+        if index_on {
+            // 캐시에 있는 경로는 일단 믿고 넣는다. 전체 스캔이 끝나면 사라진 항목은 지운다.
+            load_cache(&cache_file, &home, |path, size, secs| {
+                let root = index_drives.iter().find(|r| path.starts_with(r) && !path.starts_with(&home)).unwrap_or(&home);
+                if !indexer::excluded(&excluded, root, path) {
+                    index.insert(path, size, secs);
                 }
-                cache_loaded_count = index.len();
-            }
+            });
+            index.begin_scan();
         }
+        let cache_loaded_count = index.len();
 
         let index_limit = std::fs::read_to_string(cache_file.with_file_name(LIMIT_FILE_NAME))
             .ok()
@@ -547,7 +574,11 @@ impl App {
         let keys = keymap::Keymap::parse(
             &std::fs::read_to_string(cache_file.with_file_name(KEYS_FILE_NAME)).unwrap_or_default(),
         );
-        let index_rx = indexer::start_indexing(home.clone(), index_drives.clone(), excluded.clone(), index_limit);
+        let index_rx = if index_on {
+            indexer::start_indexing(home.clone(), index_drives.clone(), excluded.clone(), index_limit)
+        } else {
+            std::sync::mpsc::channel().1
+        };
 
         // --- 4단계: 파일 변경 감시 시작 (실패하면 감시 없이 계속한다). ---
         let mut watch_error = None;
@@ -573,6 +604,8 @@ impl App {
             path_text: Default::default(),
             path_popup: None,
             show_about: false,
+            update_status: None,
+            update_rx: None,
             favorites: favorites::parse(
                 &std::fs::read_to_string(cache_file.with_file_name(FAVORITES_FILE_NAME)).unwrap_or_default(),
             ),
@@ -608,12 +641,11 @@ impl App {
             alt: PreviewSlot::new(),
             query: String::new(),
             index,
-            index_set,
-            index_meta,
+            index_on,
+            vulkan: graphics::wanted(cache_file.parent().unwrap_or_else(|| std::path::Path::new("."))),
             index_rx,
-            indexing_done: false,
+            indexing_done: !index_on,
             indexed_count: 0,
-            scan_seen: HashSet::new(),
             cached_query: String::new(),
             cached_results: Vec::new(),
             cached_index_len: 0,
@@ -670,22 +702,39 @@ impl App {
             win_normal,
             win_saved: String::new(),
             win_last_write: Instant::now(),
+            tray_enabled,
+            hotkey,
+            tray: None,
+            main_hwnd: None,
+            quitting: false,
+            search_only: false,
+            state_hold: 0,
+            hide_after: None,
+            vulkan_check: 0,
             preview_prev: if preview_pos == PreviewPos::Off { PreviewPos::Right } else { preview_pos },
         }
     }
 
     /// 창 위치·크기가 바뀌었으면 (1초에 한 번까지만) 저장한다.
     fn save_window_state(&mut self, ctx: &egui::Context) {
+        if self.state_hold > 0 {
+            if self.state_hold != app::background::HELD {
+                self.state_hold -= 1;
+                ctx.request_repaint();
+            }
+            return;
+        }
         let (inner, outer, maximized, minimized) = ctx.input(|i| {
             let v = i.viewport();
             (v.inner_rect, v.outer_rect, v.maximized, v.minimized)
         });
-        if minimized == Some(true) {
+        if minimized == Some(true) || self.hide_after.is_some() {
             return;
         }
         let maximized = maximized.unwrap_or(false);
         if !maximized {
-            if let (Some(inner), Some(outer)) = (inner, outer) {
+            // 트레이로 시작할 때 잠깐 두는 화면 밖 자리는 기억하지 않는다.
+            if let (Some(inner), Some(outer)) = (inner, outer.filter(|o| winstate::on_screen(o.min.x, o.min.y))) {
                 self.win_normal = Some(winstate::WindowState {
                     pos: Some((outer.min.x, outer.min.y)),
                     size: (inner.width(), inner.height()),
@@ -741,12 +790,7 @@ impl App {
             match msg {
                 IndexMsg::Batch(paths) => {
                     for (p, meta) in paths {
-                        self.scan_seen.insert(p.clone());
-                        if self.index_set.insert(p.clone()) {
-                            self.index_meta.insert(p.clone(), meta);
-                            self.index.push(p);
-                            changed = true;
-                        }
+                        changed |= self.index.insert(&p, meta.0, meta.1);
                     }
                     self.indexed_count = self.index.len();
                 }
@@ -754,13 +798,7 @@ impl App {
                     self.indexing_done = true;
                     self.indexed_count = total;
                     // 캐시에는 있는데 스캔에서 안 본 경로(삭제된 파일)는 지운다.
-                    let before = self.index.len();
-                    self.index.retain(|p| self.scan_seen.contains(p));
-                    self.index_set.retain(|p| self.scan_seen.contains(p));
-                    self.index_meta.retain(|p, _| self.scan_seen.contains(p));
-                    if self.index.len() != before {
-                        changed = true;
-                    }
+                    changed |= self.index.end_scan();
                     self.indexed_count = self.index.len();
                     self.save_index_cache(true);
                 }
@@ -774,31 +812,18 @@ impl App {
     /// 현재 인덱스를 디스크 캐시에 저장한다.
     /// `force`가 아니면 마지막 저장 후 5초가 지나야 저장한다.
     fn save_index_cache(&mut self, force: bool) {
+        // 색인을 끈 동안에는 빈 색인으로 캐시를 덮어쓰지 않는다.
+        if !self.index_on {
+            return;
+        }
         if !force && self.cache_last_saved.elapsed() < CACHE_SAVE_INTERVAL {
             self.cache_dirty = true;
             return;
         }
-        let entries: Vec<IndexEntry> = self
-            .index
-            .iter()
-            .map(|p| {
-                let (len, secs, nanos) = self
-                    .index_meta
-                    .get(p)
-                    .copied()
-                    .or_else(|| meta_of(p))
-                    .unwrap_or((0, 0, 0));
-                IndexEntry {
-                    path: p.clone(),
-                    len,
-                    mtime_secs: secs,
-                    mtime_nanos: nanos,
-                }
-            })
-            .collect();
-        // 파일이 수십 MB가 될 수 있어 정렬과 쓰기는 백그라운드에서 한다.
+        // 파일이 수십 MB가 될 수 있어 정렬과 쓰기는 복사본을 가지고 백그라운드에서 한다.
+        let snapshot = self.index.clone();
         let (file, home) = (self.cache_file.clone(), self.home.clone());
-        std::thread::spawn(move || save_cache(&file, &home, &entries));
+        std::thread::spawn(move || save_cache(&file, &home, &snapshot));
         self.cache_dirty = false;
         self.cache_last_saved = Instant::now();
     }
@@ -835,7 +860,9 @@ impl App {
         if ready {
             let ops = std::mem::take(&mut self.pending_watch);
             self.watch_first_event = None;
-            if apply_watch_ops(&mut self.index, &mut self.index_set, &mut self.index_meta, &ops)
+            if !self.index_on {
+                self.refresh_panels_for(&ops);
+            } else if apply_watch_ops(&mut self.index, &ops)
             {
                 self.indexed_count = self.index.len();
                 self.recompute_search();
@@ -908,14 +935,12 @@ impl App {
             return;
         }
         let mut out: Vec<PathBuf> = Vec::new();
-        for p in &self.index {
+        for item in self.index.items() {
             if out.len() >= 200 {
                 break;
             }
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if q.matches(name) {
-                    out.push(p.clone());
-                }
+            if item.name().is_some_and(|n| q.matches(n)) {
+                out.push(item.path());
             }
         }
         self.cached_results = out;
@@ -964,6 +989,15 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 두 번째로 불렸다면 첫 화면은 무사히 그려졌다. 창을 숨기기 전에 확인한다.
+        if self.vulkan_check > 0 {
+            self.vulkan_check -= 1;
+            if self.vulkan_check == 0 {
+                graphics::started(&settings_dir());
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.run_frame(ctx);
     }
 }
@@ -971,6 +1005,7 @@ impl eframe::App for App {
 impl App {
     /// 한 프레임 전체 (테스트에서도 같은 경로를 쓰기 위해 `update`에서 분리했다).
     fn run_frame(&mut self, ctx: &egui::Context) {
+        self.run_background(ctx);
         // Ctrl+휠: 파일 목록 크기 (이 프로그램은 화면 전체 확대를 쓰지 않는다).
         let z = ctx.input(|i| i.zoom_delta());
         if (z - 1.0).abs() > 1e-4 {
@@ -981,8 +1016,8 @@ impl App {
         self.drain_watch(ctx);
         self.poll_preview(ctx);
         if !self.indexing_done {
-            // 인덱싱이 끝날 때까지 계속 다시 그린다.
-            ctx.request_repaint();
+            // 결과를 받으려면 다시 그려야 하지만, 쉬지 않고 그리면 CPU를 색인만큼 더 쓴다.
+            ctx.request_repaint_after(INDEX_REPAINT);
         }
         self.ensure_texture(ctx);
         if self.compare_on() {
@@ -1022,10 +1057,17 @@ impl App {
             }
         }
 
+        if self.search_only {
+            self.search_only_screen(ctx);
+            return;
+        }
+
         // --- 상태 표시줄 ---
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if self.indexing_done {
+                if !self.index_on {
+                    ui.label(tr("색인 꺼짐 (검색 안 됨)", "Index off (search unavailable)"));
+                } else if self.indexing_done {
                     ui.label(tf!("인덱싱 완료: {}개 파일", "Indexing done: {} files", self.indexed_count));
                     if self.indexed_count >= self.index_limit {
                         ui.colored_label(ui.visuals().warn_fg_color, tr("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)", "(Index limit reached: raise it in Settings → Search)"));
@@ -1443,21 +1485,58 @@ fn window_icon() -> Option<egui::IconData> {
 }
 
 /// 그래픽 백엔드를 고른다. 사용자가 `WGPU_BACKEND`로 정했으면 그대로 따르고,
-/// 아니면 Windows에서는 DirectX12만 쓴다. Vulkan은 원격 가상 디스플레이(StarDesk 등)에서
+/// 아니면 설정에서 메모리 절약(`vulkan`)을 켠 경우 Vulkan, 그 밖에 Windows에서는 DirectX12만 쓴다. Vulkan은 원격 가상 디스플레이(StarDesk 등)에서
 /// 흰 화면 뒤 종료되고, OpenGL은 일부 AMD 드라이버에서 충돌하기 때문이다.
-fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>) -> eframe::egui_wgpu::wgpu::Backends {
+fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, vulkan: bool) -> eframe::egui_wgpu::wgpu::Backends {
     use eframe::egui_wgpu::wgpu::Backends;
-    from_env.unwrap_or(if cfg!(windows) {
+    from_env.unwrap_or(if vulkan {
+        Backends::VULKAN
+    } else if cfg!(windows) {
         Backends::DX12
     } else {
         Backends::PRIMARY | Backends::GL
     })
 }
 
+/// 설정 파일들이 있는 폴더.
+fn settings_dir() -> PathBuf {
+    let cache = cache_path();
+    cache.parent().map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+/// Windows 시작 프로그램으로 실행됐는지 (창 없이 트레이에서 시작한다).
+fn started_by_windows() -> bool {
+    std::env::args().any(|a| a == "--tray")
+}
+
+fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    // 트레이에 이미 떠 있으면 그 창을 띄우고 끝낸다.
+    let tray_on = std::fs::read_to_string(cache_path().with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
+    if tray_on && tray::hand_over_to_running_instance() {
+        return Ok(());
+    }
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
-    setup.instance_descriptor.backends =
-        pick_backends(eframe::egui_wgpu::wgpu::Backends::from_env());
+    // 기본값은 성능 우선이라 GPU 메모리를 수백 MB 미리 잡는다. 2D 화면에는 작게 잡아도 충분하다.
+    let descriptor = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| eframe::egui_wgpu::wgpu::DeviceDescriptor {
+        memory_hints: eframe::egui_wgpu::wgpu::MemoryHints::MemoryUsage,
+        ..descriptor(adapter)
+    });
+    let from_env = eframe::egui_wgpu::wgpu::Backends::from_env();
+    // 환경 변수로 직접 고른 때는 저장한 선택과 복귀 표시를 건드리지 않는다.
+    let graphics = match from_env {
+        Some(_) => graphics::Choice { vulkan: false, fell_back: false },
+        None => graphics::choose(&settings_dir()),
+    };
+    setup.instance_descriptor.backends = pick_backends(from_env, graphics.vulkan);
     let saved_window = std::fs::read_to_string(cache_path().with_file_name(WINDOW_FILE_NAME))
         .ok()
         .and_then(|t| winstate::WindowState::parse(&t));
@@ -1474,6 +1553,10 @@ fn main() -> eframe::Result<()> {
             viewport = viewport.with_position([x, y]);
         }
     }
+    if tray_on && started_by_windows() {
+        // 숨기기 전 한두 화면이 깜빡 보이지 않게 화면 밖에서 연다. 띄울 때 저장한 자리로 옮긴다.
+        viewport = viewport.with_maximized(false).with_position([-32000.0, -32000.0]).with_active(false);
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
@@ -1483,11 +1566,23 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    // `run_native` 대신 직접 돌린다: 창을 숨긴 동안 이벤트 루프를 재우려면 감싸야 한다.
+    let event_loop = winit::event_loop::EventLoop::with_user_event().build()?;
+    let app = eframe::create_native(
         WINDOW_TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+        Box::new(move |cc| {
+            let mut app = App::new(cc);
+            app.vulkan_check = if graphics.vulkan { 2 } else { 0 };
+            if graphics.fell_back {
+                app.fileop_msg = Some(lang::tr("지난번 Vulkan 시작이 끝나지 않아 DirectX 12로 되돌렸습니다.", "Vulkan did not finish starting last time, so DirectX 12 is used again.").to_string());
+            }
+            Ok(Box::new(app))
+        }),
+        &event_loop,
+    );
+    event_loop.run_app(&mut tray::SleepWhileHidden(app))?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -8,9 +8,12 @@
 //! 일어나면 `WatchOp`으로 바꿔 인덱스를 실시간 갱신한다. 이벤트는 UI에서
 //! 700ms 단위로 묶어서 처리한다.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+use crate::index_store::Index;
 use std::thread;
 
 use crate::index_cache::{meta_from, meta_of};
@@ -20,7 +23,7 @@ pub const MAX_INDEXED_FILES: usize = 600_000;
 /// 인덱서 스레드가 UI로 보내는 메시지.
 pub enum IndexMsg {
     /// 경로와 (크기, 수정시간 초, 나노초). 화면 스레드가 디스크를 다시 읽지 않게 함께 보낸다.
-    Batch(Vec<(PathBuf, (u64, u64, u32))>),
+    Batch(Vec<(Arc<Path>, (u64, u64, u32))>),
     Done(usize),
 }
 
@@ -94,10 +97,25 @@ pub fn excluded(rules: &[String], root: &Path, path: &Path) -> bool {
     })
 }
 
+/// 색인하는 동안에도 다른 프로그램이 느려지지 않게 이 스레드의 순위를 낮춘다.
+fn lower_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        const BELOW_NORMAL: i32 = -1;
+        unsafe { SetThreadPriority(GetCurrentThread(), BELOW_NORMAL) };
+    }
+}
+
 /// 홈 디렉터리와, 사용자가 더 고른 드라이브의 인덱싱을 시작한다. 홈을 먼저 읽는다.
 pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, limit: usize) -> Receiver<IndexMsg> {
     let (tx, rx): (Sender<IndexMsg>, Receiver<IndexMsg>) = channel();
     thread::spawn(move || {
+        lower_priority();
         let mut batch = Vec::with_capacity(512);
         let mut total: usize = 0;
         let roots = std::iter::once((&home, 8, false)).chain(extras.iter().map(|r| (r, 12, true)));
@@ -125,7 +143,7 @@ pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, l
                 let Ok(entry) = entry else { continue };
                 // Windows에서는 폴더를 읽을 때 얻은 정보라 추가 비용이 거의 없다.
                 let meta = entry.metadata().ok().and_then(|m| meta_from(&m)).unwrap_or((0, 0, 0));
-                batch.push((entry.path().to_path_buf(), meta));
+                batch.push((Arc::from(entry.path()), meta));
                 total += 1;
                 if batch.len() >= 512 {
                     let chunk = std::mem::take(&mut batch);
@@ -225,104 +243,51 @@ pub fn should_forward(home: &Path, res: &Result<notify::Event, notify::Error>) -
     }
 }
 
-/// 감시 연산들을 인덱스에 적용한다.
-/// `index`/`index_set`/`index_meta`를 갱신하고, 바뀐 게 있으면 true를 반환한다.
-pub fn apply_watch_ops(
-    index: &mut Vec<PathBuf>,
-    index_set: &mut HashSet<PathBuf>,
-    index_meta: &mut HashMap<PathBuf, (u64, u64, u32)>,
-    ops: &[WatchOp],
-) -> bool {
+/// 감시 연산들을 색인에 적용한다. 바뀐 게 있으면 true를 반환한다.
+pub fn apply_watch_ops(index: &mut Index, ops: &[WatchOp]) -> bool {
     let mut changed = false;
     // 삭제는 모아두었다가 한 번만 거른다 (한 건마다 전체를 훑으면 느리다).
     // 폴더는 인덱스에 함께 들어 있으므로, 모르는 경로는 하위 항목도 없다.
     let mut removed: HashSet<PathBuf> = HashSet::new();
     for op in ops {
-        if !matches!(op, WatchOp::Remove(_)) {
-            changed |= drop_removed(index, index_set, index_meta, &mut removed);
+        if !matches!(op, WatchOp::Remove(_)) && !removed.is_empty() {
+            changed |= index.remove_under(&removed);
+            removed.clear();
         }
         match op {
-            WatchOp::Add(path) => {
-                if path.is_dir() {
-                    // 폴더가 생기거나 이름이 바뀐 경우: 안을 다시 스캔한다.
-                    let walker = walkdir::WalkDir::new(path)
-                        .follow_links(false)
-                        .max_depth(8)
-                        .into_iter();
-                    for entry in walker.flatten() {
-                        let p = entry.path().to_path_buf();
-                        if index_set.insert(p.clone()) {
-                            if let Some(m) = meta_of(&p) {
-                                index_meta.insert(p.clone(), m);
-                            }
-                            index.push(p);
-                            changed = true;
-                        }
-                    }
-                } else if path.exists() && index_set.insert(path.clone()) {
-                    if let Some(m) = meta_of(path) {
-                        index_meta.insert(path.clone(), m);
-                    }
-                    index.push(path.clone());
-                    changed = true;
-                }
-            }
+            WatchOp::Add(path) => changed |= add_tree(index, path),
             WatchOp::Remove(path) => {
-                if index_set.contains(path) {
+                if index.contains(path) {
                     removed.insert(path.clone());
                 }
             }
             WatchOp::Rename(from, to) => {
-                // from을 제거하고 to를 추가한다.
-                let had_from = index_set.contains(from)
-                    || index.iter().any(|p| p.starts_with(from));
-                if had_from {
-                    index.retain(|p| p != from && !p.starts_with(from));
-                    index_set.retain(|p| p != from && !p.starts_with(from));
-                    index_meta.retain(|p, _| p != from && !p.starts_with(from));
-                    changed = true;
-                }
-                // to 추가는 Add와 같은 경로로 처리한다.
-                let mut sub: Vec<PathBuf> = Vec::new();
-                let mut sub_set: HashSet<PathBuf> = HashSet::new();
-                let mut sub_meta: HashMap<PathBuf, (u64, u64, u32)> = HashMap::new();
-                if apply_watch_ops(&mut sub, &mut sub_set, &mut sub_meta, &[WatchOp::Add(
-                    to.clone(),
-                )]) {
-                    for p in sub {
-                        if index_set.insert(p.clone()) {
-                            if let Some(m) = sub_meta.get(&p) {
-                                index_meta.insert(p.clone(), *m);
-                            }
-                            index.push(p);
-                            changed = true;
-                        }
-                    }
-                }
+                changed |= index.remove_under(&std::iter::once(from.clone()).collect());
+                changed |= add_tree(index, to);
             }
         }
     }
-    changed |= drop_removed(index, index_set, index_meta, &mut removed);
-    changed
+    changed | index.remove_under(&removed)
 }
 
-/// `removed`와 그 하위 항목을 인덱스에서 뺀다. 뺀 게 있으면 true.
-fn drop_removed(
-    index: &mut Vec<PathBuf>,
-    index_set: &mut HashSet<PathBuf>,
-    index_meta: &mut HashMap<PathBuf, (u64, u64, u32)>,
-    removed: &mut HashSet<PathBuf>,
-) -> bool {
-    if removed.is_empty() {
-        return false;
+/// 파일 하나, 또는 폴더와 그 안을 색인에 넣는다. 새로 넣은 게 있으면 true.
+pub fn add_tree(index: &mut Index, path: &Path) -> bool {
+    let mut added = false;
+    let mut add = |p: &Path| {
+        if !index.contains(p) {
+            let (size, secs, _) = meta_of(p).unwrap_or_default();
+            added |= index.insert(p, size, secs);
+        }
+    };
+    if path.is_dir() {
+        // 폴더가 생기거나 이름이 바뀐 경우: 안을 다시 스캔한다.
+        for entry in walkdir::WalkDir::new(path).follow_links(false).max_depth(8).into_iter().flatten() {
+            add(entry.path());
+        }
+    } else if path.exists() {
+        add(path);
     }
-    let gone = |p: &Path| p.ancestors().any(|a| removed.contains(a));
-    let before = index.len();
-    index.retain(|p| !gone(p));
-    index_set.retain(|p| !gone(p));
-    index_meta.retain(|p, _| !gone(p));
-    removed.clear();
-    index.len() != before
+    added
 }
 
 /// 홈 디렉터리에 대한 파일 감시를 시작한다.
@@ -489,28 +454,24 @@ mod tests {
         let b = dir.join("b.txt");
         fs::write(&a, "hello").unwrap();
 
-        let mut index: Vec<PathBuf> = Vec::new();
-        let mut set: HashSet<PathBuf> = HashSet::new();
-        let mut meta: HashMap<PathBuf, (u64, u64, u32)> = HashMap::new();
+        let mut index = Index::default();
 
         // 추가 (중복 추가는 무시).
-        assert!(apply_watch_ops(&mut index, &mut set, &mut meta, &[WatchOp::Add(a.clone())]));
-        assert!(!apply_watch_ops(&mut index, &mut set, &mut meta, &[WatchOp::Add(a.clone())]));
+        assert!(apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())]));
+        assert!(!apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())]));
         assert_eq!(index.len(), 1);
 
         // 이름 변경: a → b (b 파일이 실제로 있어야 추가된다).
         fs::rename(&a, &b).unwrap();
         assert!(apply_watch_ops(
             &mut index,
-            &mut set,
-            &mut meta,
             &[WatchOp::Rename(a.clone(), b.clone())]
         ));
-        assert_eq!(index, vec![b.clone()]);
-        assert!(!set.contains(&a));
+        assert_eq!(index.paths(), std::slice::from_ref(&b));
+        assert!(!index.contains(&a));
 
         // 제거.
-        assert!(apply_watch_ops(&mut index, &mut set, &mut meta, &[WatchOp::Remove(b.clone())]));
+        assert!(apply_watch_ops(&mut index, &[WatchOp::Remove(b.clone())]));
         assert!(index.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -581,9 +542,9 @@ mod tests {
         fs::create_dir_all(dir.join("d")).unwrap();
         fs::write(dir.join("d").join("in.txt"), "x").unwrap();
         fs::write(dir.join("again.txt"), "x").unwrap();
-        let (mut index, mut set, mut meta) = (Vec::new(), HashSet::new(), HashMap::new());
+        let mut index = Index::default();
         let add = [WatchOp::Add(dir.join("d")), WatchOp::Add(dir.join("again.txt"))];
-        apply_watch_ops(&mut index, &mut set, &mut meta, &add);
+        apply_watch_ops(&mut index, &add);
 
         let ops = [
             WatchOp::Remove(dir.join("again.txt")),
@@ -591,10 +552,8 @@ mod tests {
             WatchOp::Remove(dir.join("never-seen")),
             WatchOp::Add(dir.join("again.txt")),
         ];
-        assert!(apply_watch_ops(&mut index, &mut set, &mut meta, &ops));
+        assert!(apply_watch_ops(&mut index, &ops));
 
-        assert_eq!(index, vec![dir.join("again.txt")]);
-        assert_eq!(set.len(), 1);
-        assert_eq!(meta.len(), 1);
+        assert_eq!(index.paths(), [dir.join("again.txt")]);
     }
 }

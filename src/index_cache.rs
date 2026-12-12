@@ -13,20 +13,13 @@
 //! 버전이나 홈 디렉터리가 안 맞으면 캐시를 무시하고 처음부터 스캔한다.
 
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+
+use crate::index_store::Index;
 
 pub const CACHE_VERSION: &str = "QH_INDEX_V1";
 pub const CACHE_FILE_NAME: &str = "index-cache-v1.txt";
-
-/// 캐시에 저장하는 항목 하나. 경로 + 크기 + 수정시간을 함께 저장해
-/// 다음 실행 때 파일이 바뀌었는지 알 수 있게 한다.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexEntry {
-    pub path: PathBuf,
-    pub len: u64,
-    pub mtime_secs: u64,
-    pub mtime_nanos: u32,
-}
 
 /// 캐시 파일 위치: OS 캐시 디렉터리 아래
 /// `rs-alldir/index-cache-v1.txt`.
@@ -47,58 +40,40 @@ fn data_dir(exe_dir: Option<&Path>, local: PathBuf) -> PathBuf {
     }
 }
 
-/// 항목들을 캐시 파일에 저장한다. 경로는 정렬해서 결정적으로 쓴다.
-pub fn save_cache(path: &Path, home: &Path, entries: &[IndexEntry]) -> std::io::Result<()> {
+/// 색인을 캐시 파일에 저장한다. 경로는 정렬해서 결정적으로 쓴다.
+pub fn save_cache(path: &Path, home: &Path, index: &Index) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut sorted: Vec<&IndexEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut out = String::new();
-    out.push_str(CACHE_VERSION);
-    out.push('\n');
-    out.push_str(&home.to_string_lossy());
-    out.push('\n');
+    let mut sorted: Vec<_> = index.items().collect();
+    sorted.sort_by(|a, b| a.dir().cmp(b.dir()).then_with(|| a.raw_name().cmp(b.raw_name())));
+    // 색인이 크면 파일이 수십 MB라서 통째로 만들지 않고 흘려 쓴다.
+    let mut out = std::io::BufWriter::new(fs::File::create(path)?);
+    writeln!(out, "{CACHE_VERSION}")?;
+    writeln!(out, "{}", home.to_string_lossy())?;
     for e in sorted {
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            e.len,
-            e.mtime_secs,
-            e.mtime_nanos,
-            e.path.to_string_lossy()
-        ));
+        writeln!(out, "{}\t{}\t0\t{}", e.size(), e.secs(), e.path().to_string_lossy())?;
     }
-    fs::write(path, out)
+    out.flush()
 }
 
-/// 캐시 파일을 읽는다. 버전/홈이 안 맞거나 파일이 없으면 None.
-/// 반환값은 (저장된 홈 디렉터리, 항목 목록)이다.
-pub fn load_cache(path: &Path) -> Option<(PathBuf, Vec<IndexEntry>)> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut lines = text.lines();
-    let version = lines.next()?;
-    if version != CACHE_VERSION {
-        return None;
+/// 캐시 파일을 한 줄씩 읽어 `add`(경로, 크기, 수정시간)에 넘긴다.
+/// 파일이 없거나 버전·홈이 안 맞으면 아무것도 넘기지 않고 false.
+pub fn load_cache(path: &Path, home: &Path, mut add: impl FnMut(&Path, u64, u64)) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    let mut lines = std::io::BufReader::new(file).lines().map_while(Result::ok);
+    if lines.next().as_deref() != Some(CACHE_VERSION) || lines.next().map(PathBuf::from).as_deref() != Some(home) {
+        return false;
     }
-    let home = PathBuf::from(lines.next()?);
-    let mut entries = Vec::new();
     for line in lines {
-        if line.is_empty() {
-            continue;
-        }
         let mut parts = line.splitn(4, '\t');
-        let len: u64 = parts.next()?.parse().ok()?;
-        let secs: u64 = parts.next()?.parse().ok()?;
-        let nanos: u32 = parts.next()?.parse().ok()?;
-        let path_str = parts.next()?;
-        entries.push(IndexEntry {
-            path: PathBuf::from(path_str),
-            len,
-            mtime_secs: secs,
-            mtime_nanos: nanos,
-        });
+        let number = |p: Option<&str>| p.and_then(|t| t.parse::<u64>().ok());
+        let (Some(size), Some(secs), Some(_), Some(file)) = (number(parts.next()), number(parts.next()), number(parts.next()), parts.next()) else {
+            continue;
+        };
+        add(Path::new(file), size, secs);
     }
-    Some((home, entries))
+    true
 }
 
 /// 파일 메타데이터를 (크기, 수정시간 초, 수정시간 나노초)로 바꾼다.
@@ -129,37 +104,20 @@ mod tests {
         dir.join(CACHE_FILE_NAME)
     }
 
-    fn sample_entries() -> Vec<IndexEntry> {
-        vec![
-            IndexEntry {
-                path: PathBuf::from("/home/user/b.txt"),
-                len: 20,
-                mtime_secs: 100,
-                mtime_nanos: 5,
-            },
-            IndexEntry {
-                path: PathBuf::from("/home/user/a.txt"),
-                len: 10,
-                mtime_secs: 99,
-                mtime_nanos: 0,
-            },
-        ]
-    }
-
     #[test]
     fn save_load_roundtrip() {
         let file = temp_cache();
         let home = PathBuf::from("/home/user");
-        save_cache(&file, &home, &sample_entries()).unwrap();
-        let (loaded_home, loaded) = load_cache(&file).expect("캐시를 읽어야 한다");
-        assert_eq!(loaded_home, home);
-        assert_eq!(loaded.len(), 2);
+        let mut index = Index::default();
+        index.insert(Path::new("/home/user/b.txt"), 20, 100);
+        index.insert(Path::new("/home/user/a.txt"), 10, 99);
+        save_cache(&file, &home, &index).unwrap();
+        let mut loaded = Vec::new();
+        assert!(load_cache(&file, &home, |p, size, secs| loaded.push((p.to_path_buf(), size, secs))), "캐시를 읽어야 한다");
         // 저장할 때 정렬되므로 a.txt가 먼저 온다.
-        assert_eq!(loaded[0].path, PathBuf::from("/home/user/a.txt"));
-        assert_eq!(loaded[0].len, 10);
-        assert_eq!(loaded[1].path, PathBuf::from("/home/user/b.txt"));
-        assert_eq!(loaded[1].mtime_secs, 100);
-        assert_eq!(loaded[1].mtime_nanos, 5);
+        let names: Vec<_> = loaded.iter().map(|l| (l.0.file_name().unwrap().to_string_lossy().into_owned(), l.1, l.2)).collect();
+        assert_eq!(names, [("a.txt".to_string(), 10, 99), ("b.txt".to_string(), 20, 100)]);
+        assert!(!load_cache(&file, Path::new("/other/home"), |_, _, _| panic!("다른 홈의 캐시")));
     }
 
     #[test]
@@ -167,13 +125,13 @@ mod tests {
         let file = temp_cache();
         fs::write(&file, "QH_INDEX_V0\n/home/user\n10\t99\t0\t/home/user/a.txt\n")
             .unwrap();
-        assert!(load_cache(&file).is_none());
+        assert!(!load_cache(&file, Path::new("/home/user"), |_, _, _| panic!("읽으면 안 된다")));
     }
 
     #[test]
     fn missing_file_returns_none() {
         let file = temp_cache();
-        assert!(load_cache(&file).is_none());
+        assert!(!load_cache(&file, Path::new("/home/user"), |_, _, _| panic!("읽으면 안 된다")));
     }
 }
 

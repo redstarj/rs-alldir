@@ -35,19 +35,65 @@ fn system_fonts() -> Vec<PathBuf> {
     }
 }
 
+/// 글꼴 파일을 egui에 넘길 데이터로 만든다. 읽어 들이지 않고 파일을 주소 공간에 연결해서,
+/// 실제로 쓰는 부분만 메모리에 올라오고 Windows의 다른 프로그램과도 나눠 쓴다.
+/// egui는 소유한 데이터를 해석할 때 한 벌 더 복사하므로 빌려 준다.
+fn font_data(path: &Path) -> Option<egui::FontData> {
+    let data = map_file(path)?;
+    looks_like_font(data).then(|| egui::FontData::from_static(data))
+}
+
+/// 파일을 읽기 전용으로 연결한다. 글꼴은 끝까지 쓰므로 연결을 풀지 않는다.
+#[cfg(windows)]
+fn map_file(path: &Path) -> Option<&'static [u8]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileMappingW(file: isize, security: *const u8, protect: u32, size_high: u32, size_low: u32, name: *const u16) -> isize;
+        fn MapViewOfFile(mapping: isize, access: u32, offset_high: u32, offset_low: u32, bytes: usize) -> *const u8;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const PAGE_READONLY: u32 = 2;
+    const FILE_MAP_READ: u32 = 4;
+    const FILE_SHARE_READ: u32 = 1;
+
+    // 읽기만 함께 허용한다: 연결해 둔 동안 내용이 바뀌면 안 된다.
+    let file = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: 열린 파일을 그 크기만큼 읽기 전용으로 연결한다. 연결을 풀지 않으므로 'static이고,
+    // 연결이 남아 있는 동안 Windows는 파일을 줄이거나 지우지 못하게 한다.
+    unsafe {
+        let mapping = CreateFileMappingW(file.as_raw_handle() as isize, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+        if mapping == 0 {
+            return None;
+        }
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(mapping);
+        (!view.is_null()).then(|| std::slice::from_raw_parts(view, len))
+    }
+}
+
+#[cfg(not(windows))]
+fn map_file(path: &Path) -> Option<&'static [u8]> {
+    let data = std::fs::read(path).ok()?;
+    Some(Box::leak(data.into_boxed_slice()))
+}
+
 /// 한글 글꼴을 egui에 등록하고, 사용한 파일 경로를 돌려준다.
 pub fn install(ctx: &egui::Context, dirs: &[PathBuf]) -> Option<PathBuf> {
     let korean = dirs
         .iter()
         .flat_map(|d| fonts_in(d))
         .chain(system_fonts())
-        .find_map(|p| {
-            let data = std::fs::read(&p).ok()?;
-            looks_like_font(&data).then_some((p, data))
-        });
+        .find_map(|p| font_data(&p).map(|data| (p, data)));
     let mut fonts = egui::FontDefinitions::default();
     let path = korean.map(|(path, data)| {
-        fonts.font_data.insert("korean".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+        fonts.font_data.insert("korean".to_owned(), std::sync::Arc::new(data));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push("korean".to_owned());
         }
@@ -64,13 +110,10 @@ fn add_icon_font(fonts: &mut egui::FontDefinitions) {
         return;
     };
     let dir = PathBuf::from(windir).join("Fonts");
-    let Some(data) = ["SegoeIcons.ttf", "segmdl2.ttf"]
-        .iter()
-        .find_map(|name| std::fs::read(dir.join(name)).ok().filter(|d| looks_like_font(d)))
-    else {
+    let Some(data) = ["SegoeIcons.ttf", "segmdl2.ttf"].iter().find_map(|name| font_data(&dir.join(name))) else {
         return;
     };
-    fonts.font_data.insert(crate::winicons::FAMILY.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+    fonts.font_data.insert(crate::winicons::FAMILY.to_owned(), std::sync::Arc::new(data));
     let mut list = vec![crate::winicons::FAMILY.to_owned()];
     list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(egui::FontFamily::Name(crate::winicons::FAMILY.into()), list);
@@ -116,5 +159,29 @@ mod tests {
 
         assert_eq!(install(&ctx, &[dir]), Some(mine));
         assert!(has_hangul(&ctx));
+    }
+
+    #[test]
+    fn a_font_file_is_borrowed_from_the_file_not_copied_into_memory() {
+        let dir = std::env::temp_dir().join(format!("rsalldir_fontmap_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.ttf");
+        fs::write(&file, [0, 1, 0, 0, 9]).unwrap();
+        let data = font_data(&file).unwrap();
+        assert!(matches!(data.font, std::borrow::Cow::Borrowed([0, 1, 0, 0, 9])));
+        // 연결한 파일은 쓰는 동안 바꿔 쓸 수 없다 (읽어 둔 복사본이 아니라는 뜻).
+        #[cfg(windows)]
+        assert!(fs::write(&file, [1]).is_err());
+    }
+
+    #[test]
+    fn a_missing_empty_or_broken_font_file_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("rsalldir_fontbad_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("empty.ttf"), []).unwrap();
+        fs::write(dir.join("text.ttf"), "not a font").unwrap();
+        for name in ["none.ttf", "empty.ttf", "text.ttf"] {
+            assert!(font_data(&dir.join(name)).is_none(), "{name}");
+        }
     }
 }

@@ -37,6 +37,7 @@ impl App {
                 }
                 ui.separator();
                 if ui.button(tr("끝내기", "Exit")).clicked() {
+                    self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -177,7 +178,12 @@ impl App {
                     self.show_help = true;
                     ui.close();
                 }
-                if ui.button(tr("프로그램 정보", "About")).clicked() {
+                if ui.button(tr("업데이트 확인", "Check for updates")).clicked() {
+                    self.show_about = true;
+                    self.check_for_update(ui.ctx());
+                    ui.close();
+                }
+                if ui.button(tr("프로그램 정보·버전 기록", "About and version history")).clicked() {
                     self.show_about = true;
                     ui.close();
                 }

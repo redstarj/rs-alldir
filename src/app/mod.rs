@@ -1,5 +1,6 @@
 //! `App`의 동작을 기능별로 나눈 모듈.
 
+pub(crate) mod background;
 pub(crate) mod file_actions;
 pub(crate) mod menu;
 pub(crate) mod panel_ui;
