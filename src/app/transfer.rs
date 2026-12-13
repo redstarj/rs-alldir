@@ -56,6 +56,17 @@ pub(crate) struct FileJob {
 impl App {
     /// `srcs`를 `dest`로 복사하거나 옮긴다.
     pub(crate) fn transfer(&mut self, purpose: Purpose, kind: Kind, srcs: &[PathBuf], dest: &Path) {
+        // 이름 충돌은 자체 화면에서 먼저 묻는다 (Windows 기본 창보다 자체 기능 우선).
+        if !cfg!(test) && self.conflict_resolved.is_empty() {
+            let conflicts: Vec<(PathBuf, ConflictChoice)> = srcs.iter()
+                .filter(|src| src.parent() != Some(dest))
+                .filter(|src| src.file_name().map(|n| dest.join(n).exists()).unwrap_or(false))
+                .map(|src| (src.clone(), ConflictChoice::KeepBoth)).collect();
+            if !conflicts.is_empty() {
+                self.conflict_job = Some(ConflictJob { purpose, kind, srcs: srcs.to_vec(), dest: dest.to_path_buf(), items: conflicts });
+                return;
+            }
+        }
         if self.file_jobs.iter().any(|j| j.pending.items.iter().any(|i| srcs.contains(&i.from))) {
             self.fileop_msg = Some(tr("같은 파일의 작업이 아직 진행 중입니다.", "These files are still being processed.").to_string());
             return;
@@ -86,6 +97,12 @@ impl App {
             }
             // 같은 폴더에 복사할 때만 번호를 붙인 새 이름을 정한다. 그 밖에 겹치면 Windows가 묻는다.
             // 시험에서는 물을 수 없으므로 언제나 번호를 붙인다.
+            if let Some(resolved) = self.conflict_resolved.remove(src) {
+                match resolved {
+                    None => continue,
+                    Some(name) => { pending.items.push(Item { from: src.clone(), to_dir: dest.to_path_buf(), name }); continue; }
+                }
+            }
             let name = src.file_name().and_then(|n| n.to_str()).filter(|_| cfg!(test) || same_folder);
             let name = name.and_then(|n| fileops::resolve_conflict(dest, n).file_name().map(|n| n.to_string_lossy().into_owned()));
             pending.items.push(Item { from: src.clone(), to_dir: dest.to_path_buf(), name });
@@ -283,5 +300,68 @@ fn job_message(purpose: Purpose, ok: usize, errors: &[String], dest: &Path) -> S
         Purpose::Delete => tf!("삭제 {}개, 실패 {}개 — {}", "Deleted {}, failed {} — {}", ok, failed, first),
         Purpose::Undo if failed == 0 => tf!("되돌렸습니다: {}개", "Undone: {} item(s)", ok),
         Purpose::Undo => tf!("되돌리기: {}개 완료, 실패 {}개 — {}", "Undo: {} done, {} failed — {}", ok, failed, first),
+    }
+}
+
+/// 이름 충돌 선택지.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ConflictChoice { KeepBoth, Replace, Skip, Numbered }
+
+pub(crate) struct ConflictJob {
+    pub purpose: Purpose,
+    pub kind: Kind,
+    pub srcs: Vec<PathBuf>,
+    pub dest: PathBuf,
+    pub items: Vec<(PathBuf, ConflictChoice)>,
+}
+
+impl App {
+    pub(crate) fn conflict_window(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.conflict_job else { return };
+        let mut action: Option<bool> = None;
+        egui::Window::new(tr("이름이 같은 항목이 있습니다", "Items with the same name exist"))
+            .id(egui::Id::new("conflict_window")).collapsible(false).resizable(true)
+            .show(ctx, |ui| {
+                ui.label(tf!("항목 {}개와 같은 이름이 이미 있습니다.", "{} items already exist with the same name.", job.items.len()));
+                ui.horizontal(|ui| {
+                    ui.label(tr("모두:", "All:"));
+                    for (label, choice) in [(tr("둘 다 유지", "Keep both"), ConflictChoice::KeepBoth), (tr("바꾸기", "Replace"), ConflictChoice::Replace), (tr("건너뛰기", "Skip"), ConflictChoice::Skip), (tr("(1) 붙이기", "Add (1)"), ConflictChoice::Numbered)] {
+                        if ui.button(label).clicked() {
+                            for (_, c) in &mut job.items { *c = choice; }
+                        }
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    for (src, choice) in &mut job.items {
+                        ui.horizontal(|ui| {
+                            ui.label(src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                            for (label, value) in [(tr("둘 다 유지", "Keep both"), ConflictChoice::KeepBoth), (tr("바꾸기", "Replace"), ConflictChoice::Replace), (tr("건너뛰기", "Skip"), ConflictChoice::Skip), (tr("(1) 붙이기", "Add (1)"), ConflictChoice::Numbered)] {
+                                ui.selectable_value(choice, value, label);
+                            }
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(tr("취소", "Cancel")).clicked() { action = Some(false); }
+                    if ui.button(tr("계속", "Continue")).clicked() { action = Some(true); }
+                });
+            });
+        match action {
+            Some(false) => self.conflict_job = None,
+            Some(true) => {
+                let job = self.conflict_job.take().unwrap();
+                for (src, choice) in &job.items {
+                    let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    let resolved = match choice {
+                        ConflictChoice::Skip => None,
+                        ConflictChoice::Replace => Some(Some(name.to_string())),
+                        ConflictChoice::KeepBoth | ConflictChoice::Numbered => Some(fileops::resolve_conflict(&job.dest, name).file_name().map(|n| n.to_string_lossy().into_owned())),
+                    };
+                    self.conflict_resolved.insert(src.clone(), resolved);
+                }
+                self.transfer(job.purpose, job.kind, &job.srcs, &job.dest);
+            }
+            None => {}
+        }
     }
 }

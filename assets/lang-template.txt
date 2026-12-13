@@ -50,6 +50,12 @@ Active panel
 Add
 =
 
+Add (1)
+=
+
+All:
+=
+
 Always excluded (folders that programs write constantly)
 =
 
@@ -198,6 +204,9 @@ Compressing…
 =
 
 Confirm delete
+=
+
+Continue
 =
 
 Copied {} item(s)
@@ -476,6 +485,9 @@ Fit to window
 Fixed keys
 =
 
+Fixed scale for text and buttons
+=
+
 Folder
 =
 
@@ -575,6 +587,9 @@ Installed version
 Installed. It takes effect after a restart.
 =
 
+Interface scale
+=
+
 Items inside an archive are read-only. Copy them out first.
 =
 
@@ -584,7 +599,13 @@ Items that Windows marks as hidden
 Items to show
 =
 
+Items with the same name exist
+=
+
 Jump through the list
+=
+
+Keep both
 =
 
 Keep in the tray
@@ -953,6 +974,9 @@ Renamed: {} → {}
 Rendering the PDF page…
 =
 
+Replace
+=
+
 Replace with
 =
 
@@ -975,6 +999,9 @@ Right-click
 =
 
 Same folder: {}
+=
+
+Scale
 =
 
 Search
@@ -1056,6 +1083,9 @@ Size
 =
 
 Size: {}
+=
+
+Skip
 =
 
 Slideshow
@@ -1326,6 +1356,9 @@ shortcut
 =
 
 {} item(s): {}…{}
+=
+
+{} items already exist with the same name.
 =
 
 {} pages

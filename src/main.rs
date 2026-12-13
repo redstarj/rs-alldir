@@ -401,6 +401,8 @@ struct App {
     clip_seq: u32,
     /// 삭제 확인 중인 경로들.
     confirm_delete: Vec<PathBuf>,
+    conflict_job: Option<app::transfer::ConflictJob>,
+    conflict_resolved: std::collections::HashMap<PathBuf, Option<Option<String>>>,
     pw_prompt: Option<PwPrompt>,
     /// 미리보기를 백그라운드에서 불러온다 (실제 앱). 테스트는 바로 불러온다.
     async_preview: bool,
@@ -723,6 +725,8 @@ impl App {
             clipboard: None,
             clip_seq: 0,
             confirm_delete: Vec::new(),
+            conflict_job: None,
+            conflict_resolved: Default::default(),
             pw_prompt: None,
             async_preview: start_at_my_pc,
             preview_job: None,
@@ -1353,6 +1357,7 @@ impl App {
 
         });
 
+        self.conflict_window(ctx);
         // --- 3단계: 삭제 확인 창 (4단계: 여러 개 삭제) ---
         if !self.confirm_delete.is_empty() {
             let targets = self.confirm_delete.clone();
