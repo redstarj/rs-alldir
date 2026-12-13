@@ -173,6 +173,7 @@ impl App {
                     self.refresh_all_panels();
                     self.panels[idx].click_select(&path, false, false);
                     self.rename_text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.fileop_msg = None;
                     self.rename_target = Some(path);
                 }
                 Err(e) => self.fileop_msg = Some(e),
@@ -221,6 +222,7 @@ impl App {
             match event {
                 shell::Event::Rename(path) => {
                     self.rename_text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.fileop_msg = None;
                     self.rename_target = Some(path);
                 }
                 shell::Event::Changed => self.refresh_all_panels(),

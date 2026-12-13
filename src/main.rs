@@ -29,6 +29,7 @@ mod keymap;
 mod index_store;
 mod indexer;
 mod mypc;
+mod ops;
 mod panel;
 mod preview;
 mod search;
@@ -47,7 +48,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use fileops::{copy_to, delete_permanent, delete_to_trash, move_to, rename_path, ClipboardItem, ClipboardKind};
+use fileops::{copy_to, rename_path, ClipboardItem, ClipboardKind};
 use index_cache::{cache_path, load_cache, save_cache};
 use indexer::{apply_watch_ops, event_to_ops, IndexMsg, WatchOp};
 use panel::{human_size, is_my_pc, my_pc, Panel};
@@ -401,7 +402,10 @@ struct App {
     /// 일괄 이름 변경 창.
     batch: Option<app::batch_rename::Batch>,
     /// 마지막 일괄 변경의 (원래, 새) 이름. 되돌리기에 쓴다.
-    rename_undo: Vec<(PathBuf, PathBuf)>,
+    /// 되돌릴 수 있는 일 (뒤가 최근).
+    undo_stack: Vec<app::transfer::Undo>,
+    /// 뒤에서 도는 파일 작업.
+    file_jobs: Vec<app::transfer::FileJob>,
     rename_text: String,
     /// 파일 작업 결과/오류 메시지 (상태 표시줄에 표시).
     fileop_msg: Option<String>,
@@ -708,7 +712,8 @@ impl App {
             view_h: [400.0; 4],
             rename_target: None,
             batch: None,
-            rename_undo: Vec::new(),
+            undo_stack: Vec::new(),
+            file_jobs: Vec::new(),
             rename_text: String::new(),
             fileop_msg: None,
             target_panel: 1,
@@ -1065,6 +1070,10 @@ impl App {
     fn run_frame(&mut self, ctx: &egui::Context) {
         self.run_background(ctx);
         self.poll_file_jobs();
+        self.poll_transfers();
+        if !self.file_jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         // Ctrl+휠: 파일 목록 크기 (이 프로그램은 화면 전체 확대를 쓰지 않는다).
         let z = ctx.input(|i| i.zoom_delta());
         if (z - 1.0).abs() > 1e-4 {
@@ -1312,7 +1321,7 @@ impl App {
         if !self.confirm_delete.is_empty() {
             let targets = self.confirm_delete.clone();
             let mut close = false;
-            let mut delete: Option<fn(&std::path::Path) -> Result<(), String>> = None;
+            let mut delete: Option<bool> = None;
             egui::Window::new(tr("삭제 확인", "Confirm delete"))
                 .id(egui::Id::new("confirm_delete"))
                 .collapsible(false)
@@ -1335,10 +1344,10 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         if ui.button(tr("휴지통으로 보내기", "Move to Recycle Bin")).clicked() {
-                            delete = Some(delete_to_trash);
+                            delete = Some(false);
                         }
                         if ui.button(tr("영구 삭제", "Delete permanently")).clicked() {
-                            delete = Some(delete_permanent);
+                            delete = Some(true);
                         }
                         if ui.button(tr("취소", "Cancel")).clicked() {
                             close = true;

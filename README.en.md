@@ -96,9 +96,11 @@ Files changed while it is hidden are added to the index the next time the window
 
 - Right-click menu or **Edit** menu: copy, cut, paste, rename, delete, select all.
 - Delete goes to the Recycle Bin by default; the confirmation window also offers permanent delete.
-- Existing files are never overwritten. A duplicate name becomes `name (1)`.
+- Copying into the same folder makes `name (1)`. When the name exists in another folder, Windows asks first.
 - Drag and drop between panels, and both ways with Windows Explorer.
-- Select several files and press **F2** to rename them together with numbers, dates or find and replace. **Edit → Undo rename** restores them.
+- Copy, move and delete run in the Windows progress window (time remaining, pause, cancel). When a name already exists, Windows asks whether to replace, skip or keep both.
+- **Ctrl+Z** undoes copy, move, delete to the Recycle Bin and rename, newest first. Permanent deletes and replaced files cannot be undone.
+- Select several files and press **F2** to rename them together with numbers, dates or find and replace.
 - **Archives** (zip, cbz, 7z, cb7): open them like folders (read-only). Extract with right-click,
   or drag files to another panel. Passwords are kept in memory only.
 
@@ -112,6 +114,7 @@ Files changed while it is hidden are added to the index the next time the window
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New tab / close tab / next tab |
 | Ctrl+C / X / V / A | Copy / cut / paste / select all |
 | F2 / Delete | Rename / delete |
+| Ctrl+Z | Undo |
 | Ctrl+wheel | List size |
 | Ctrl+, | Settings |
 | Ctrl+F / Ctrl+Shift+F | Quick search / search window |

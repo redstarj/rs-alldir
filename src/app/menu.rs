@@ -101,8 +101,8 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.add_enabled(!self.rename_undo.is_empty(), egui::Button::new(tr("이름 변경 되돌리기", "Undo rename"))).clicked() {
-                    self.undo_batch();
+                if ui.add_enabled(!self.undo_stack.is_empty(), egui::Button::new(tr("되돌리기", "Undo")).shortcut_text("Ctrl+Z")).clicked() {
+                    self.undo();
                     ui.close();
                 }
             });

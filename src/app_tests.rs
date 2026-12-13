@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eframe::egui;
 
 use super::*;
-use crate::fileops;
 use crate::app::context_menu::MenuCmd;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -103,7 +102,7 @@ fn deleted_items_leave_the_lists_even_if_one_fails() {
     app.panels[0].select_all();
     app.confirm_delete = vec![home.join("a.txt"), home.join("missing.txt")];
 
-    app.delete_confirmed(fileops::delete_permanent);
+    app.delete_confirmed(true);
 
     assert!(app.panels[0].entries.is_empty(), "지워진 항목은 목록에서 빠져야 한다");
     assert_eq!(app.confirm_delete, vec![home.join("missing.txt")]);
@@ -2522,9 +2521,9 @@ fn f2_on_several_files_renames_them_together_and_can_be_undone() {
     assert!(home.join("사진 01.txt").is_file() && home.join("사진 02.txt").is_file());
     assert!(app.panels[0].entries.iter().any(|e| e.name == "사진 01.txt"));
 
-    app.undo_batch();
+    app.undo();
     assert!(home.join("a.txt").is_file() && home.join("c.txt").is_file());
-    assert!(app.rename_undo.is_empty());
+    assert!(app.undo_stack.is_empty());
 }
 
 #[test]
@@ -2619,4 +2618,44 @@ fn this_pc_columns_do_not_overlap_in_a_narrow_panel() {
             }
         }
     }
+}
+
+#[test]
+fn ctrl_z_takes_back_a_move_then_a_copy() {
+    let home = kb_home("undo_ops");
+    let (mut app, ctx) = app(&home);
+    let dest = home.join("undo_dest");
+    fs::create_dir_all(&dest).unwrap();
+    let file = home.join("b.txt");
+    app.panels[0].click_select(&file, false, false);
+    app.do_copy_to(dest.clone());
+    app.panels[0].click_select(&file, false, false);
+    app.do_move_to(dest.clone());
+    assert!(!file.exists(), "{:?}", app.fileop_msg);
+    assert!(dest.join("b.txt").exists() && dest.join("b (1).txt").exists());
+
+    let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    let input = egui::RawInput {
+        modifiers: ctrl,
+        events: vec![egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.run_frame(ctx));
+    assert!(file.exists(), "이동을 되돌린다: {:?}", app.fileop_msg);
+    assert!(!dest.join("b (1).txt").exists() && dest.join("b.txt").exists());
+
+    app.undo();
+    assert!(!dest.join("b.txt").exists(), "복사본을 치운다");
+    assert!(file.exists(), "원본은 그대로");
+    assert!(app.undo_stack.is_empty());
+}
+
+#[test]
+fn a_permanent_delete_is_not_offered_for_undo() {
+    let home = kb_home("undo_delete");
+    let (mut app, _ctx) = app(&home);
+    app.confirm_delete = vec![home.join("b.txt")];
+    app.delete_confirmed(true);
+    assert!(!home.join("b.txt").exists());
+    assert!(app.undo_stack.is_empty());
 }

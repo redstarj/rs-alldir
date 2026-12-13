@@ -62,9 +62,16 @@ impl App {
         for event in events {
             self.tray_event(ctx, event);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quitting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hide_to_tray(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.tray.is_some() && !self.quitting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_to_tray(ctx);
+            } else if !self.file_jobs.is_empty() {
+                // 지금 끝내면 복사하던 파일이 반쯤 남는다.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.quitting = false;
+                self.fileop_msg = Some(tr("파일 작업이 끝난 뒤에 닫을 수 있습니다. 진행창에서 취소할 수 있습니다.", "You can close after the file operation ends. You can cancel it in the progress window.").to_string());
+            }
         }
     }
 

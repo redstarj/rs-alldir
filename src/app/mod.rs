@@ -2,6 +2,7 @@
 
 pub(crate) mod background;
 pub(crate) mod batch_rename;
+pub(crate) mod transfer;
 pub(crate) mod context_menu;
 pub(crate) mod file_actions;
 pub(crate) mod help;

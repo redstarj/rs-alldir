@@ -1,5 +1,7 @@
 //! 파일 작업: 클립보드, 복사·이동·삭제, 압축 풀기.
 
+use crate::app::transfer::{Purpose, Undo};
+use crate::ops::Kind;
 use crate::lang::tr;
 use crate::clipboard;
 use crate::*;
@@ -49,6 +51,7 @@ impl App {
             EditCmd::Delete => {
                 let targets = self.selection_paths();
                 if !targets.is_empty() {
+                    self.fileop_msg = None;
                     self.confirm_delete = targets;
                 }
             }
@@ -58,6 +61,7 @@ impl App {
                     self.open_batch_rename(targets);
                 } else if let Some(sel) = targets.into_iter().next() {
                     self.rename_text = sel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.fileop_msg = None;
                     self.rename_target = Some(sel);
                 }
             }
@@ -256,72 +260,20 @@ impl App {
 
     /// 선택한 파일들(하나 또는 여러 개)을 대상 폴더로 복사한다.
     pub(crate) fn do_copy_to(&mut self, dest_dir: PathBuf) {
-        if self.refuse_my_pc(&dest_dir) {
-            return;
-        }
         let targets = self.selection_paths();
-        if targets.is_empty() {
+        if self.refuse_my_pc(&dest_dir) || targets.is_empty() {
             return;
         }
-        let mut ok = 0usize;
-        let mut errs: Vec<String> = Vec::new();
-        for src in &targets {
-            match copy_to(src, &dest_dir) {
-                Ok(new_path) => {
-                    ok += 1;
-                    self.update_index_add(&new_path);
-                }
-                Err(e) => errs.push(e),
-            }
-        }
-        self.fileop_msg = Some(if errs.is_empty() {
-            tf!("복사 완료: {}개 → {}", "Copied {} item(s) → {}", ok, dest_dir.display())
-        } else {
-            tf!("복사 완료: {}개, 실패 {}개 — {}", "Copied {}, failed {} — {}", ok, errs.len(), errs[0])
-        });
-        self.refresh_all_panels();
+        self.transfer(Purpose::Copy, Kind::Copy, &targets, &dest_dir);
     }
 
     /// 선택한 파일들(하나 또는 여러 개)을 대상 폴더로 이동한다.
     pub(crate) fn do_move_to(&mut self, dest_dir: PathBuf) {
-        if self.refuse_my_pc(&dest_dir) {
-            return;
-        }
         let targets = self.selection_paths();
-        if targets.is_empty() {
+        if self.refuse_my_pc(&dest_dir) || targets.is_empty() {
             return;
         }
-        let mut ok = 0usize;
-        let mut errs: Vec<String> = Vec::new();
-        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for src in &targets {
-            if src.parent() == Some(dest_dir.as_path()) {
-                errs.push(tf!("같은 폴더: {}", "Same folder: {}", src.display()));
-                continue;
-            }
-            match move_to(src, &dest_dir) {
-                Ok(new_path) => {
-                    ok += 1;
-                    moved.push((src.clone(), new_path));
-                }
-                Err(e) => errs.push(e),
-            }
-        }
-        for (src, new_path) in &moved {
-            self.update_index_remove(src);
-            self.update_index_add(new_path);
-        }
-        self.fileop_msg = Some(if errs.is_empty() {
-            tf!("이동 완료: {}개 → {}", "Moved {} item(s) → {}", ok, dest_dir.display())
-        } else {
-            tf!("이동 완료: {}개, 실패 {}개 — {}", "Moved {}, failed {} — {}", ok, errs.len(), errs[0])
-        });
-        self.clear_selection_paths(&targets);
-        self.refresh_all_panels();
-        if moved.len() == 1 {
-            let new_path = moved[0].1.clone();
-            self.select_file(new_path);
-        }
+        self.transfer(Purpose::Move, Kind::Move, &targets, &dest_dir);
     }
 
     /// 선택 목록에서 지정한 경로들을 빼고, 미리보기 선택도 정리한다.
@@ -355,67 +307,9 @@ impl App {
         if self.refuse_my_pc(&dest_dir) {
             return;
         }
-        let mut ok = 0usize;
-        let mut errs: Vec<String> = Vec::new();
         match cb.kind {
-            ClipboardKind::Copy => {
-                for src in &cb.srcs {
-                    match copy_to(src, &dest_dir) {
-                        Ok(new_path) => {
-                            ok += 1;
-                            self.update_index_add(&new_path);
-                        }
-                        Err(e) => errs.push(e),
-                    }
-                }
-                self.fileop_msg = Some(if errs.is_empty() {
-                    tf!("붙여넣기(복사) 완료: {}개", "Pasted (copy) {} item(s)", ok)
-                } else {
-                    tf!("붙여넣기(복사) 완료: {}개, 실패 {}개 — {}", "Pasted (copy) {}, failed {} — {}", ok, errs.len(), errs[0])
-                });
-                self.refresh_all_panels();
-            }
-            ClipboardKind::Cut => {
-                let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-                for src in &cb.srcs {
-                    if src.parent() == Some(dest_dir.as_path()) {
-                        errs.push(tf!("같은 폴더: {}", "Same folder: {}", src.display()));
-                        continue;
-                    }
-                    match move_to(src, &dest_dir) {
-                        Ok(new_path) => {
-                            ok += 1;
-                            moved.push((src.clone(), new_path));
-                        }
-                        Err(e) => errs.push(e),
-                    }
-                }
-                for (src, new_path) in &moved {
-                    self.update_index_remove(src);
-                    self.update_index_add(new_path);
-                }
-                self.fileop_msg = Some(if errs.is_empty() {
-                    tf!("붙여넣기(이동) 완료: {}개", "Pasted (move) {} item(s)", ok)
-                } else {
-                    tf!("붙여넣기(이동) 완료: {}개, 실패 {}개 — {}", "Pasted (move) {}, failed {} — {}", ok, errs.len(), errs[0])
-                });
-                if errs.is_empty() {
-                    // 옮긴 파일은 더 붙여넣을 수 없다. 탐색기처럼 클립보드를 비운다.
-                    self.clipboard = None;
-                    let _ = clipboard::write(None, "");
-                    self.clip_seq = clipboard::sequence();
-                }
-                self.clear_selection_paths(
-                    &moved.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
-                );
-                self.refresh_all_panels();
-                if moved.len() == 1 {
-                    let new_path = moved[0].1.clone();
-                    if self.selected.as_deref() == Some(moved[0].0.as_path()) {
-                        self.select_file(new_path);
-                    }
-                }
-            }
+            ClipboardKind::Copy => self.transfer(Purpose::PasteCopy, Kind::Copy, &cb.srcs, &dest_dir),
+            ClipboardKind::Cut => self.transfer(Purpose::PasteCut, Kind::Move, &cb.srcs, &dest_dir),
         }
     }
 
@@ -429,6 +323,7 @@ impl App {
                 self.refresh_all_panels();
                 self.panels[idx].click_select(&path, false, false);
                 self.rename_text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.fileop_msg = None;
                 self.rename_target = Some(path);
             }
             Err(e) => self.fileop_msg = Some(e),
@@ -450,6 +345,9 @@ impl App {
                 self.rename_text.clear();
                 self.update_index_remove(&target);
                 self.update_index_add(&new_path);
+                if new_path != target {
+                    self.push_undo(Undo::Rename(vec![(target.clone(), new_path.clone())]));
+                }
                 self.refresh_all_panels();
                 if self.selected.as_deref() == Some(target.as_path()) {
                     self.select_file(new_path);
@@ -459,35 +357,4 @@ impl App {
         }
     }
 
-    /// 삭제 확인 창의 대상에 `delete`를 적용한다.
-    /// 성공한 것은 바로 목록에서 빼고, 실패한 것만 확인 창에 남긴다.
-    pub(crate) fn delete_confirmed(&mut self, delete: fn(&std::path::Path) -> Result<(), String>) {
-        let mut done = Vec::new();
-        let mut failed = Vec::new();
-        let mut first_err = None;
-        for t in std::mem::take(&mut self.confirm_delete) {
-            match delete(&t) {
-                Ok(()) => done.push(t),
-                Err(e) => {
-                    first_err.get_or_insert(e);
-                    failed.push(t);
-                }
-            }
-        }
-        self.fileop_msg = Some(match first_err {
-            None => tf!("삭제했습니다: {}개", "Deleted {} item(s)", done.len()),
-            Some(e) => tf!("삭제 {}개, 실패 {}개 — {e}", "Deleted {}, failed {} — {e}", done.len(), failed.len()),
-        });
-        self.after_delete(&done);
-        self.confirm_delete = failed;
-    }
-
-    /// 삭제 완료 후 공통 정리 (패널/인덱스 갱신, 선택 해제).
-    pub(crate) fn after_delete(&mut self, paths: &[PathBuf]) {
-        for p in paths {
-            self.update_index_remove(p);
-        }
-        self.refresh_all_panels();
-        self.clear_selection_paths(paths);
-    }
 }

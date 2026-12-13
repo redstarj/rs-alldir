@@ -2,6 +2,17 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.12.0 (2026-12-13)
+
+New
+- Copy, move and delete use the Windows progress window: time remaining, pause, cancel. The app stays responsive with large files
+- When a name already exists, Windows asks whether to replace, skip or keep both
+- Ctrl+Z (Edit → Undo): undoes copy, move, delete to the Recycle Bin and rename, up to the last 20. Permanent deletes and replaced files cannot be undone
+- The app closes only after file operations have finished
+
+Fixed
+- A message from an earlier action looked like an error in the delete and rename windows
+
 ## 0.11.0 (2026-12-13)
 
 New

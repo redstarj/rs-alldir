@@ -1,5 +1,6 @@
 //! 일괄 이름 변경 창과 되돌리기.
 
+use crate::app::transfer::Undo;
 use crate::batch_rename::{self, Rules};
 use crate::lang::tr;
 use crate::*;
@@ -33,26 +34,25 @@ impl App {
         match batch_rename::apply(&pairs) {
             Ok(done) => {
                 self.batch = None;
-                self.fileop_msg = Some(tf!("이름을 바꿨습니다: {}개 (편집 → 이름 변경 되돌리기)", "Renamed {} item(s) (Edit → Undo rename)", done.len()));
+                self.fileop_msg = Some(tf!("이름을 바꿨습니다: {}개 (Ctrl+Z로 되돌리기)", "Renamed {} item(s) (Ctrl+Z to undo)", done.len()));
                 self.after_renames(&done);
-                self.rename_undo = done;
+                self.push_undo(Undo::Rename(done));
             }
             Err(e) => self.fileop_msg = Some(e),
         }
     }
 
-    pub(crate) fn undo_batch(&mut self) {
-        if self.rename_undo.is_empty() {
-            return;
-        }
-        let back: Vec<_> = self.rename_undo.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+    pub(crate) fn undo_rename(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
+        let back: Vec<_> = pairs.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
         match batch_rename::apply(&back) {
             Ok(done) => {
-                self.rename_undo.clear();
                 self.fileop_msg = Some(tf!("이름을 되돌렸습니다: {}개", "Restored {} name(s)", done.len()));
                 self.after_renames(&done);
             }
-            Err(e) => self.fileop_msg = Some(e),
+            Err(e) => {
+                self.push_undo(Undo::Rename(pairs));
+                self.fileop_msg = Some(e);
+            }
         }
     }
 

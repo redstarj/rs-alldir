@@ -50,6 +50,7 @@ impl App {
             Cut,
             Paste,
             SelectAll,
+            Undo,
             NewTab,
             CloseTab,
             NextTab,
@@ -74,7 +75,8 @@ impl App {
             });
         // egui-winit은 Ctrl+C/X/V를 Key가 아니라 Copy/Cut/Paste 이벤트로 보낸다.
         // Windows의 Shift+Delete도 Cut으로 오므로 삭제로 돌린다.
-        let act = bound.or_else(|| ctx.input(|i| {
+        let undo = ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z));
+        let act = bound.or(undo.then_some(Act::Undo)).or_else(|| ctx.input(|i| {
             let clip = i.events.iter().find_map(|e| match e {
                 egui::Event::Copy => Some(Act::Copy),
                 egui::Event::Cut if i.modifiers.shift && !i.modifiers.command => Some(Act::Delete),
@@ -141,6 +143,7 @@ impl App {
             }
         }
         match act {
+            Some(Act::Undo) => self.undo(),
             Some(Act::SelectAll) => {
                 // 활성 패널의 모든 항목을 선택한다.
                 self.panels[self.active_panel].select_all();
@@ -157,6 +160,7 @@ impl App {
             Some(Act::Delete) => {
                 let targets = self.selection_paths();
                 if !targets.is_empty() {
+                    self.fileop_msg = None;
                     self.confirm_delete = targets;
                 }
             }

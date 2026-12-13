@@ -1,6 +1,8 @@
 //! 패널: 탭, 주소줄, 목록, 끌어다 놓기.
 
 use crate::lang::tr;
+use crate::app::transfer::Purpose;
+use crate::ops::Kind;
 use crate::panel::PcSort;
 use crate::app::context_menu::{folder_menu, item_menu, ItemMenu, MenuCmd};
 use crate::*;
@@ -908,38 +910,8 @@ impl App {
             copy: drag.copy || drag.paths.iter().any(|p| archive::split(p).is_some()),
             ..drag
         };
-        let mut ok = 0usize;
-        let mut errs: Vec<String> = Vec::new();
-        for src in &drag.paths {
-            if !drag.copy && src.parent() == Some(dest.as_path()) {
-                continue; // 이미 그 폴더에 있다
-            }
-            let res = if drag.copy {
-                copy_to(src, &dest)
-            } else {
-                move_to(src, &dest)
-            };
-            match res {
-                Ok(new_path) => {
-                    ok += 1;
-                    if drag.copy {
-                        self.update_index_add(&new_path);
-                    } else {
-                        self.update_index_remove(src);
-                        self.update_index_add(&new_path);
-                    }
-                }
-                Err(e) => errs.push(e),
-            }
-        }
-        let verb = if drag.copy { tr("복사", "Copy") } else { tr("이동", "Move") };
-        self.fileop_msg = Some(if errs.is_empty() {
-            tf!("드래그 {verb} 완료: {ok}개 → 패널 {}", "Drag {verb}: {ok} item(s) → panel {}", target + 1)
-        } else {
-            tf!("드래그 {verb} 완료: {ok}개, 실패 {}개 — {}", "Drag {verb}: {ok} done, {} failed — {}", errs.len(), errs[0])
-        });
-        self.clear_selection_paths(&drag.paths);
-        self.refresh_all_panels();
+        let kind = if drag.copy { Kind::Copy } else { Kind::Move };
+        self.transfer(Purpose::Drag { panel: target, copy: drag.copy }, kind, &drag.paths, &dest);
     }
 
     /// 4단계: OS 탐색기에서 끌어온 파일을 활성 패널 폴더에 복사한다.
@@ -949,26 +921,8 @@ impl App {
             return;
         }
         let dest = self.panels[self.active_panel].current_dir.clone();
-        let mut ok = 0usize;
-        let mut errs: Vec<String> = Vec::new();
-        for f in &dropped {
-            let Some(src) = &f.path else {
-                continue;
-            };
-            match copy_to(src, &dest) {
-                Ok(new_path) => {
-                    ok += 1;
-                    self.update_index_add(&new_path);
-                }
-                Err(e) => errs.push(e),
-            }
-        }
-        self.fileop_msg = Some(if errs.is_empty() {
-            tf!("외부에서 {}개를 가져왔습니다 → 패널 {}", "Imported {} item(s) → panel {}", ok, self.active_panel + 1)
-        } else {
-            tf!("외부에서 가져오기: {}개 완료, 실패 {}개 — {}", "Import: {} done, {} failed — {}", ok, errs.len(), errs[0])
-        });
-        self.refresh_all_panels();
+        let srcs: Vec<PathBuf> = dropped.iter().filter_map(|f| f.path.clone()).collect();
+        self.transfer(Purpose::Import, Kind::Copy, &srcs, &dest);
     }
 }
 

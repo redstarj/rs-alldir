@@ -100,11 +100,6 @@ fn check_not_inside(src: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 다른 볼륨 사이의 rename 실패인지 (Windows 17, Unix EXDEV).
-fn is_cross_device(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::CrossesDevices
-}
-
 /// 디렉터리를 재귀적으로 복사한다.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
@@ -156,11 +151,11 @@ pub fn copy_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// 파일 또는 폴더를 `dest_dir` 안으로 이동한다. 이름이 충돌하면 자동 변경한다.
-/// 같은 볼륨이면 rename, 다른 볼륨이면 복사 후 원본 삭제로 처리한다.
-/// 이동된 최종 경로를 반환한다.
-pub fn move_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
-    deny_archive(src)?;
+/// Windows 파일 작업에 맡기기 전의 확인.
+pub fn check_transfer(src: &Path, dest_dir: &Path, is_move: bool) -> Result<(), String> {
+    if is_move {
+        deny_archive(src)?;
+    }
     deny_archive_dest(dest_dir)?;
     if !src.exists() {
         return Err(tf!("원본이 없습니다: {}", "Source not found: {}", src.display()));
@@ -168,22 +163,7 @@ pub fn move_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     if !dest_dir.is_dir() {
         return Err(tf!("대상 폴더가 없습니다: {}", "Destination folder not found: {}", dest_dir.display()));
     }
-    check_not_inside(src, dest_dir)?;
-    let name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| tr("파일 이름을 알 수 없습니다.", "Unknown file name.").to_string())?;
-    let dest = resolve_conflict(dest_dir, name);
-    match fs::rename(src, &dest) {
-        Ok(()) => Ok(dest),
-        Err(e) if is_cross_device(&e) => {
-            // 다른 볼륨 — 복사가 전부 끝난 뒤에만 원본을 지운다.
-            let copied = copy_to(src, dest_dir)?;
-            delete_permanent(src)?;
-            Ok(copied)
-        }
-        Err(e) => Err(tf!("이동 실패: {e}", "Move failed: {e}")),
-    }
+    check_not_inside(src, dest_dir)
 }
 
 /// 파일 또는 폴더의 이름을 바꾼다. 같은 폴더 안에서만 동작한다.
@@ -214,20 +194,9 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// 휴지통으로 보낸다. 성공하면 Ok, 실패하면 에러(호출자는 확인 후 영구 삭제 가능).
-pub fn delete_to_trash(path: &Path) -> Result<(), String> {
-    deny_archive(path)?;
-    trash::delete(path).map_err(|e| tf!("휴지통으로 보내기 실패: {e}", "Could not move to the Recycle Bin: {e}"))
-}
-
-/// 영구 삭제한다. 파일은 remove_file, 폴더는 remove_dir_all.
-pub fn delete_permanent(path: &Path) -> Result<(), String> {
-    deny_archive(path)?;
-    if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|e| tf!("폴더 삭제 실패: {e}", "Could not delete folder: {e}"))
-    } else {
-        fs::remove_file(path).map_err(|e| tf!("파일 삭제 실패: {e}", "Could not delete file: {e}"))
-    }
+/// 지울 수 있는 것인지. 압축 파일 안의 항목은 지울 수 없다.
+pub fn check_delete(path: &Path) -> Result<(), String> {
+    deny_archive(path)
 }
 
 /// `dir` 안에 겹치지 않는 이름의 새 폴더를 만든다.
@@ -348,28 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn move_file_and_dir() {
-        let dir = temp_dir("move");
-        let src = dir.join("b.txt");
-        fs::write(&src, "move me").unwrap();
-        let dest_dir = dir.join("dest");
-        fs::create_dir_all(&dest_dir).unwrap();
-
-        let moved = move_to(&src, &dest_dir).unwrap();
-        assert_eq!(moved, dest_dir.join("b.txt"));
-        assert!(!src.exists(), "이동 후 원본이 없어야 한다");
-        assert_eq!(fs::read_to_string(&moved).unwrap(), "move me");
-
-        // 폴더 이동 (재귀 복사 경로가 아니라 rename 경로).
-        let sub = dir.join("sub");
-        fs::create_dir_all(sub.join("inner")).unwrap();
-        fs::write(sub.join("inner").join("c.txt"), "c").unwrap();
-        let moved_dir = move_to(&sub, &dest_dir).unwrap();
-        assert!(moved_dir.join("inner").join("c.txt").exists());
-        assert!(!sub.exists());
-    }
-
-    #[test]
     fn rename_validates_and_resolves_conflict() {
         let dir = temp_dir("rename");
         let src = dir.join("old.txt");
@@ -418,18 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn trash_delete_moves_to_trash() {
-        // 임시 폴더의 파일만 휴지통으로 보낸다. trash 크레이트가
-        // 이 환경에서 실패하면(휴지통 없음 등) 테스트를 건너뛰지 않고
-        // 실패로 기록한다 — 실제 삭제 동작이 필요하기 때문이다.
-        let dir = temp_dir("trash");
-        let src = dir.join("t.txt");
-        fs::write(&src, "trash me").unwrap();
-        delete_to_trash(&src).expect("휴지통으로 보내기");
-        assert!(!src.exists());
-    }
-
-    #[test]
     fn copy_folder_into_itself_is_rejected() {
         let dir = temp_dir("selfcopy");
         let src = dir.join("A");
@@ -446,14 +381,6 @@ mod tests {
         let src = dir.join("A");
         fs::create_dir_all(&src).unwrap();
         assert!(copy_to(&src, &src).is_err());
-    }
-
-    #[test]
-    fn cross_device_error_is_recognised() {
-        // Windows ERROR_NOT_SAME_DEVICE = 17, Unix EXDEV = 18
-        let code = if cfg!(windows) { 17 } else { 18 };
-        assert!(is_cross_device(&std::io::Error::from_raw_os_error(code)));
-        assert!(!is_cross_device(&std::io::Error::from_raw_os_error(2)));
     }
 
     #[test]
@@ -519,10 +446,9 @@ mod tests {
     fn a_zip_is_read_only_for_move_rename_and_delete() {
         let (d, z) = zip_with_files("zip_ro");
         let inside = crate::archive::join(&z, "a.txt");
-        assert!(move_to(&inside, &d).unwrap_err().contains("압축"));
+        assert!(check_transfer(&inside, &d, true).unwrap_err().contains("압축"));
         assert!(rename_path(&inside, "x.txt").unwrap_err().contains("압축"));
-        assert!(delete_permanent(&inside).unwrap_err().contains("압축"));
-        assert!(delete_to_trash(&inside).unwrap_err().contains("압축"));
+        assert!(check_delete(&inside).unwrap_err().contains("압축"));
         assert!(z.is_file(), "압축 파일은 그대로");
     }
 
@@ -533,7 +459,7 @@ mod tests {
         fs::write(&src, b"n").unwrap();
         let dest = crate::archive::join(&z, "");
         assert!(copy_to(&src, &dest).unwrap_err().contains("압축"));
-        assert!(move_to(&src, &dest).unwrap_err().contains("압축"));
+        assert!(check_transfer(&src, &dest, true).unwrap_err().contains("압축"));
         assert!(src.is_file());
     }
 
