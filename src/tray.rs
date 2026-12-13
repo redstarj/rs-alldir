@@ -3,6 +3,8 @@
 //! 창을 숨기면 eframe은 화면을 갱신하지 않는다. 그래서 트레이는 자기 스레드에서 메시지를 받고,
 //! 앱 창을 Windows API로 직접 띄운 다음 무슨 일이 있었는지 알려 준다.
 
+use std::path::PathBuf;
+use crate::shell::DragEnd;
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,6 +136,27 @@ fn is_paste_key(physical: PhysicalKey, logical: &Key, mods: ModifiersState) -> b
     (mods.control_key() && !mods.alt_key() && v) || (mods.shift_key() && !mods.control_key() && physical == PhysicalKey::Code(KeyCode::Insert))
 }
 
+thread_local! {
+    static DRAG_REQUEST: std::cell::RefCell<Option<(isize, Vec<PathBuf>)>> = const { std::cell::RefCell::new(None) };
+    static DRAG_END: std::cell::Cell<Option<DragEnd>> = const { std::cell::Cell::new(None) };
+}
+
+/// 창 밖 끌기를 부탁한다. 화면을 그리는 중에 바로 하면 창 메시지가 겹쳐 들어온다.
+#[cfg_attr(test, allow(dead_code))]
+pub fn request_drag_out(window: isize, paths: Vec<PathBuf>) {
+    DRAG_REQUEST.with(|r| *r.borrow_mut() = Some((window, paths)));
+}
+
+pub fn take_drag_end() -> Option<DragEnd> {
+    DRAG_END.with(|e| e.take())
+}
+
+/// 시험용: 끌기가 끝난 것처럼 만든다.
+#[cfg(test)]
+pub fn finish_drag_out(end: DragEnd) {
+    DRAG_END.with(|e| e.set(Some(end)));
+}
+
 pub fn note_paste_key() {
     PASTE_KEY.with(|p| p.set(true));
 }
@@ -174,6 +197,10 @@ impl<T: 'static, A: ApplicationHandler<T>> ApplicationHandler<T> for SleepWhileH
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.0.about_to_wait(event_loop);
+        if let Some((window, paths)) = DRAG_REQUEST.with(|r| r.borrow_mut().take()) {
+            let end = crate::shell::drag_out(window, &paths);
+            DRAG_END.with(|e| e.set(Some(end)));
+        }
         if HIDDEN.load(Ordering::Relaxed) {
             event_loop.set_control_flow(ControlFlow::Wait);
         }

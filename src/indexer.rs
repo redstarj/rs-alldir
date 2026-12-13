@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::index_store::Index;
 use std::thread;
@@ -76,6 +76,50 @@ pub fn is_indexed_path(home: &Path, path: &Path) -> bool {
         }
     }
     true
+}
+
+/// 추가 드라이브 `root` 안에서 색인·감시 범위인지. 홈은 따로 본다. 깊이 12, 맨 위 Windows 폴더 제외.
+fn in_drive(home: &Path, root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    if rel.as_os_str().is_empty() || path.starts_with(home) || rel.components().count() > 12 {
+        return false;
+    }
+    let mut names = rel.components().filter_map(|c| c.as_os_str().to_str()).peekable();
+    if names.peek().is_some_and(|first| first.eq_ignore_ascii_case("Windows")) {
+        return false;
+    }
+    !names.any(should_skip)
+}
+
+/// 홈이나 감시 중인 추가 드라이브에서 색인하는 경로인지.
+pub fn is_watched(home: &Path, drives: &[PathBuf], path: &Path) -> bool {
+    is_indexed_path(home, path) || drives.iter().any(|root| in_drive(home, root, path))
+}
+
+/// 실시간 감시를 걸어도 되는 곳인지. USB 메모리는 감시하면 안전 제거가 막히고,
+/// 네트워크 드라이브는 멈추거나 알림을 놓칠 수 있어 고정 디스크만 감시한다.
+pub fn watchable(root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        const DRIVE_FIXED: u32 = 3;
+        let Some(std::path::Component::Prefix(prefix)) = root.components().next() else {
+            return false;
+        };
+        let drive: Vec<u16> = prefix.as_os_str().encode_wide().chain([b'\\' as u16, 0]).collect();
+        // SAFETY: 0으로 끝나는 문자열을 넘긴다.
+        root.is_dir() && unsafe { GetDriveTypeW(drive.as_ptr()) } == DRIVE_FIXED
+    }
+    #[cfg(not(windows))]
+    {
+        root.is_dir()
+    }
 }
 
 /// 사용자가 검색에서 빼기로 한 것인지. `rules`의 각 줄은 전체 경로(그 아래 전부)이거나
@@ -178,7 +222,7 @@ pub enum WatchOp {
 
 /// `notify` 이벤트 하나를 인덱스 연산 목록으로 바꾼다.
 /// 인덱싱 범위 밖의 경로는 버리고, 접근(Access) 이벤트는 무시한다.
-pub fn event_to_ops(home: &Path, ev: &notify::Event) -> Vec<WatchOp> {
+pub fn event_to_ops(home: &Path, drives: &[PathBuf], ev: &notify::Event) -> Vec<WatchOp> {
     use notify::event::{ModifyKind, RenameMode};
     use notify::EventKind;
 
@@ -186,7 +230,7 @@ pub fn event_to_ops(home: &Path, ev: &notify::Event) -> Vec<WatchOp> {
     let paths: Vec<&Path> = ev
         .paths
         .iter()
-        .filter(|p| is_indexed_path(home, p))
+        .filter(|p| is_watched(home, drives, p))
         .map(|p| p.as_path())
         .collect();
     if paths.is_empty() {
@@ -236,9 +280,9 @@ pub fn event_to_ops(home: &Path, ev: &notify::Event) -> Vec<WatchOp> {
 }
 
 /// 감시 이벤트를 앱에 알릴지 판단한다. 인덱스에 영향이 없는 이벤트는 앱을 깨우지 않는다.
-pub fn should_forward(home: &Path, res: &Result<notify::Event, notify::Error>) -> bool {
+pub fn should_forward(home: &Path, drives: &[PathBuf], res: &Result<notify::Event, notify::Error>) -> bool {
     match res {
-        Ok(ev) => !event_to_ops(home, ev).is_empty(),
+        Ok(ev) => !event_to_ops(home, drives, ev).is_empty(),
         Err(_) => true,
     }
 }
@@ -305,6 +349,7 @@ pub fn add_tree(index: &mut Index, path: &Path) -> bool {
 /// 반환값은 (감시자, 수신 채널, 감시 중인 폴더 수, 건너뛴 폴더 수)이다.
 pub fn start_watcher(
     home: &Path,
+    drives: Arc<Mutex<Vec<PathBuf>>>,
     ctx: &eframe::egui::Context,
 ) -> Result<
     (
@@ -321,7 +366,7 @@ pub fn start_watcher(
     let filter_home = home.to_path_buf();
     let mut watcher = notify::RecommendedWatcher::new(
         move |res| {
-            if !should_forward(&filter_home, &res) {
+            if !should_forward(&filter_home, &drives.lock().unwrap_or_else(|e| e.into_inner()), &res) {
                 return;
             }
             let _ = tx.send(res);
@@ -414,13 +459,13 @@ mod tests {
 
         let ev = make_event(EventKind::Create(notify::event::CreateKind::File), vec![h.join("new.txt")]);
         assert_eq!(
-            event_to_ops(&h, &ev),
+            event_to_ops(&h, &[], &ev),
             vec![WatchOp::Add(h.join("new.txt"))]
         );
 
         let ev = make_event(EventKind::Remove(notify::event::RemoveKind::File), vec![h.join("old.txt")]);
         assert_eq!(
-            event_to_ops(&h, &ev),
+            event_to_ops(&h, &[], &ev),
             vec![WatchOp::Remove(h.join("old.txt"))]
         );
 
@@ -430,19 +475,19 @@ mod tests {
             vec![h.join("a.txt"), h.join("b.txt")],
         );
         assert_eq!(
-            event_to_ops(&h, &ev),
+            event_to_ops(&h, &[], &ev),
             vec![WatchOp::Rename(h.join("a.txt"), h.join("b.txt"))]
         );
 
         // 범위 밖 경로는 버린다.
         let ev = make_event(EventKind::Create(notify::event::CreateKind::File), vec![h.join(".cache/x")]);
-        assert!(event_to_ops(&h, &ev).is_empty());
+        assert!(event_to_ops(&h, &[], &ev).is_empty());
 
         // 접근 이벤트는 무시한다.
         let ev = make_event(EventKind::Access(notify::event::AccessKind::Open(
             notify::event::AccessMode::Read,
         )), vec![h.join("a.txt")]);
-        assert!(event_to_ops(&h, &ev).is_empty());
+        assert!(event_to_ops(&h, &[], &ev).is_empty());
     }
 
     #[test]
@@ -482,7 +527,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("qh_watch_lock_{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(home.join("parent").join("child")).unwrap();
-        let (_w, rx, _, _) = start_watcher(&home, &eframe::egui::Context::default()).unwrap();
+        let (_w, rx, _, _) = start_watcher(&home, Default::default(), &eframe::egui::Context::default()).unwrap();
 
         fs::rename(home.join("parent"), home.join("parent2"))
             .expect("감시 중에도 폴더 이름을 바꿀 수 있어야 한다");
@@ -507,7 +552,7 @@ mod tests {
         fs::create_dir_all(home.join("big")).unwrap();
         fs::write(home.join("f.txt"), "x").unwrap();
         let modify = |p: PathBuf| {
-            event_to_ops(&home, &make_event(notify::EventKind::Modify(ModifyKind::Any), vec![p]))
+            event_to_ops(&home, &[], &make_event(notify::EventKind::Modify(ModifyKind::Any), vec![p]))
         };
 
         assert!(modify(home.join("big")).is_empty());
@@ -529,10 +574,10 @@ mod tests {
         let noisy = make_event(notify::EventKind::Create(notify::event::CreateKind::File), vec![h.join("AppData/Local/x.tmp")]);
         let modify = make_event(notify::EventKind::Modify(notify::event::ModifyKind::Any), vec![h.join("Documents/a.txt")]);
         let real = make_event(notify::EventKind::Create(notify::event::CreateKind::File), vec![h.join("Documents/new.txt")]);
-        assert!(!should_forward(&h, &Ok(noisy)));
-        assert!(!should_forward(&h, &Ok(modify)));
-        assert!(should_forward(&h, &Ok(real)));
-        assert!(should_forward(&h, &Err(notify::Error::generic("x"))), "오류는 알려야 한다");
+        assert!(!should_forward(&h, &[], &Ok(noisy)));
+        assert!(!should_forward(&h, &[], &Ok(modify)));
+        assert!(should_forward(&h, &[], &Ok(real)));
+        assert!(should_forward(&h, &[], &Err(notify::Error::generic("x"))), "오류는 알려야 한다");
     }
 
     #[test]
@@ -555,5 +600,20 @@ mod tests {
         assert!(apply_watch_ops(&mut index, &ops));
 
         assert_eq!(index.paths(), [dir.join("again.txt")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extra_drives_are_watched_within_the_indexed_area() {
+        let home = PathBuf::from(r"C:\Users\me");
+        let drives = [PathBuf::from(r"D:\"), PathBuf::from(r"C:\")];
+        for yes in [r"D:\photos\a.jpg", r"C:\work\a.txt", r"C:\Users\me\a.txt"] {
+            assert!(is_watched(&home, &drives, Path::new(yes)), "{yes}");
+        }
+        for no in [r"C:\Windows\System32\a.dll", r"D:\$RECYCLE.BIN\x", r"D:\p\node_modules\a.js", r"E:\a.txt", r"C:\Users\me\AppData\Local\x.tmp", r"D:\"] {
+            assert!(!is_watched(&home, &drives, Path::new(no)), "{no}");
+        }
+        assert!(watchable(&std::env::temp_dir()));
+        assert!(!watchable(Path::new(r"\\server\share\")));
     }
 }

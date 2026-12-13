@@ -346,6 +346,7 @@ impl App {
             self.index_rx = std::sync::mpsc::channel().1;
             self.indexing_done = true;
             self.indexed_count = 0;
+            self.sync_drive_watches();
         }
         self.cache_loaded_count = 0;
         self.find.results = Vec::new();
@@ -355,6 +356,7 @@ impl App {
 
     /// 색인을 처음부터 다시 읽는다. 끝날 때까지는 기존 색인으로 검색된다.
     pub(crate) fn reindex(&mut self) {
+        self.sync_drive_watches();
         if !self.index_on {
             return;
         }

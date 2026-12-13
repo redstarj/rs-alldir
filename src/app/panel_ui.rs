@@ -5,7 +5,18 @@ use crate::panel::PcSort;
 use crate::app::context_menu::{folder_menu, item_menu, ItemMenu, MenuCmd};
 use crate::*;
 
-pub(crate) const PC_COLS: f32 = 270.0;
+/// "내 PC" 열이 오른쪽에서 차지하는 폭: 전부 / 종류 없이 / 사용 가능만.
+const PC_COLS: f32 = 270.0;
+const PC_COLS_NO_KIND: f32 = 170.0;
+const PC_COLS_FREE: f32 = 80.0;
+
+/// 이름 열에 남겨 둘 최소 폭.
+const PC_NAME_MIN: f32 = 110.0;
+
+/// 패널이 좁으면 "종류", 그다음 "전체 크기" 열을 감춘다. 돌려주는 값은 열이 차지하는 폭.
+fn pc_cols(width: f32) -> f32 {
+    [PC_COLS, PC_COLS_NO_KIND].into_iter().find(|cols| width - cols >= PC_NAME_MIN).unwrap_or(PC_COLS_FREE)
+}
 
 /// 썸네일 보기에서 한 줄의 기본 높이.
 pub(crate) const THUMB_ROW_H: f32 = 64.0;
@@ -197,8 +208,13 @@ pub(crate) fn paint_row_columns(
     if let Some(panel::PcRow::Item { kind, total, free, .. }) = &entry.pc {
         let y = resp.rect.center().y;
         let size = |b: &Option<u64>| b.map(human_size).unwrap_or_default();
-        ui.painter().text(egui::pos2(resp.rect.right() - PC_COLS + 8.0, y), egui::Align2::LEFT_CENTER, kind, font.clone(), weak);
-        ui.painter().text(egui::pos2(right - 90.0, y), egui::Align2::RIGHT_CENTER, size(total), font.clone(), weak);
+        let cols = pc_cols(resp.rect.width());
+        if cols >= PC_COLS {
+            ui.painter().text(egui::pos2(resp.rect.right() - PC_COLS + 8.0, y), egui::Align2::LEFT_CENTER, kind, font.clone(), weak);
+        }
+        if cols >= PC_COLS_NO_KIND {
+            ui.painter().text(egui::pos2(right - 90.0, y), egui::Align2::RIGHT_CENTER, size(total), font.clone(), weak);
+        }
         ui.painter().text(egui::pos2(right, y), egui::Align2::RIGHT_CENTER, size(free), font, weak);
         paint_icon(ui.painter(), resp.rect, entry, is_sel);
         return;
@@ -495,6 +511,11 @@ impl App {
                 (PcSort::Free, tr("사용 가능", "Free"), Align2::RIGHT_CENTER, right),
             ]
             .into_iter()
+            .filter(|(key, ..)| match key {
+                PcSort::Kind => pc_cols(rect.width()) >= PC_COLS,
+                PcSort::Total => pc_cols(rect.width()) >= PC_COLS_NO_KIND,
+                _ => true,
+            })
             .map(|(key, text, align, x)| {
                 let mark = panel.pc_sort.filter(|s| s.0 == key).map(|s| s.1);
                 (Column::Pc(key), text, mark, align, x)
@@ -640,7 +661,7 @@ impl App {
                             continue;
                         }
                         let reserved = if matches!(entry.pc, Some(panel::PcRow::Item { .. })) {
-                            PC_COLS
+                            pc_cols(ui.available_width())
                         } else {
                             SIZE_COL + DATE_COL
                         };
@@ -792,6 +813,25 @@ impl App {
 
     /// 4단계: 드래그 중이면 대상 패널을 찾고, 놓으면 이동/복사한다.
     pub(crate) fn handle_drag_drop(&mut self, ctx: &egui::Context) {
+        if self.drag_outside {
+            match tray::take_drag_end() {
+                Some(shell::DragEnd::Returned) => self.drag_outside = false,
+                Some(shell::DragEnd::Finished) => {
+                    // 받은 쪽이 옮겼을 수 있으니 다시 읽는다.
+                    self.drag_outside = false;
+                    self.drag = None;
+                    self.refresh_all_panels();
+                    return;
+                }
+                None => return,
+            }
+        }
+        if self.drag.is_some() && ctx.input(|i| i.pointer.primary_down()) && self.pointer_left_window(ctx) {
+            self.start_drag_out(ctx);
+            if self.drag_outside {
+                return;
+            }
+        }
         let Some(drag) = &mut self.drag else {
             self.drag_hover_panel = None;
             return;
@@ -818,6 +858,40 @@ impl App {
             return; // 패널 밖에서 놓음: 취소
         };
         self.finish_drag(drag, target);
+    }
+
+    /// 마우스가 창을 벗어났는지. 다른 창이 우리 창을 덮은 곳도 밖이다.
+    fn pointer_left_window(&self, ctx: &egui::Context) -> bool {
+        #[cfg(not(test))]
+        {
+            let _ = ctx;
+            self.main_hwnd.is_some_and(|window| !shell::cursor_over_window(window))
+        }
+        #[cfg(test)]
+        {
+            ctx.input(|i| i.pointer.latest_pos().is_none_or(|p| !i.screen_rect().contains(p)))
+        }
+    }
+
+    /// 끌기를 Windows에 넘긴다. 압축 파일 안의 항목은 진짜 파일이 아니라 넘길 수 없다.
+    fn start_drag_out(&mut self, ctx: &egui::Context) {
+        let Some(drag) = &self.drag else { return };
+        if drag.paths.iter().any(|p| archive::split(p).is_some()) {
+            return;
+        }
+        let paths = drag.paths.clone();
+        #[cfg(test)]
+        {
+            self.shell_log.push(shell::Request::DragOut(paths));
+        }
+        #[cfg(not(test))]
+        {
+            let Some(window) = self.main_hwnd else { return };
+            tray::request_drag_out(window, paths);
+        }
+        self.drag_outside = true;
+        self.drag_hover_panel = None;
+        ctx.request_repaint();
     }
 
     /// 드래그를 `target` 패널에 놓았을 때의 처리.

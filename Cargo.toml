@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
 license-file = "LICENSE"
@@ -35,11 +35,14 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

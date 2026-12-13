@@ -36,7 +36,7 @@ impl App {
         let n = self.selection_paths().len();
         match cmd {
             EditCmd::Copy | EditCmd::Cut | EditCmd::Delete => n > 0,
-            EditCmd::Rename => n == 1,
+            EditCmd::Rename => n > 0,
             EditCmd::Paste | EditCmd::SelectAll => true,
         }
     }
@@ -55,9 +55,7 @@ impl App {
             EditCmd::Rename => {
                 let targets = self.selection_paths();
                 if targets.len() > 1 {
-                    self.fileop_msg = Some(
-                        tr("여러 개를 선택했을 때는 이름 변경을 할 수 없습니다. 하나만 선택하세요.", "Rename works on one item. Select only one.").to_string(),
-                    );
+                    self.open_batch_rename(targets);
                 } else if let Some(sel) = targets.into_iter().next() {
                     self.rename_text = sel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.rename_target = Some(sel);

@@ -100,6 +100,11 @@ impl App {
                         self.do_move_to(folder);
                     }
                 }
+                ui.separator();
+                if ui.add_enabled(!self.rename_undo.is_empty(), egui::Button::new(tr("이름 변경 되돌리기", "Undo rename"))).clicked() {
+                    self.undo_batch();
+                    ui.close();
+                }
             });
             ui.menu_button(tr("보기", "View"), |ui| {
                 ui.label(tr("미리보기", "Preview"));

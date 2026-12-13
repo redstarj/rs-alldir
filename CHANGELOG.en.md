@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.11.0 (2026-12-13)
+
+New
+- Drag files out of the window into Windows Explorer, mail or a messenger
+- Changes on drives added to search show up right away (fixed disks only; use "Reindex now" for USB and network drives)
+- Select several files and press F2 to rename them together (numbers, dates, find and replace, preview, Edit → Undo rename)
+
+Fixed
+- Text overlapping on the "This PC" page in a narrow window (the Type and Total size columns are hidden to fit)
+
 ## 0.10.0 (2026-12-13)
 
 New

@@ -65,7 +65,7 @@ All three use the same query rules.
   plus a preview (up to 2000, sort by header). Double-click or Enter takes the explorer to that folder.
 - **Scope:** your user folder (depth 8) is always included, plus the drives you pick in **Settings (Ctrl+,) → Search**
   (depth 12, the top-level Windows folder excluded). Choose a limit of 600,000 (default), 1.5 million or 3 million files.
-  Changes on the added drives show up at the next start or after "Reindex now".
+  Changes on added fixed disks show up right away. For USB and network drives they show up at the next start or after "Reindex now".
 - If you do not need search, turn the index off in Settings → Search (saves about 50 MB for 600,000 files). The saved index file stays.
   Add folder names or full paths to **Folders excluded from search** on the same page to leave them out.
 
@@ -97,7 +97,8 @@ Files changed while it is hidden are added to the index the next time the window
 - Right-click menu or **Edit** menu: copy, cut, paste, rename, delete, select all.
 - Delete goes to the Recycle Bin by default; the confirmation window also offers permanent delete.
 - Existing files are never overwritten. A duplicate name becomes `name (1)`.
-- Drag and drop between panels, and from Windows Explorer into this program.
+- Drag and drop between panels, and both ways with Windows Explorer.
+- Select several files and press **F2** to rename them together with numbers, dates or find and replace. **Edit → Undo rename** restores them.
 - **Archives** (zip, cbz, 7z, cb7): open them like folders (read-only). Extract with right-click,
   or drag files to another panel. Passwords are kept in memory only.
 
@@ -144,9 +145,8 @@ cargo build --release
 
 ## Not supported yet
 
-- NTFS-based fast full search, file content search, live watching of added drives.
+- NTFS-based fast full search, file content search.
 - Large icon grid view.
-- Dragging from this program to Windows Explorer, batch renaming.
 - Text search, annotations and table of contents in PDFs.
 
 ## Project layout

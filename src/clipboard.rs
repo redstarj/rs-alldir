@@ -23,6 +23,16 @@ pub use fake::{external_copy, make_unreadable, read, sequence, write};
 #[cfg(not(test))]
 pub use real::{read, sequence, write};
 
+/// 끌어 놓기 데이터에서 파일 경로를 읽는다.
+///
+/// # Safety
+/// `memory`는 CF_HDROP 내용을 담은 살아 있는 전역 메모리여야 한다.
+#[cfg(all(test, windows))]
+pub unsafe fn paths_in_hdrop(memory: *mut core::ffi::c_void) -> Vec<PathBuf> {
+    // SAFETY: 호출하는 쪽이 보장한다.
+    unsafe { real::paths_of(windows::Win32::UI::Shell::HDROP(memory)) }
+}
+
 #[cfg(test)]
 mod fake {
     use super::{Busy, Files};
@@ -183,7 +193,7 @@ mod real {
 
     /// # Safety
     /// `drop`은 CF_HDROP 내용을 담은 살아 있는 전역 메모리여야 한다.
-    unsafe fn paths_of(drop: HDROP) -> Vec<std::path::PathBuf> {
+    pub unsafe fn paths_of(drop: HDROP) -> Vec<std::path::PathBuf> {
         // SAFETY: 호출하는 쪽이 보장한다.
         unsafe {
             (0..DragQueryFileW(drop, u32::MAX, None))

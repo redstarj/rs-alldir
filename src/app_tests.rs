@@ -1206,7 +1206,9 @@ fn edit_commands_behave_the_same_from_the_menu_and_the_context_menu() {
     assert_eq!(app.confirm_delete, vec![home.join("a.txt")]);
     app.run_edit(&ctx, EditCmd::SelectAll);
     assert_eq!(app.panels[0].selection.len(), 2);
-    assert!(!app.edit_enabled(EditCmd::Rename), "둘 이상이면 이름 변경은 꺼진다");
+    assert!(app.edit_enabled(EditCmd::Rename), "둘 이상이면 함께 바꾼다");
+    app.run_edit(&ctx, EditCmd::Rename);
+    assert!(app.batch.is_some());
 }
 
 #[test]
@@ -2499,4 +2501,122 @@ fn nothing_is_pasted_while_the_clipboard_cannot_be_read() {
     screen_text(&mut app, &ctx);
 
     assert!(home.join("a.txt").exists() && !other.join("a.txt").exists(), "옛 잘라내기를 실행하지 않는다");
+}
+
+#[test]
+fn f2_on_several_files_renames_them_together_and_can_be_undone() {
+    let home = kb_home("batch");
+    let (mut app, ctx) = app(&home);
+    app.panels[0].click_select(&home.join("c.txt"), false, false);
+    app.panels[0].click_select(&home.join("a.txt"), true, false);
+    app.run_menu(&ctx, 0, Some(home.join("a.txt")), MenuCmd::Edit(EditCmd::Rename));
+    let batch = app.batch.as_mut().expect("일괄 변경 창");
+    assert_eq!(batch.items, vec![home.join("a.txt"), home.join("c.txt")], "보이는 순서");
+    batch.rules.pattern = "사진 {번호}".into();
+    batch.rules.digits = 2;
+    let shown = screen_text(&mut app, &ctx) + &screen_text(&mut app, &ctx);
+    assert!(shown.contains("사진 02.txt"), "{shown}");
+
+    app.apply_batch();
+    assert!(app.batch.is_none());
+    assert!(home.join("사진 01.txt").is_file() && home.join("사진 02.txt").is_file());
+    assert!(app.panels[0].entries.iter().any(|e| e.name == "사진 01.txt"));
+
+    app.undo_batch();
+    assert!(home.join("a.txt").is_file() && home.join("c.txt").is_file());
+    assert!(app.rename_undo.is_empty());
+}
+
+#[test]
+fn files_on_a_drive_added_to_search_are_picked_up_as_they_change() {
+    let home = temp_dir("watch_home");
+    let drive = temp_dir("watch_drive");
+    let (mut app, ctx) = app(&home);
+    app.set_index_drive(drive.clone(), true);
+    let new = drive.join("새로 만든 파일.txt");
+    let wait = |app: &mut App, wanted: bool| {
+        let started = std::time::Instant::now();
+        while app.index.contains(&new) != wanted && started.elapsed().as_secs() < 8 {
+            screen_text(app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        app.index.contains(&new) == wanted
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500)); // 처음 색인이 끝나도록
+    screen_text(&mut app, &ctx);
+    std::fs::write(&new, "x").unwrap();
+    assert!(wait(&mut app, true), "만든 파일");
+    std::fs::remove_file(&new).unwrap();
+    assert!(wait(&mut app, false), "지운 파일");
+
+    app.set_index_drive(drive.clone(), false);
+    assert!(app.watched_drives.is_empty());
+}
+
+#[test]
+fn dragging_out_of_the_window_hands_the_files_to_windows() {
+    let home = kb_home("drag_out");
+    let (mut app, ctx) = app(&home);
+    let other = home.join("dir");
+    app.panels[1].go_to(&other);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+    let frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.handle_drag_drop(ctx));
+    };
+    app.drag = Some(DragState { paths: vec![home.join("a.txt")], from_panel: 0, copy: false });
+    let inside = egui::pos2(100.0, 100.0);
+    let press = egui::Event::PointerButton { pos: inside, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+    frame(&mut app, vec![egui::Event::PointerMoved(inside), press]);
+    assert!(app.shell_log.is_empty(), "창 안에서는 앱 끌기");
+    frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(1500.0, 100.0))]);
+    assert_eq!(app.shell_log, vec![shell::Request::DragOut(vec![home.join("a.txt")])]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.shell_log.len(), 1, "한 번만 넘긴다");
+
+    // 다시 창 위로 돌아오면 앱 끌기가 이어진다.
+    crate::tray::finish_drag_out(shell::DragEnd::Returned);
+    frame(&mut app, vec![egui::Event::PointerMoved(inside)]);
+    assert!(app.drag.is_some() && !app.drag_outside);
+
+    frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(1500.0, 100.0))]);
+    crate::tray::finish_drag_out(shell::DragEnd::Finished);
+    frame(&mut app, vec![]);
+    assert!(app.drag.is_none() && !app.drag_outside);
+}
+
+#[test]
+fn this_pc_columns_do_not_overlap_in_a_narrow_panel() {
+    let home = kb_home("narrow_pc");
+    let (mut app, ctx) = app(&home);
+    app.panels[0].go_to(&my_pc());
+    for width in [700.0, 800.0, 1000.0, 1400.0, 2200.0] {
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0))),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let _ = ctx.run(input(), |ctx| app.run_frame(ctx));
+        }
+        let out = ctx.run(input(), |ctx| app.run_frame(ctx));
+        let panel = app.panel_rects[0];
+        let texts: Vec<(String, egui::Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size()).intersect(s.clip_rect);
+                    Some((t.galley.text().to_string(), rect))
+                }
+                _ => None,
+            })
+            .filter(|(_, r)| r.is_positive() && panel.contains(r.center()))
+            .collect();
+        assert!(texts.len() > 4, "{width}: {texts:?}");
+        for (i, (a, ra)) in texts.iter().enumerate() {
+            for (b, rb) in &texts[i + 1..] {
+                assert!(!ra.shrink(1.0).intersects(rb.shrink(1.0)), "너비 {width}: {a:?}와 {b:?}가 겹친다");
+            }
+        }
+    }
 }

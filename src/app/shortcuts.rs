@@ -36,6 +36,7 @@ impl App {
             self.search_box_id == Some(f) || self.exclude_box_id == Some(f) || self.find_box_id == Some(f) || self.path_box_ids.contains(&Some(f))
         })
             || self.rename_target.is_some()
+            || self.batch.is_some()
             || self.pw_prompt.is_some()
             || !self.confirm_delete.is_empty()
         {

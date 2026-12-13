@@ -18,6 +18,7 @@ use crate::lang::tr;
 #[cfg(test)]
 use app::panel_ui::*;
 mod archive;
+mod batch_rename;
 mod clipboard;
 mod favorites;
 mod fileops;
@@ -357,6 +358,9 @@ struct App {
     watch_rx: Option<Receiver<Result<notify::Event, notify::Error>>>,
     /// 감시 중인 폴더 수 (읽을 수 없는 폴더는 제외).
     watch_dirs: usize,
+    /// 감시를 건 추가 드라이브와, 감시 스레드가 보는 그 목록.
+    watched_drives: Vec<PathBuf>,
+    watch_filter: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
     /// 파일 감시를 시작하지 못했을 때의 오류 메시지.
     watch_error: Option<String>,
     /// 아직 적용하지 않은 감시 연산들 (700ms 단위로 묶어 처리).
@@ -371,6 +375,8 @@ struct App {
 
     // --- 4단계: 드래그 앤 드롭 ---
     drag: Option<DragState>,
+    /// 끌기가 창 밖에 나가 Windows가 맡고 있다.
+    drag_outside: bool,
     panel_rects: [egui::Rect; 4],
     drag_hover_panel: Option<usize>,
 
@@ -392,6 +398,10 @@ struct App {
     view_h: [f32; 4],
     /// 이름 변경 중인 경로와 입력 중인 새 이름.
     rename_target: Option<PathBuf>,
+    /// 일괄 이름 변경 창.
+    batch: Option<app::batch_rename::Batch>,
+    /// 마지막 일괄 변경의 (원래, 새) 이름. 되돌리기에 쓴다.
+    rename_undo: Vec<(PathBuf, PathBuf)>,
     rename_text: String,
     /// 파일 작업 결과/오류 메시지 (상태 표시줄에 표시).
     fileop_msg: Option<String>,
@@ -596,7 +606,8 @@ impl App {
         // --- 4단계: 파일 변경 감시 시작 (실패하면 감시 없이 계속한다). ---
         let mut watch_error = None;
         let mut watch_dirs = 0usize;
-        let (watcher, watch_rx) = match indexer::start_watcher(&home, ctx) {
+        let watch_filter: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>> = Default::default();
+        let (watcher, watch_rx) = match indexer::start_watcher(&home, watch_filter.clone(), ctx) {
             Ok((w, rx, n, _skipped)) => {
                 watch_dirs = n;
                 (Some(w), Some(rx))
@@ -607,7 +618,7 @@ impl App {
             }
         };
 
-        Self {
+        let mut app = Self {
             home,
             tabs,
             saved_tabs,
@@ -672,6 +683,8 @@ impl App {
             watcher,
             watch_rx,
             watch_dirs,
+            watched_drives: Vec::new(),
+            watch_filter,
             watch_error,
             pending_watch: Vec::new(),
             watch_first_event: None,
@@ -680,6 +693,7 @@ impl App {
             cache_last_saved: Instant::now(),
             cache_loaded_count,
             drag: None,
+            drag_outside: false,
             panel_rects: [egui::Rect::NOTHING; 4],
             drag_hover_panel: None,
             clipboard: None,
@@ -693,6 +707,8 @@ impl App {
             scroll_off: [0.0; 4],
             view_h: [400.0; 4],
             rename_target: None,
+            batch: None,
+            rename_undo: Vec::new(),
             rename_text: String::new(),
             fileop_msg: None,
             target_panel: 1,
@@ -733,7 +749,9 @@ impl App {
             hide_after: None,
             vulkan_check: 0,
             preview_prev: if preview_pos == PreviewPos::Off { PreviewPos::Right } else { preview_pos },
-        }
+        };
+        app.sync_drive_watches();
+        app
     }
 
     /// 창 위치·크기가 바뀌었으면 (1초에 한 번까지만) 저장한다.
@@ -849,13 +867,32 @@ impl App {
         self.cache_last_saved = Instant::now();
     }
 
+    /// 색인할 추가 드라이브에 맞춰 감시를 걸거나 푼다.
+    fn sync_drive_watches(&mut self) {
+        use notify::Watcher;
+        let Some(watcher) = self.watcher.as_mut() else { return };
+        let wanted: Vec<PathBuf> = self.index_drives.iter().filter(|d| self.index_on && indexer::watchable(d)).cloned().collect();
+        for gone in self.watched_drives.iter().filter(|d| !wanted.contains(d)) {
+            let _ = watcher.unwatch(gone);
+        }
+        let mut now = Vec::new();
+        // 감시 스레드가 걸자마자 온 알림을 버리지 않도록 목록을 먼저 알린다.
+        *self.watch_filter.lock().unwrap_or_else(|e| e.into_inner()) = wanted.clone();
+        for drive in wanted {
+            if self.watched_drives.contains(&drive) || watcher.watch(&drive, notify::RecursiveMode::Recursive).is_ok() {
+                now.push(drive);
+            }
+        }
+        self.watched_drives = now;
+    }
+
     /// 감시 채널을 비워 연산들을 모으고, 700ms가 지났으면 인덱스에 적용한다.
     fn drain_watch(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.watch_rx {
             let mut got_event = false;
             while let Ok(res) = rx.try_recv() {
                 if let Ok(ev) = res {
-                    for op in event_to_ops(&self.home, &ev) {
+                    for op in event_to_ops(&self.home, &self.watched_drives, &ev) {
                         // 제외한 폴더의 변화는 색인에 넣지 않는다.
                         let op = match op {
                             WatchOp::Add(p) if self.is_excluded(&p) => continue,
@@ -1133,7 +1170,7 @@ impl App {
         });
 
         // 4단계: 드래그 중이면 커서 옆에 끌고 있는 파일 수를 띄운다.
-        if let Some(drag) = &self.drag {
+        if let Some(drag) = self.drag.as_ref().filter(|_| !self.drag_outside) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
                 let verb = if drag.copy { tr("복사", "Copy") } else { tr("이동", "Move") };
                 let target = self
@@ -1391,6 +1428,8 @@ impl App {
                 self.rename_text.clear();
             }
         }
+
+        self.batch_window(ctx);
 
         self.save_tabs_if_changed();
         self.save_window_state(ctx);

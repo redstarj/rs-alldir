@@ -15,6 +15,9 @@ pub enum Request {
     Reveal(PathBuf),
     Shortcut { target: PathBuf, link: PathBuf },
     Terminal(PathBuf),
+    /// 시험 기록용.
+    #[cfg(test)]
+    DragOut(Vec<PathBuf>),
 }
 
 /// 셸에서 돌아온 결과.
@@ -25,6 +28,28 @@ pub enum Event {
     /// 파일이 바뀌었을 수 있다.
     Changed,
     Failed(String),
+}
+
+/// 창 밖으로 끌기가 끝난 모양.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragEnd {
+    /// 다시 우리 창 위로 왔다. 앱 안의 끌기를 이어 간다.
+    Returned,
+    /// 다른 곳에 놓았거나 취소했다.
+    Finished,
+}
+
+#[cfg(windows)]
+#[cfg_attr(test, allow(unused_imports))]
+pub use sys::{cursor_over_window, drag_out};
+
+#[cfg(not(windows))]
+pub fn cursor_over_window(_: isize) -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn drag_out(_: isize, _: &[PathBuf]) -> DragEnd {
+    DragEnd::Returned
 }
 
 pub struct Shell {
@@ -53,13 +78,20 @@ impl Shell {
 
 #[cfg(windows)]
 mod sys {
-    use super::{Event, Request};
+    use super::{DragEnd, Event, Request};
     use std::cell::RefCell;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{Receiver, Sender};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT, WM_LBUTTONUP};
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Ole::OleInitialize;
@@ -72,7 +104,7 @@ mod sys {
         CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, RegisterClassExW, SetForegroundWindow, TrackPopupMenuEx,
         TranslateMessage, MSG, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSEXW, WS_POPUP,
     };
-    use windows_core::{w, Interface, PCSTR, PCWSTR, PSTR};
+    use windows_core::{w, Interface, BOOL, HRESULT, PCSTR, PCWSTR, PSTR};
 
     thread_local! {
         /// 떠 있는 셸 메뉴. 하위 메뉴(보내기, 연결 프로그램)를 그리려면 메시지를 넘겨줘야 한다.
@@ -176,7 +208,8 @@ mod sys {
         }
     }
 
-    fn items_menu(hwnd: HWND, paths: &[PathBuf]) -> windows_core::Result<IContextMenu> {
+    /// 같은 폴더에 있는 항목들의 셸 객체 (우클릭 메뉴, 끌기 데이터).
+    fn ui_object<T: Interface>(hwnd: HWND, paths: &[PathBuf]) -> windows_core::Result<T> {
         let pidls = paths.iter().map(|p| Pidl::of(p)).collect::<windows_core::Result<Vec<_>>>()?;
         let mut folder: Option<IShellFolder> = None;
         let mut children: Vec<*const ITEMIDLIST> = Vec::new();
@@ -190,6 +223,102 @@ mod sys {
         let folder = folder.ok_or_else(windows_core::Error::empty)?;
         // SAFETY: 모두 같은 폴더의 항목이다.
         unsafe { folder.GetUIObjectOf(hwnd, &children, None) }
+    }
+
+    fn items_menu(hwnd: HWND, paths: &[PathBuf]) -> windows_core::Result<IContextMenu> {
+        ui_object(hwnd, paths)
+    }
+
+    fn window_under_cursor_is(hwnd: HWND) -> bool {
+        let mut at = POINT::default();
+        // SAFETY: 조회만 한다.
+        unsafe { GetCursorPos(&mut at).is_ok() && GetAncestor(WindowFromPoint(at), GA_ROOT) == hwnd }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn cursor_over_window(main: isize) -> bool {
+        window_under_cursor_is(HWND(main as *mut _))
+    }
+
+    #[windows_core::implement(IDropSource)]
+    struct DragSource {
+        home: HWND,
+        end: std::rc::Rc<std::cell::Cell<DragEnd>>,
+    }
+
+    impl IDropSource_Impl for DragSource_Impl {
+        fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+            if escape.as_bool() {
+                return DRAGDROP_S_CANCEL;
+            }
+            // 우리 창으로 돌아오면 Windows 끌기를 그만두고 앱 끌기로 되돌린다.
+            // (우리 창에 놓으면 같은 폴더에 사본이 생기는 것을 막는다.)
+            if window_under_cursor_is(self.home) {
+                self.end.set(DragEnd::Returned);
+                return DRAGDROP_S_CANCEL;
+            }
+            if keys.0 & MK_LBUTTON.0 == 0 {
+                return DRAGDROP_S_DROP;
+            }
+            S_OK
+        }
+
+        fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+            DRAGDROP_S_USEDEFAULTCURSORS
+        }
+    }
+
+    /// 끌기 데이터. 탐색기가 쓰는 것과 같은 것이라 파일을 받는 프로그램은 모두 알아본다.
+    fn drag_data(hwnd: HWND, paths: &[PathBuf]) -> windows_core::Result<IDataObject> {
+        ui_object(hwnd, paths)
+    }
+
+    /// 시험용: 끌기 데이터에 담긴 파일.
+    #[cfg(test)]
+    pub fn dragged_files(paths: &[PathBuf]) -> windows_core::Result<Vec<PathBuf>> {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{ReleaseStgMedium, CF_HDROP};
+        // SAFETY: 이 시험 스레드에서 만든 객체에서 읽고 바로 풀어 준다.
+        unsafe {
+            let _ = OleInitialize(None);
+            let data = drag_data(create_window()?, paths)?;
+            let format = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut medium = data.GetData(&format)?;
+            let files = crate::clipboard::paths_in_hdrop(medium.u.hGlobal.0);
+            ReleaseStgMedium(&mut medium);
+            Ok(files)
+        }
+    }
+
+    /// 마우스를 누른 채 창 밖으로 나갔을 때 Windows의 끌어 놓기를 한다. 화면 스레드에서 부른다.
+    /// 놓거나 돌아올 때까지 돌아오지 않는다.
+    pub fn drag_out(main: isize, paths: &[PathBuf]) -> DragEnd {
+        let hwnd = HWND(main as *mut _);
+        let end = std::rc::Rc::new(std::cell::Cell::new(DragEnd::Finished));
+        let run = || -> windows_core::Result<()> {
+            let data = drag_data(hwnd, paths)?;
+            let source: IDropSource = DragSource { home: hwnd, end: end.clone() }.into();
+            // SAFETY: 두 객체는 호출 동안 살아 있다.
+            unsafe { SHDoDragDrop(Some(hwnd), &data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)? };
+            Ok(())
+        };
+        if run().is_err() {
+            end.set(DragEnd::Returned);
+        }
+        // 마우스 버튼을 뗀 알림은 Windows 끌기가 가져갔다. 창에 알려야 눌린 채로 남지 않는다.
+        // 창 위에서 뗐으면 그 자리에서 뗀 것으로 해 앱 끌기가 마무리한다.
+        // SAFETY: 조회와 알림만 한다.
+        unsafe {
+            let released = GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0;
+            if released || end.get() == DragEnd::Finished {
+                let mut at = POINT::default();
+                let _ = GetCursorPos(&mut at);
+                let _ = ScreenToClient(hwnd, &mut at);
+                let lparam = ((at.y as u16 as u32) << 16 | at.x as u16 as u32) as isize;
+                let _ = PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lparam));
+            }
+        }
+        end.get()
     }
 
     fn background_menu(hwnd: HWND, dir: &Path) -> windows_core::Result<IContextMenu> {
@@ -310,6 +439,8 @@ mod sys {
     fn handle(hwnd: HWND, request: &Request) -> windows_core::Result<Option<Event>> {
         match request {
             Request::Menu { paths, background } => return show_menu(hwnd, paths, *background),
+            #[cfg(test)]
+            Request::DragOut(_) => {}
             Request::Properties(paths) => properties(hwnd, paths)?,
             Request::OpenWith(path) => {
                 // rundll32는 뒤의 글자 전체를 경로로 읽으므로 따옴표를 붙이지 않는다.
@@ -375,6 +506,20 @@ mod tests {
         let event = shell.events.recv_timeout(std::time::Duration::from_secs(10)).expect("reply");
         assert!(matches!(event, Event::Changed), "{event:?}");
         assert!(std::fs::metadata(&link).unwrap().len() > 100);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod drag_tests {
+    #[test]
+    #[ignore = "Windows 셸을 실제로 부른다: 직접 실행"]
+    fn the_drag_data_carries_the_dragged_files() {
+        let dir = std::env::temp_dir().join(format!("rsalldir_drag_한글 {}", std::process::id()));
+        std::fs::create_dir_all(dir.join("폴더")).unwrap();
+        let paths = vec![dir.join("첫 파일.txt"), dir.join("폴더")];
+        std::fs::write(&paths[0], "a").unwrap();
+        assert_eq!(super::sys::dragged_files(&paths).unwrap(), paths);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

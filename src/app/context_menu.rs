@@ -66,7 +66,7 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
             item(ui, true, tr("zip으로 압축", "Compress to zip"), MenuCmd::Zip, picked);
         }
         ui.separator();
-        item(ui, one, tr("이름 변경", "Rename"), MenuCmd::Edit(EditCmd::Rename), picked);
+        item(ui, true, tr("이름 변경", "Rename"), MenuCmd::Edit(EditCmd::Rename), picked);
         item(ui, true, tr("삭제", "Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
         item(ui, true, tr("모두 선택", "Select all"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     }
