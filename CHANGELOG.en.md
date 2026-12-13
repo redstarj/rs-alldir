@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.15.0 (2026-12-13)
+
+Changed
+- Vulkan is now the default renderer (about 270 MB less memory on the test PC). It goes back to DirectX 12 if a start fails and uses DirectX 12 in Remote Desktop sessions; you can turn it off in Settings → General
+- Faster search: less stutter while typing (about 4× faster with 600,000 files)
+- Large pictures are shrunk while being read, so previews and thumbnails need far less memory and appear sooner
+- Previews and thumbnails keep less memory
+- Moving between folders inside an archive no longer re-reads it (from over 1 s to about 0.01 s with 100,000 entries)
+- Hiding to the tray now really frees the memory of thumbnails and previews; they come back when you reopen
+
 ## 0.14.0 (2026-12-13)
 
 New

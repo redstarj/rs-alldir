@@ -68,20 +68,79 @@ pub fn is_pdf_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 이미지를 읽는다. 일반 파일이든 압축 파일 안의 파일이든 된다.
-pub fn open_image(path: &Path) -> Option<image::DynamicImage> {
-    match crate::archive::split(path) {
-        Some((zip, inner)) => {
-            let bytes = crate::archive::read(&zip, &inner, ARCHIVE_IMAGE_LIMIT).ok()?;
-            image::load_from_memory(&bytes).ok()
-        }
-        None => decode_file(path).ok(),
-    }
-}
-
 /// 확장자가 아니라 파일 내용으로 형식을 알아낸다 (이름만 `.bmp`인 PNG 등).
 fn decode_file(path: &Path) -> image::ImageResult<image::DynamicImage> {
     image::ImageReader::open(path)?.with_guessed_format()?.decode()
+}
+
+/// 긴 변이 `max`를 넘지 않게 읽는다. 작은 그림은 그대로 둔다.
+///
+/// 일반 파일은 Windows 이미지 기능(WIC)으로 읽으면서 줄여, 원본 전체를 메모리에 펼치지 않는다.
+/// 압축 파일 안의 그림이나 WIC가 못 읽는 형식은 다 읽은 뒤 줄인다.
+pub fn open_scaled(path: &Path, max: u32) -> Result<image::DynamicImage, String> {
+    let shrink = |img: image::DynamicImage| {
+        // (`thumbnail`은 작은 그림도 지정 크기까지 키우므로 큰 것만 줄인다.)
+        if img.width() > max || img.height() > max {
+            img.thumbnail(max, max)
+        } else {
+            img
+        }
+    };
+    if let Some((zip, inner)) = crate::archive::split(path) {
+        let bytes = crate::archive::read(&zip, &inner, ARCHIVE_IMAGE_LIMIT)?;
+        return image::load_from_memory(&bytes).map(shrink).map_err(|e| e.to_string());
+    }
+    #[cfg(windows)]
+    if let Some(img) = wic::open(path, max) {
+        return Ok(img);
+    }
+    decode_file(path).map(shrink).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+mod wic {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+
+    pub fn open(path: &Path, max: u32) -> Option<image::DynamicImage> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: 살아 있는 버퍼만 넘기고, COM 객체는 이 함수 안에서 놓는다.
+        unsafe {
+            // 이미 준비된 스레드면 그대로 쓴다. 스레드마다 한 번이라 풀지 않는다.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let decoder = factory.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let scale = f64::min(1.0, f64::from(max) / f64::from(w.max(h)));
+            let (nw, nh) = (((f64::from(w) * scale).round() as u32).max(1), ((f64::from(h) * scale).round() as u32).max(1));
+            let source: IWICBitmapSource = if (nw, nh) == (w, h) {
+                frame.into()
+            } else {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant).ok()?;
+                scaler.into()
+            };
+            let rgba = factory.CreateFormatConverter().ok()?;
+            rgba.Initialize(&source, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            let stride = nw.checked_mul(4)?;
+            let len = usize::try_from(stride.checked_mul(nh)?).ok()?;
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(len).ok()?;
+            pixels.resize(len, 0);
+            rgba.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+            image::RgbaImage::from_raw(nw, nh, pixels).map(image::DynamicImage::ImageRgba8)
+        }
+    }
 }
 
 /// 압축 파일 안에서 한 번에 읽을 이미지의 최대 크기.
@@ -354,20 +413,10 @@ pub fn load_preview(path: &Path) -> PreviewData {
     };
     if is_image_path(path) {
         data.is_image = true;
-        let opened = match crate::archive::split(path) {
-            Some((zip, inner)) => crate::archive::read(&zip, &inner, ARCHIVE_IMAGE_LIMIT)
-                .and_then(|b| image::load_from_memory(&b).map_err(|e| e.to_string())),
-            None => decode_file(path).map_err(|e| e.to_string()),
-        };
+        // 큰 이미지만 미리보기용으로 줄여 읽는다.
+        let opened = open_scaled(path, 1600);
         match opened {
             Ok(img) => {
-                // 큰 이미지만 미리보기용으로 축소한다. 작은 이미지는 확대하지 않는다.
-                // (`thumbnail`은 작은 이미지도 지정 크기까지 키워버리므로 직접 조건을 건다.)
-                let img = if img.width() > 1600 || img.height() > 1600 {
-                    img.thumbnail(1600, 1600)
-                } else {
-                    img
-                };
                 let rgba = img.to_rgba8();
                 let (w, h) = (rgba.width() as usize, rgba.height() as usize);
                 data.rgba = Some((w, h, rgba.into_raw()));
@@ -597,10 +646,33 @@ mod tests {
     }
 
     #[test]
-    fn open_image_reads_from_disk_and_from_a_zip() {
+    fn open_scaled_reads_from_a_zip_too() {
         let z = zip_with_images("open");
-        let img = open_image(&crate::archive::join(&z, "top.png")).unwrap();
+        let img = open_scaled(&crate::archive::join(&z, "top.png"), 96).unwrap();
         assert_eq!((img.width(), img.height()), (3, 3));
-        assert!(open_image(&crate::archive::join(&z, "missing.png")).is_none());
+        assert!(open_scaled(&crate::archive::join(&z, "missing.png"), 96).is_err());
+    }
+
+    #[test]
+    fn large_pictures_are_shrunk_while_decoding_and_small_ones_are_not() {
+        let dir = std::env::temp_dir().join(format!("rsalldir_scaled_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.jpg");
+        image::RgbImage::from_pixel(4000, 3000, image::Rgb([200, 30, 30])).save(&big).unwrap();
+        let out = open_scaled(&big, 96).unwrap();
+        assert_eq!((out.width(), out.height()), (96, 72));
+        let px = out.to_rgba8().get_pixel(10, 10).0;
+        assert!(px[0] > 180 && px[1] < 60 && px[3] == 255, "{px:?}");
+        // 투명도는 그대로, 작은 그림은 키우지 않는다.
+        let small = dir.join("small.png");
+        image::RgbaImage::from_pixel(5, 2, image::Rgba([0, 255, 0, 128])).save(&small).unwrap();
+        let out = open_scaled(&small, 96).unwrap().to_rgba8();
+        assert_eq!((out.width(), out.height(), out.get_pixel(0, 0).0), (5, 2, [0, 255, 0, 128]));
+        let broken = dir.join("broken.jpg");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        assert!(open_scaled(&broken, 96).is_err());
+        // 읽고 난 파일은 바로 지울 수 있다.
+        std::fs::remove_file(&big).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

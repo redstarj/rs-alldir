@@ -184,10 +184,21 @@ impl App {
 
     /// 선택된 파일이 이미지면 텍스처를 만든다 (한 번만).
     pub(crate) fn ensure_texture(&mut self, ctx: &egui::Context) {
-        let Some((w, h, rgba)) = &self.preview.rgba else {
+        if self.hiding() {
+            return;
+        }
+        // 숨으면서 텍스처를 버렸으면 픽셀부터 다시 읽는다.
+        if self.texture.is_none() && self.preview.rgba.as_ref().is_some_and(|(w, h, p)| p.is_empty() && *w * *h > 0) {
+            self.reload_pixels();
+        }
+        let path = self.preview.path.clone();
+        let Some((w, h, rgba)) = &mut self.preview.rgba else {
             return;
         };
-        let path = self.preview.path.clone();
+        // 비어 있으면 이미 화면에 올린 것이다.
+        if rgba.is_empty() {
+            return;
+        }
         if self.texture.is_some() && self.texture_for == path {
             return;
         }
@@ -199,8 +210,18 @@ impl App {
             image,
             egui::TextureOptions::LINEAR,
         );
+        // 픽셀은 이제 텍스처에 있다. 크기만 남기고 버린다 (그림 하나에 10MB 가까이 된다).
+        *rgba = Vec::new();
         self.texture = Some(tex);
         self.texture_for = path;
+    }
+
+    fn reload_pixels(&mut self) {
+        let Some(path) = self.preview.path.clone() else { return };
+        self.preview = load_preview(&path);
+        if self.preview.is_pdf {
+            self.render_current_pdf_page();
+        }
     }
 
     /// 이미지 미리보기에서 이전/다음 이미지로 이동한다.

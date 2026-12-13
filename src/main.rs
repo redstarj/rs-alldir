@@ -480,6 +480,8 @@ struct App {
     state_hold: u8,
     /// 트레이로 시작할 때 창을 숨기기까지 남은 화면 수.
     hide_after: Option<u8>,
+    /// 숨기는 중: 그림을 버린 뒤 몇 화면을 더 그리고 창을 숨긴다.
+    hide_in: Option<u8>,
 }
 
 impl App {
@@ -767,6 +769,7 @@ impl App {
             search_only: false,
             state_hold: 0,
             hide_after: None,
+            hide_in: None,
             vulkan_check: 0,
             preview_prev: if preview_pos == PreviewPos::Off { PreviewPos::Right } else { preview_pos },
         };
@@ -787,7 +790,7 @@ impl App {
             let v = i.viewport();
             (v.inner_rect, v.outer_rect, v.maximized, v.minimized)
         });
-        if minimized == Some(true) || self.hide_after.is_some() {
+        if minimized == Some(true) || self.hide_after.is_some() || self.hiding() {
             return;
         }
         let maximized = maximized.unwrap_or(false);
@@ -1112,8 +1115,10 @@ impl App {
             self.ensure_texture(ctx);
             self.swap_slot();
         }
+        // 직전 화면에 보이지 않던 것부터 버리고, 이번 화면 번호를 매긴다.
         self.thumb_cache.drain(ctx);
-        self.thumb_cache.prune(self.panels.iter().flat_map(|p| p.entries.iter().map(|e| &e.path)));
+        self.thumb_cache.evict();
+        self.thumb_cache.next_frame();
         if self.thumb_cache.has_pending() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -1631,7 +1636,7 @@ fn main() -> eframe::Result<()> {
     // 환경 변수로 직접 고른 때는 저장한 선택과 복귀 표시를 건드리지 않는다.
     let graphics = match from_env {
         Some(_) => graphics::Choice { vulkan: false, fell_back: false },
-        None => graphics::choose(&settings_dir()),
+        None => graphics::choose(&settings_dir(), graphics::available()),
     };
     setup.instance_descriptor.backends = pick_backends(from_env, graphics.vulkan);
     let saved_window = std::fs::read_to_string(cache_path().with_file_name(WINDOW_FILE_NAME))

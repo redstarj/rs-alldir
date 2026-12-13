@@ -1612,6 +1612,8 @@ fn a_large_picture_is_fitted_into_the_preview_and_a_small_one_is_not_enlarged() 
     let (iw, ih) = app.preview.rgba.as_ref().map(|(w, h, _)| (*w as f32, *h as f32)).unwrap();
     assert!(iw * app.shown_scale <= w, "폭 {w}, 배율 {}", app.shown_scale);
     assert!(app.shown_scale > 0.1);
+    assert!(app.texture.is_some(), "그림은 화면에 올라가 있고");
+    assert!(app.preview.rgba.as_ref().is_some_and(|r| r.2.is_empty()), "올린 픽셀은 따로 들고 있지 않는다");
     app.select_file(home.join("small.png"));
     frames(&mut app, &ctx, 3);
     assert_eq!(app.shown_scale, 1.0);
@@ -1912,7 +1914,7 @@ fn a_picture_with_the_wrong_extension_still_previews() {
     let data = crate::preview::load_preview(&fake);
     assert_eq!(data.error, None);
     assert!(data.rgba.is_some());
-    assert!(crate::preview::open_image(&fake).is_some());
+    assert!(crate::preview::open_scaled(&fake, 96).is_ok());
 }
 
 #[test]
@@ -2224,13 +2226,16 @@ fn the_memory_saving_graphics_choice_is_remembered_and_reset_with_the_page() {
     let cache = temp_dir("vulkan_setting_cache").join("index.txt");
     let ctx = egui::Context::default();
     let mut app = App::with_home(&ctx, home.clone(), cache.clone());
-    assert!(!app.vulkan);
+    assert!(app.vulkan, "고른 적이 없으면 켜져 있다");
+    app.set_vulkan(false);
+    assert!(!graphics::wanted(cache.parent().unwrap()));
     app.set_vulkan(true);
     assert!(graphics::wanted(cache.parent().unwrap()));
     let mut again = App::with_home(&ctx, home, cache.clone());
     assert!(again.vulkan);
+    again.set_vulkan(false);
     again.reset_settings_page(&ctx, SettingsTab::General);
-    assert!(!again.vulkan && !graphics::wanted(cache.parent().unwrap()));
+    assert!(again.vulkan && graphics::wanted(cache.parent().unwrap()), "초기값은 켜짐");
 }
 
 #[test]
@@ -2856,4 +2861,45 @@ fn the_bundled_languages_translate_every_text() {
         let missing: Vec<&String> = texts.iter().filter(|t| !pack.has(t)).collect();
         assert!(missing.is_empty(), "{code}: 번역이 없거나 자리 표시가 다름: {missing:?}");
     }
+}
+
+#[test]
+fn hiding_to_the_tray_frees_pictures_and_showing_brings_them_back() {
+    let home = temp_dir("hide_release");
+    png_file(&home.join("big.png"), 40, 30);
+    // 사진이 많으면 썸네일이 켜진다.
+    for i in 0..12 {
+        png_file(&home.join(format!("p{i:02}.png")), 16, 16);
+    }
+    let (mut app, ctx) = app(&home);
+    app.select_file(home.join("big.png"));
+    frames(&mut app, &ctx, 6);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    frames(&mut app, &ctx, 3);
+    assert!(app.texture.is_some() && !app.thumb_cache.textures.is_empty());
+    app.zoom = 2.0;
+
+    app.hide_to_tray(&ctx);
+    frames(&mut app, &ctx, 2);
+    assert!(app.hiding(), "그래픽 드라이버가 메모리를 놓도록 몇 화면을 더 그린 뒤 숨는다");
+    assert!(app.texture.is_none() && app.thumb_cache.textures.is_empty(), "그사이에 다시 만들지 않는다");
+    frames(&mut app, &ctx, 8);
+    assert!(!app.hiding());
+
+    // 다시 보이면 되살아난다 (보던 배율은 그대로).
+    frames(&mut app, &ctx, 4);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    frames(&mut app, &ctx, 3);
+    assert!(app.texture.is_some() && !app.thumb_cache.textures.is_empty());
+    assert_eq!(app.zoom, 2.0);
+    assert_eq!(app.preview.rgba.as_ref().map(|r| (r.0, r.1)), Some((40, 30)));
+}
+
+#[test]
+fn opening_from_the_tray_while_hiding_keeps_the_window() {
+    let home = temp_dir("hide_cancel");
+    let (mut app, ctx) = app(&home);
+    app.hide_to_tray(&ctx);
+    app.tray_event(&ctx, tray::Event::Open { was_hidden: false });
+    assert!(!app.hiding());
 }

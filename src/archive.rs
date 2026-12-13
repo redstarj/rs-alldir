@@ -173,8 +173,43 @@ fn open_zip(zip: &Path) -> Result<zip::ZipArchive<File>, String> {
     zip::ZipArchive::new(f).map_err(|e| tf!("올바른 zip 파일이 아닙니다: {e}", "Not a valid zip file: {e}"; e))
 }
 
-/// 압축 파일의 항목 목록 (암호 확인 전).
-fn scan(zip: &Path) -> Result<Vec<Raw>, String> {
+/// 읽어 둔 목록. 경로·수정 시각·크기·암호가 같으면 같은 목록이다.
+type Listing = (PathBuf, std::time::SystemTime, u64, Option<String>, std::sync::Arc<Vec<Raw>>);
+
+/// 폴더를 옮길 때마다 전체를 다시 읽지 않게 남겨 두는 목록 수.
+const LISTINGS: usize = 2;
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Vec<Listing>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 읽어 둔 목록을 버린다 (창을 숨길 때).
+pub fn clear_cache() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// 압축 파일의 항목 목록 (암호 확인 전). 바뀌지 않았으면 읽어 둔 것을 돌려준다.
+fn scan(zip: &Path) -> Result<std::sync::Arc<Vec<Raw>>, String> {
+    let stamp = std::fs::metadata(zip).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let password = password_of(zip);
+    let Some((modified, len)) = stamp else {
+        return read_entries(zip).map(std::sync::Arc::new);
+    };
+    let same = |l: &Listing| l.0 == zip && l.1 == modified && l.2 == len && l.3 == password;
+    if let Some(found) = CACHE.with(|c| c.borrow().iter().find(|l| same(l)).map(|l| l.4.clone())) {
+        return Ok(found);
+    }
+    let raws = std::sync::Arc::new(read_entries(zip)?);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|l| l.0 != zip);
+        c.insert(0, (zip.to_path_buf(), modified, len, password.clone(), raws.clone()));
+        c.truncate(LISTINGS);
+    });
+    Ok(raws)
+}
+
+fn read_entries(zip: &Path) -> Result<Vec<Raw>, String> {
     match kind_of(zip) {
         Some(Kind::SevenZ) => {
             let r = open_7z(zip)?;
@@ -303,7 +338,7 @@ fn gate(zip: &Path, raws: &[Raw]) -> Result<(), String> {
 }
 
 /// 항목들을 읽고 암호까지 확인한다.
-fn scan_checked(zip: &Path) -> Result<Vec<Raw>, String> {
+fn scan_checked(zip: &Path) -> Result<std::sync::Arc<Vec<Raw>>, String> {
     let raws = scan(zip)?;
     gate(zip, &raws)?;
     Ok(raws)
@@ -315,7 +350,7 @@ pub fn list(zip: &Path, inner: &str) -> Result<Vec<Item>, String> {
     let raws = scan_checked(zip)?;
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
     let mut map: BTreeMap<String, Item> = BTreeMap::new();
-    for e in raws {
+    for e in raws.iter() {
         let Some(rest) = e.path.strip_prefix(prefix.as_str()) else { continue };
         if rest.is_empty() {
             continue;
@@ -330,7 +365,7 @@ pub fn list(zip: &Path, inner: &str) -> Result<Vec<Item>, String> {
             inner: format!("{prefix}{child}"),
             is_dir,
             size: if is_dir { 0 } else { e.size },
-            modified: if more { None } else { e.modified },
+            modified: if more { None } else { e.modified.clone() },
         };
         map.entry(child.to_lowercase())
             .and_modify(|old| {
@@ -559,6 +594,26 @@ mod tests {
 
     fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
         super::make_test_zip(path, entries)
+    }
+
+    #[test]
+    fn a_list_is_reused_until_the_archive_changes() {
+        let d = temp_dir("cache");
+        let z = d.join("a.zip");
+        make_zip(&z, &[("one.txt", b"1")]);
+        let names = |z: &Path| list(z, "").map(|v| v.into_iter().map(|i| i.name).collect::<Vec<_>>());
+        assert_eq!(names(&z).unwrap(), ["one.txt"]);
+        // 크기와 수정 시각이 그대로면 다시 읽지 않는다.
+        let before = std::fs::metadata(&z).unwrap();
+        std::fs::write(&z, vec![0u8; before.len() as usize]).unwrap();
+        std::fs::File::options().write(true).open(&z).unwrap().set_modified(before.modified().unwrap()).unwrap();
+        assert_eq!(names(&z).unwrap(), ["one.txt"]);
+        // 메모리를 놓으라고 하면 다시 읽는다.
+        clear_cache();
+        assert!(names(&z).is_err());
+        // 파일이 바뀌면 새 목록.
+        make_zip(&z, &[("one.txt", b"1"), ("two.txt", b"2")]);
+        assert_eq!(names(&z).unwrap(), ["one.txt", "two.txt"]);
     }
 
     fn sample(tag: &str) -> (PathBuf, PathBuf) {

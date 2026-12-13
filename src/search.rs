@@ -11,6 +11,8 @@ enum Term {
 
 pub struct Query {
     terms: Vec<Term>,
+    /// 와일드카드를 맞출 때 쓰는 소문자 글자. 이름마다 새로 잡지 않고 돌려 쓴다.
+    scratch: std::cell::RefCell<Vec<char>>,
 }
 
 impl Query {
@@ -29,7 +31,7 @@ impl Query {
                 }
             })
             .collect();
-        Self { terms }
+        Self { terms, scratch: Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -37,18 +39,68 @@ impl Query {
     }
 
     /// 파일 이름이 모든 낱말에 맞는지 (대소문자 구분 없음).
+    /// 색인의 수십만 이름에 글자를 칠 때마다 부르므로 문자열을 새로 만들지 않는다.
     pub fn matches(&self, name: &str) -> bool {
-        let name = name.to_lowercase();
         self.terms.iter().all(|t| match t {
-            Term::Part(p) => name.contains(p.as_str()),
-            Term::Wild(p) => wildcard(p, &name),
-            Term::Ext(list) => list.is_empty() || list.iter().any(|e| name.ends_with(e.as_str())),
+            Term::Part(p) => contains(name, p),
+            // `*.pdf`처럼 앞의 `*` 하나뿐이면 끝만 비교하면 된다.
+            Term::Wild(p) => match p.split_first() {
+                // `*낱말*`은 낱말이 들어 있는지와 같다.
+                Some(('*', [middle @ .., '*'])) if !middle.is_empty() && !middle.contains(&'*') && !middle.contains(&'?') => {
+                    contains(name, &middle.iter().collect::<String>())
+                }
+                Some(('*', tail)) if !tail.contains(&'*') && !tail.contains(&'?') => {
+                    let mut back = name.chars().rev().flat_map(|c| c.to_lowercase().rev());
+                    tail.iter().rev().all(|&c| back.next() == Some(c))
+                }
+                _ => {
+                    let mut chars = self.scratch.borrow_mut();
+                    chars.clear();
+                    chars.extend(name.chars().flat_map(|c| {
+                        // ASCII는 표를 찾지 않고 바로 바꾼다.
+                        let ascii = c.is_ascii().then(|| c.to_ascii_lowercase());
+                        ascii.into_iter().chain((!c.is_ascii()).then(|| c.to_lowercase()).into_iter().flatten())
+                    }));
+                    wildcard(p, &chars)
+                }
+            },
+            Term::Ext(list) => list.is_empty() || list.iter().any(|e| ends_with(name, e)),
         })
     }
 }
 
-fn wildcard(pattern: &[char], name: &str) -> bool {
-    let name: Vec<char> = name.chars().collect();
+/// 소문자로 바꾼 글자들.
+fn lower(text: &str) -> impl Iterator<Item = char> + Clone + '_ {
+    text.chars().flat_map(char::to_lowercase)
+}
+
+/// `part`(소문자)가 이름에 들어 있는지.
+fn contains(name: &str, part: &str) -> bool {
+    if part.is_ascii() {
+        // UTF-8에서 ASCII 바이트는 다른 글자의 일부가 되지 않는다.
+        name.as_bytes().windows(part.len()).any(|w| w.eq_ignore_ascii_case(part.as_bytes()))
+    } else if !part.chars().any(|c| c.is_lowercase() || c.is_uppercase()) {
+        // 한글처럼 대소문자가 없는 글자는 그대로 찾는다.
+        name.contains(part)
+    } else {
+        name.char_indices().any(|(at, _)| {
+            let mut rest = lower(&name[at..]);
+            part.chars().all(|c| rest.next() == Some(c))
+        })
+    }
+}
+
+fn ends_with(name: &str, end: &str) -> bool {
+    if end.is_ascii() {
+        let name = name.as_bytes();
+        name.len() >= end.len() && name[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+    } else {
+        let mut back = name.chars().rev().flat_map(|c| c.to_lowercase().rev());
+        end.chars().rev().all(|c| back.next() == Some(c))
+    }
+}
+
+fn wildcard(pattern: &[char], name: &[char]) -> bool {
     let (mut p, mut n) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while n < name.len() {
@@ -108,5 +160,18 @@ mod tests {
         assert!(m("ext:.jpg,png", "a.jpg"));
         assert!(!m("ext:jpg", "jpg"));
         assert!(!m("ext:jpg", "a.jpeg"));
+    }
+
+    #[test]
+    fn letters_outside_ascii_ignore_case_too() {
+        assert!(m("äpfel", "ÄPFEL.txt"));
+        assert!(m("*.ДОК", "отчёт.док"));
+        assert!(m("ext:док", "ОТЧЁТ.ДОК"));
+        assert!(m("?pfel*", "Äpfel"));
+        assert!(m("pdf", "병적증명서.PDF"));
+        assert!(!m("서*pdf", "증명서.PDF"), "와일드카드는 이름 전체");
+        assert!(m("*명서*", "증명서.PDF") && !m("*명서*", "증명.PDF"));
+        assert!(!m("äpfel", "apfel"));
+        assert!(!m("abcd", "abc"));
     }
 }

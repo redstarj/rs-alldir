@@ -194,7 +194,7 @@ impl App {
                 self.set_restore_tabs(false);
                 self.set_panel_count(DEFAULT_PANEL_COUNT);
                 self.set_preview_pos(PreviewPos::Right);
-                self.set_vulkan(false);
+                self.set_vulkan(true);
                 self.set_auto_check(true);
             }
             SettingsTab::Look => {

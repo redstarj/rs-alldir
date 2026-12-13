@@ -8,6 +8,9 @@ pub(crate) const HELD: u8 = u8::MAX;
 
 const SEARCH_SIZE: egui::Vec2 = egui::vec2(1040.0, 640.0);
 
+/// 그림을 버리고 창을 숨기기까지 그리는 화면 수.
+const HIDE_FRAMES: u8 = 6;
+
 impl App {
     /// 저장한 설정대로 트레이를 켜거나 끈다. 창 핸들이 없으면(테스트) 아무것도 하지 않는다.
     pub(crate) fn apply_tray(&mut self, ctx: &egui::Context) {
@@ -58,6 +61,7 @@ impl App {
                 ctx.request_repaint();
             }
         }
+        self.continue_hiding(ctx);
         let events: Vec<tray::Event> = self.tray.as_ref().map_or_else(Vec::new, |t| t.events.try_iter().collect());
         for event in events {
             self.tray_event(ctx, event);
@@ -76,6 +80,10 @@ impl App {
     }
 
     pub(crate) fn tray_event(&mut self, ctx: &egui::Context, event: tray::Event) {
+        // 숨는 도중에 다시 부르면 숨지 않는다.
+        if matches!(event, tray::Event::Search { .. } | tray::Event::Open { .. }) {
+            self.hide_in = None;
+        }
         match event {
             tray::Event::Search { was_hidden } => {
                 if was_hidden || self.search_only {
@@ -105,7 +113,32 @@ impl App {
         }
     }
 
+    /// 창을 트레이로 숨긴다. 그림이 쓰던 메모리를 먼저 놓고 몇 화면 뒤에 숨는다.
     pub(crate) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if self.hide_in.is_none() {
+            self.hide_in = Some(HIDE_FRAMES);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn hiding(&self) -> bool {
+        self.hide_in.is_some()
+    }
+
+    /// 숨는 중이면 한 화면을 진행한다. 숨은 창은 그려지지 않으므로, 텍스처를 버린 것이
+    /// 그래픽 드라이버까지 전해지려면 숨기 전에 그려야 한다.
+    fn continue_hiding(&mut self, ctx: &egui::Context) {
+        match self.hide_in {
+            None => return,
+            Some(0) => {}
+            Some(left) => {
+                self.release_pictures();
+                self.hide_in = Some(left - 1);
+                ctx.request_repaint();
+                return;
+            }
+        }
+        self.hide_in = None;
         self.search_only = false;
         self.find.open = false;
         self.slideshow_playing = false;
@@ -113,6 +146,17 @@ impl App {
             Some(main) => tray::hide_window(main),
             None => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)),
         }
+    }
+
+    /// 다시 만들 수 있는 것은 모두 버린다. 화면이 다시 그려질 때 필요한 것만 돌아온다.
+    fn release_pictures(&mut self) {
+        self.texture = None;
+        self.texture_for = None;
+        self.alt.texture = None;
+        self.alt.texture_for = None;
+        self.thumb_cache.clear();
+        self.help_images.clear();
+        crate::archive::clear_cache();
     }
 
     /// 창 전체를 검색 화면으로 바꾼다.

@@ -669,7 +669,7 @@ impl App {
                         };
                         let resp = entry_row(ui, is_sel, label, reserved);
                         paint_row_columns(ui, &resp, row_no, is_sel, &entry);
-                        if thumbs_on && !entry.is_dir && is_image_path(&entry.path) && ui.is_rect_visible(resp.rect) {
+                        if thumbs_on && !self.hiding() && !entry.is_dir && is_image_path(&entry.path) && ui.is_rect_visible(resp.rect) {
                             // 화면에 보이는 줄만 썸네일을 만든다.
                             self.thumb_cache.request(&entry.path);
                             let box_rect = egui::Rect::from_min_size(

@@ -103,6 +103,9 @@ impl App {
 
     /// 그림은 처음 보일 때 한 번만 읽는다.
     fn help_picture(&mut self, ctx: &egui::Context, name: &'static str) -> Option<egui::TextureHandle> {
+        if self.hiding() {
+            return None;
+        }
         if let Some(texture) = self.help_images.get(name) {
             return Some(texture.clone());
         }

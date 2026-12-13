@@ -97,9 +97,9 @@ Turn it on in **Settings → General → Background**. It is off at first.
 - **Start with Windows:** starts in the tray without a window. It is added to the current user's startup items and needs no administrator rights. If you move the program, turn it on again.
 - **Global search hotkey:** when the program is hidden, only the search screen appears. Esc hides it again.
 
-"Save memory (Vulkan)" under Settings → General → Memory greatly reduces the memory used for drawing
-(on an AMD graphics PC with 600,000 indexed files, from about 300 MB to 120 MB). It applies after a restart.
-If startup fails, the next run goes back to DirectX 12. Vulkan does not work during some remote desktop sessions.
+The screen is drawn with Vulkan by default, which uses much less memory than DirectX 12 (about 340 MB down to 80 MB on a PC with AMD graphics).
+If a start fails, the next run goes back to DirectX 12, and Remote Desktop sessions use DirectX 12. Vulkan does not work with some remote control programs.
+If the window stays black, write `dx12` into `graphics-v1.txt` in the settings folder, or turn off "Save memory (Vulkan)" under **Settings → General → Memory**.
 
 When it hides, the program returns memory to Windows. It may be slow for a moment right after you reopen it.
 
@@ -143,7 +143,7 @@ They are text files; delete them to go back to the initial state.
 
 - `pdfium.dll` in the same folder as `rs-alldir.exe` (PDF page view).
 - Fonts: ttf/otf/ttc files in the `fonts\` folder next to the program, otherwise Malgun Gothic.
-- The screen is drawn with DirectX 12 (Vulkan when memory saving is on).
+- The screen is drawn with Vulkan (DirectX 12 if a start fails or memory saving is off).
 
 ## Build
 
