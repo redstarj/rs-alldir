@@ -1,0 +1,111 @@
+# Version history
+
+[한국어](CHANGELOG.md) | **English**
+
+## 0.10.0 (2026-12-13)
+
+New
+- Explorer basics in the right-click menu: open, open with, open in new tab, show in Explorer, copy path, create shortcut, compress to zip, properties
+- Right-click on empty space in a list: new folder, new text file, paste, refresh, select all, sort, open terminal, properties
+- Copy, cut and paste work with Windows Explorer (Ctrl+C / Ctrl+X / Ctrl+V and the right-click menu)
+- "More Windows options": opens the Explorer right-click menu as it is (including Send to and items added by installed programs)
+
+## 0.9.0 (2026-12-13)
+
+### New
+- Update window: shows the installed version next to the latest one on GitHub. If there is a new version, "Update now" installs it, or you can open the release page. Settings are kept.
+- A new "How to use" window with topics, a shortcut table and screenshots.
+
+### Changed
+- "Check for updates" and "About" in the Help menu are now separate windows.
+
+## 0.8.0 (2026-12-13)
+
+New
+- Stays in the tray (Settings → General → Background, off at first). Closing the window hides it; quit from the tray menu or the File menu
+- Start with Windows: starts in the tray without a window
+- Global search hotkey (Ctrl+Alt+F by default): when hidden, only the search screen appears, and Esc hides it again. Double-click a result to open its location in the explorer
+- While it stays in the tray, running it again brings up the existing window
+- The search index can be turned off (Settings → Search). Uses less memory; file search is unavailable
+- Update check (Help → Check for updates): asks GitHub for the latest version only when you press it, and points to the download page
+- About and version history are in the Help menu (the "About" page in settings was removed)
+
+Memory
+- Memory saving setting (Settings → General → Memory): draws with Vulkan and uses much less memory. Off at first. If Vulkan cannot start, the next run goes back to DirectX 12
+- Fonts are mapped instead of read into memory, so they use almost none
+- Much less graphics memory is reserved in advance
+- Memory is returned to Windows when hiding in the tray
+- The index stores each folder path once and only names for files, so large collections use far less memory
+
+CPU
+- While indexing, the screen redraws only every 0.1 seconds and the indexing work runs at lower priority
+- Fixed one CPU core staying busy while hidden in the tray
+
+## 0.7.1 (2026-12-12)
+
+- When sorting by name in This PC, drives follow drive letter order, like Windows Explorer
+
+## 0.7.0 (2026-12-12)
+
+New
+- English interface (Settings → General). At first it follows the Windows display language
+- Panel toolbar: back, forward, up, new folder, list/thumbnail view, refresh
+- Each tab keeps its own back and forward history
+- Sort This PC by name, type, total size or free space, ascending or descending
+- Changeable shortcuts (Settings → Shortcuts). Quick search is now Ctrl+F by default
+- Choice of index limit (600,000, 1.5 million, 3 million)
+- Portable mode: with portable.txt next to the program, settings go to the data folder beside it
+
+Screen
+- New settings window: categories on the left, cards with descriptions, on/off switches, reset per page
+- Pick the theme from pictures
+- Windows default icons in lists, tabs, address bar and toolbar
+- Cleaner colors in the light and dark themes
+
+Fixed
+- The window title showed an old version (v0.5)
+
+Internal
+- Code split into modules by feature
+
+## 0.6.0 (2026-12-12)
+
+- Settings window (Ctrl+,): general, view and search settings in one place
+- Search: extensions and wildcards, quick search (Ctrl+P), search window (Ctrl+Shift+F), drives to search and excluded folders
+- Preview: fit to window, fold and pin details, the previous picture is cleared when you change folders
+- Drives and favorites merged into the address bar, saved sorting, hidden files not shown
+- Panel number before the tabs, icons in empty cells of the thumbnail view
+- Pictures whose extension differs from the real format also open
+- License changed to MIT + Commons Clause (only selling is forbidden)
+- Added the version history view
+
+## 0.5.1 (2026-12-12)
+
+- Menu bar (File, Edit, View, Settings, Help) and right-click menu
+- Help window and About window
+
+## 0.5.0 (2026-12-11)
+
+- Renamed to R.S AllDir
+- 1 to 4 panels with tabs per panel
+- Open and extract zip, cbz, 7z and cb7
+- Keyboard navigation and selection in lists
+- Changed the rendering method to fix a startup crash with some graphics drivers
+
+## 0.4.0 (2026-12-11)
+
+- Live watching of file changes, saved index
+- Multiple selection, drag and drop
+
+## 0.3.0 (2026-12-11)
+
+- Copy, move, rename and delete files (Recycle Bin first)
+- Thumbnails, slideshow, shortcuts
+
+## 0.2.0 (2026-12-11)
+
+- PDF page view
+
+## 0.1.0 (2026-12-11)
+
+- File search, four-pane browsing, image preview

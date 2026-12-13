@@ -1,5 +1,7 @@
 # R.S AllDir (rs-alldir)
 
+**한국어** | [English](README.en.md)
+
 Rust로 만든 Windows용 파일 탐색기입니다. 분할 탐색기, 이미지 뷰어, PDF 뷰어 등의 기능을
 하나의 탐색기 안에서 구현했습니다.
 
