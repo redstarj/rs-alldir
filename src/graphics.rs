@@ -13,18 +13,46 @@ pub const SETTING: &str = "graphics-v1.txt";
 const STARTING: &str = "graphics-starting-v1.txt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode { Auto, Vulkan, Dx12, OpenGl }
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self { Mode::Auto => "auto", Mode::Vulkan => "vulkan", Mode::Dx12 => "dx12", Mode::OpenGl => "opengl" }
+    }
+    pub fn parse(text: &str) -> Mode {
+        match text.trim() { "vulkan" => Mode::Vulkan, "dx12" => Mode::Dx12, "opengl" => Mode::OpenGl, _ => Mode::Auto }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choice {
     pub vulkan: bool,
-    /// 지난번 Vulkan 시작이 끝나지 않아 DX12로 되돌렸다.
+    pub mode: Mode,
+    /// 지난번 시작이 끝나지 않아 DX12로 되돌렸다.
     pub fell_back: bool,
 }
 
-/// 고른 적이 없으면 Vulkan.
-pub fn wanted(dir: &Path) -> bool {
+pub fn wanted_mode(dir: &Path) -> Mode {
     match fs::read_to_string(dir.join(SETTING)) {
-        Ok(text) => text.trim() == "vulkan",
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(text) => Mode::parse(&text),
+        Err(_) => Mode::Auto,
     }
+}
+
+/// 고른 적이 없으면 자동(Vulkan 우선).
+pub fn wanted(dir: &Path) -> bool {
+    matches!(wanted_mode(dir), Mode::Auto | Mode::Vulkan)
+}
+
+/// 원격 세션인지 (OpenGL/Vulkan이 가상 디스플레이에서 죽는 환경).
+pub fn remote_session() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" { fn GetSystemMetrics(index: i32) -> i32; }
+        unsafe { GetSystemMetrics(0x1000) != 0 }
+    }
+    #[cfg(not(windows))]
+    { false }
 }
 
 /// 이 PC, 이 접속에서 Vulkan을 시도할 만한지.
@@ -69,33 +97,40 @@ fn running(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = pid;
-        false
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
 }
 
 /// 프로그램을 시작할 때 한 번 부른다. `available`은 [`available`]의 결과.
 pub fn choose(dir: &Path, available: bool) -> Choice {
     let marker = dir.join(STARTING);
-    let dx12 = |fell_back| Choice { vulkan: false, fell_back };
-    if !wanted(dir) {
+    let mode = wanted_mode(dir);
+    // 자동: Vulkan 가능하면 Vulkan, 아니면(구형 내장그래픽) OpenGL, 원격이면 DX12.
+    let effective = match mode {
+        Mode::Auto => {
+            if remote_session() { Mode::Dx12 }
+            else if available { Mode::Vulkan }
+            else { Mode::OpenGl }
+        }
+        m => m,
+    };
+    let dx12 = |fell_back| Choice { vulkan: false, mode: Mode::Dx12, fell_back };
+    if effective == Mode::Dx12 {
         let _ = fs::remove_file(marker);
         return dx12(false);
     }
     if let Ok(text) = fs::read_to_string(&marker) {
-        // 방금 연 다른 창이 아직 시작하는 중이면 죽은 것이 아니다.
         if text.trim().parse().is_ok_and(running) {
-            return Choice { vulkan: available, fell_back: false };
+            return Choice { vulkan: effective == Mode::Vulkan, mode: effective, fell_back: false };
         }
         let _ = fs::write(dir.join(SETTING), "dx12");
         let _ = fs::remove_file(marker);
         return dx12(true);
     }
-    // 표시를 남기지 못하면 죽어도 되돌릴 수 없으니 Vulkan을 쓰지 않는다.
-    if !available || fs::create_dir_all(dir).and_then(|()| fs::write(&marker, std::process::id().to_string())).is_err() {
+    if fs::create_dir_all(dir).and_then(|()| fs::write(&marker, std::process::id().to_string())).is_err() {
         return dx12(false);
     }
-    Choice { vulkan: true, fell_back: false }
+    Choice { vulkan: effective == Mode::Vulkan, mode: effective, fell_back: false }
 }
 
 /// 화면이 그려졌다.
@@ -118,18 +153,17 @@ mod tests {
     fn vulkan_is_the_default_where_it_can_run() {
         let d = dir("default");
         assert!(wanted(&d));
-        assert_eq!(choose(&d, true), Choice { vulkan: true, fell_back: false });
-        // 쓸 수 없는 환경(원격 데스크톱 등)에서는 이번만 DX12이고 선택은 남긴다.
+        assert_eq!(choose(&d, true), Choice { vulkan: true, mode: Mode::Vulkan, fell_back: false });
+        // Vulkan이 없는 구형 PC에서는 자동으로 OpenGL을 쓴다.
         let d = dir("unavailable");
-        assert_eq!(choose(&d, false), Choice { vulkan: false, fell_back: false });
-        assert!(wanted(&d) && !d.join(STARTING).exists());
+        assert_eq!(choose(&d, false), Choice { vulkan: false, mode: Mode::OpenGl, fell_back: false });
     }
 
     #[test]
     fn a_chosen_dx12_stays() {
         let d = dir("dx12");
         fs::write(d.join(SETTING), "dx12").unwrap();
-        assert_eq!(choose(&d, true), Choice { vulkan: false, fell_back: false });
+        assert_eq!(choose(&d, true), Choice { vulkan: false, mode: Mode::Dx12, fell_back: false });
         assert!(!d.join(STARTING).exists());
     }
 
@@ -139,7 +173,7 @@ mod tests {
         assert!(choose(&d, true).vulkan);
         assert!(d.join(STARTING).exists(), "그리기 전에 죽으면 알아야 한다");
         started(&d);
-        assert_eq!(choose(&d, true), Choice { vulkan: true, fell_back: false });
+        assert_eq!(choose(&d, true), Choice { vulkan: true, mode: Mode::Vulkan, fell_back: false });
     }
 
     #[test]
@@ -147,7 +181,7 @@ mod tests {
         let d = dir("twice");
         assert!(choose(&d, true).vulkan);
         // 표시를 남긴 프로그램(이 시험)이 아직 살아 있다.
-        assert_eq!(choose(&d, true), Choice { vulkan: true, fell_back: false });
+        assert_eq!(choose(&d, true), Choice { vulkan: true, mode: Mode::Vulkan, fell_back: false });
         assert!(wanted(&d));
     }
 
@@ -156,8 +190,8 @@ mod tests {
         let d = dir("crash");
         // 화면을 그리기 전에 죽은 프로그램이 남긴 표시 (그런 번호의 프로세스는 없다).
         fs::write(d.join(STARTING), "4294967295").unwrap();
-        assert_eq!(choose(&d, true), Choice { vulkan: false, fell_back: true });
+        assert_eq!(choose(&d, true), Choice { vulkan: false, mode: Mode::Dx12, fell_back: true });
         assert!(!wanted(&d));
-        assert_eq!(choose(&d, true), Choice { vulkan: false, fell_back: false });
+        assert_eq!(choose(&d, true), Choice { vulkan: false, mode: Mode::Dx12, fell_back: false });
     }
 }

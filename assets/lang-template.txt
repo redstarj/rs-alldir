@@ -80,6 +80,12 @@ Asks GitHub once a day and tells you. You choose when to install
 Author: {a}
 =
 
+Auto
+=
+
+Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart
+=
+
 Back
 =
 
@@ -216,6 +222,9 @@ Copy into the active panel
 =
 
 Copy path
+=
+
+Copy text
 =
 
 Copy to folder…
@@ -374,9 +383,6 @@ Drag {verb}: {ok} done, {} failed — {}
 Drag {verb}: {ok} item(s) → panel {}
 =
 
-Draws with Vulkan. Takes effect after you quit completely and start again
-=
-
 Drive
 =
 
@@ -384,6 +390,9 @@ Drop from Explorer
 =
 
 Edit
+=
+
+Encoding: {}
 =
 
 Enter a folder name (e.g. backup) or a full path.
@@ -411,6 +420,12 @@ Extract to other panel
 =
 
 Extracted {ok} item(s) → {}
+=
+
+Extracted: {}
+=
+
+Extracting…
 =
 
 Extraction failed: {e}
@@ -497,6 +512,9 @@ Go to folder
 Go up one folder
 =
 
+Graphics
+=
+
 Help
 =
 
@@ -512,7 +530,7 @@ Hide the window again
 How to use
 =
 
-If Vulkan fails to start, the next start goes back to DirectX 12.
+If the chosen mode fails to start, the next start goes back to DirectX 12.
 =
 
 Image: {w} × {h} px
@@ -957,9 +975,6 @@ Right-click
 =
 
 Same folder: {}
-=
-
-Save memory (Vulkan)
 =
 
 Search

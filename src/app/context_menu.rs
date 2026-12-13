@@ -64,6 +64,7 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
         if real {
             item(ui, one, tr("바로가기 만들기", "Create shortcut"), MenuCmd::Shortcut, picked);
             item(ui, true, tr("zip으로 압축", "Compress to zip"), MenuCmd::Zip, picked);
+            // 압축 풀기는 압축 파일일 때만 메뉴 맨 위에 따로 나온다 (panel_ui).
         }
         ui.separator();
         item(ui, true, tr("이름 변경", "Rename"), MenuCmd::Edit(EditCmd::Rename), picked);
@@ -217,6 +218,17 @@ impl App {
                 Err(e) => self.fileop_msg = Some(e),
             }
         }
+        if let Some(done) = self.unzip_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.unzip_rx = None;
+            match done {
+                Ok(path) => {
+                    self.update_index_add(&path);
+                    self.refresh_all_panels();
+                    self.fileop_msg = Some(tf!("압축을 풀었습니다: {}", "Extracted: {}", path.display()));
+                }
+                Err(e) => self.fileop_msg = Some(e),
+            }
+        }
         let events: Vec<shell::Event> = self.shell.as_ref().map_or_else(Vec::new, |s| s.events.try_iter().collect());
         for event in events {
             match event {
@@ -226,6 +238,23 @@ impl App {
                     self.rename_target = Some(path);
                 }
                 shell::Event::Changed => self.refresh_all_panels(),
+                shell::Event::OwnZip(paths) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(fileops::compress(&paths));
+                    });
+                    self.zip_rx = Some(rx);
+                }
+                shell::Event::OwnUnzip(path) => {
+                    if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::archive::extract_to(&path, "", &dir));
+                        });
+                        self.unzip_rx = Some(rx);
+                        self.fileop_msg = Some(tr("압축 푸는 중…", "Extracting…").to_string());
+                    }
+                }
                 shell::Event::Failed(e) => self.fileop_msg = Some(tf!("Windows 작업에 실패했습니다: {e}", "The Windows action failed: {e}"; e)),
             }
         }

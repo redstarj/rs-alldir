@@ -43,6 +43,8 @@ pub struct PreviewData {
     pub loading: bool,
     pub is_image: bool,
     pub is_pdf: bool,
+    pub text: Option<String>,
+    pub text_encoding: Option<String>,
     /// egui에 올릴 RGBA 이미지 (w, h, 픽셀).
     pub rgba: Option<(usize, usize, Vec<u8>)>,
     pub pdf: Option<PdfInfo>,
@@ -59,6 +61,34 @@ pub fn is_image_path(path: &Path) -> bool {
             .as_deref(),
         Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("bmp") | Some("webp")
     )
+}
+
+pub fn is_text_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+        Some("txt") | Some("md") | Some("log") | Some("ini") | Some("json") | Some("xml")
+            | Some("csv") | Some("toml") | Some("yaml") | Some("yml") | Some("rs") | Some("py")
+            | Some("js") | Some("ts") | Some("html") | Some("css") | Some("sh") | Some("bat")
+    )
+}
+
+/// 텍스트 파일을 읽는다. UTF-8이 아니면 CP949(EUC-KR)로 읽는다. 최대 2MB, 2,000줄.
+pub fn load_text(path: &Path) -> Option<(String, String)> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(2 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+    if buf.contains(&0) {
+        return None;
+    }
+    let (text, enc) = match std::str::from_utf8(&buf) {
+        Ok(t) => (t.to_string(), "UTF-8".to_string()),
+        Err(_) => {
+            let (cow, _, _) = encoding_rs::EUC_KR.decode(&buf);
+            (cow.into_owned(), "CP949".to_string())
+        }
+    };
+    let limited: String = text.lines().take(2000).collect::<Vec<_>>().join("\n");
+    Some((limited, enc))
 }
 
 pub fn is_pdf_path(path: &Path) -> bool {
@@ -422,6 +452,11 @@ pub fn load_preview(path: &Path) -> PreviewData {
                 data.rgba = Some((w, h, rgba.into_raw()));
             }
             Err(e) => data.error = Some(format!("이미지 열기 실패: {e}")),
+        }
+    } else if is_text_path(path) {
+        if let Some((text, enc)) = load_text(path) {
+            data.text = Some(text);
+            data.text_encoding = Some(enc);
         }
     } else if is_pdf_path(path) {
         data.is_pdf = true;

@@ -472,10 +472,10 @@ fn a_broken_theme_file_falls_back_to_system() {
 fn windows_defaults_to_dx12_but_respects_the_env_choice() {
     use eframe::egui_wgpu::wgpu::Backends;
     if cfg!(windows) {
-        assert_eq!(pick_backends(None, false), Backends::DX12);
-        assert_eq!(pick_backends(None, true), Backends::VULKAN);
+        assert_eq!(pick_backends(None, graphics::Mode::Dx12), Backends::DX12);
+        assert_eq!(pick_backends(None, graphics::Mode::Vulkan), Backends::VULKAN);
     }
-    assert_eq!(pick_backends(Some(Backends::DX12), true), Backends::DX12, "환경 변수가 먼저");
+    assert_eq!(pick_backends(Some(Backends::DX12), graphics::Mode::Vulkan), Backends::DX12, "환경 변수가 먼저");
 }
 
 #[test]

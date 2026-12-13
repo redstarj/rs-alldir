@@ -322,6 +322,7 @@ struct App {
     #[cfg(test)]
     shell_log: Vec<shell::Request>,
     zip_rx: Option<Receiver<Result<PathBuf, String>>>,
+    unzip_rx: Option<Receiver<Result<PathBuf, String>>>,
     help_page: usize,
     help_images: std::collections::HashMap<&'static str, egui::TextureHandle>,
     /// 프로그램 정보 창에서 버전 기록을 펼쳤는지.
@@ -668,6 +669,7 @@ impl App {
             #[cfg(test)]
             shell_log: Vec::new(),
             zip_rx: None,
+            unzip_rx: None,
             help_page: 0,
             help_images: Default::default(),
             show_history: false,
@@ -1581,14 +1583,15 @@ fn window_icon() -> Option<egui::IconData> {
 /// 그래픽 백엔드를 고른다. 사용자가 `WGPU_BACKEND`로 정했으면 그대로 따르고,
 /// 아니면 설정에서 메모리 절약(`vulkan`)을 켠 경우 Vulkan, 그 밖에 Windows에서는 DirectX12만 쓴다. Vulkan은 원격 가상 디스플레이(StarDesk 등)에서
 /// 흰 화면 뒤 종료되고, OpenGL은 일부 AMD 드라이버에서 충돌하기 때문이다.
-fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, vulkan: bool) -> eframe::egui_wgpu::wgpu::Backends {
+fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, mode: graphics::Mode) -> eframe::egui_wgpu::wgpu::Backends {
     use eframe::egui_wgpu::wgpu::Backends;
-    from_env.unwrap_or(if vulkan {
-        Backends::VULKAN
-    } else if cfg!(windows) {
-        Backends::DX12
-    } else {
-        Backends::PRIMARY | Backends::GL
+    from_env.unwrap_or(match mode {
+        graphics::Mode::Vulkan => Backends::VULKAN,
+        graphics::Mode::OpenGl => Backends::GL,
+        graphics::Mode::Dx12 => Backends::DX12,
+        graphics::Mode::Auto => {
+            if cfg!(windows) { Backends::DX12 } else { Backends::PRIMARY | Backends::GL }
+        }
     })
 }
 
@@ -1635,10 +1638,10 @@ fn main() -> eframe::Result<()> {
     let from_env = eframe::egui_wgpu::wgpu::Backends::from_env();
     // 환경 변수로 직접 고른 때는 저장한 선택과 복귀 표시를 건드리지 않는다.
     let graphics = match from_env {
-        Some(_) => graphics::Choice { vulkan: false, fell_back: false },
+        Some(_) => graphics::Choice { vulkan: false, mode: graphics::Mode::Dx12, fell_back: false },
         None => graphics::choose(&settings_dir(), graphics::available()),
     };
-    setup.instance_descriptor.backends = pick_backends(from_env, graphics.vulkan);
+    setup.instance_descriptor.backends = pick_backends(from_env, graphics.mode);
     let saved_window = std::fs::read_to_string(cache_path().with_file_name(WINDOW_FILE_NAME))
         .ok()
         .and_then(|t| winstate::WindowState::parse(&t));

@@ -300,13 +300,14 @@ impl App {
             });
         });
         card(ui, tr("메모리", "Memory"), |ui| {
-            let mut on = self.vulkan;
-            row(ui, tr("메모리 절약 (Vulkan)", "Save memory (Vulkan)"), tr("화면을 Vulkan으로 그립니다. 프로그램을 완전히 끝냈다 켜면 적용됩니다", "Draws with Vulkan. Takes effect after you quit completely and start again"), |ui| {
-                if switch(ui, &mut on).changed() {
-                    self.set_vulkan(on);
+            row(ui, tr("그래픽 방식", "Graphics"), tr("자동은 Vulkan, 없으면 OpenGL, 원격에서는 DirectX 12를 씁니다. 다시 켜면 적용됩니다", "Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart"), |ui| {
+                for (label, mode) in [(tr("자동", "Auto"), crate::graphics::Mode::Auto), ("Vulkan", crate::graphics::Mode::Vulkan), ("DirectX 12", crate::graphics::Mode::Dx12), ("OpenGL", crate::graphics::Mode::OpenGl)] {
+                    if ui.button(label).clicked() {
+                        self.set_graphics_mode(mode);
+                    }
                 }
             });
-            ui.label(egui::RichText::new(tr("Vulkan으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If Vulkan fails to start, the next start goes back to DirectX 12.")).weak().small());
+            ui.label(egui::RichText::new(tr("고른 방식으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If the chosen mode fails to start, the next start goes back to DirectX 12.")).weak().small());
         });
         card(ui, tr("업데이트", "Updates"), |ui| {
             let mut auto = self.auto_check.enabled;
