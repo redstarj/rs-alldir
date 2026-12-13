@@ -174,7 +174,7 @@ impl App {
         let selected_was = self.selected.clone();
         let mut message = job_message(purpose, ok, &errors, &dest);
         if report.aborted {
-            message = tf!("중단했습니다: {ok}개 처리됨", "Stopped: {ok} item(s) processed");
+            message = tf!("중단했습니다: {ok}개 처리됨", "Stopped: {ok} item(s) processed"; ok);
         }
         self.fileop_msg = Some(message);
         self.clear_selection_paths(&gone);
@@ -272,9 +272,9 @@ fn job_message(purpose: Purpose, ok: usize, errors: &[String], dest: &Path) -> S
         Purpose::Drag { panel, copy } => {
             let verb = if copy { tr("복사", "Copy") } else { tr("이동", "Move") };
             if failed == 0 {
-                tf!("드래그 {verb} 완료: {ok}개 → 패널 {}", "Drag {verb}: {ok} item(s) → panel {}", panel + 1)
+                tf!("드래그 {verb} 완료: {ok}개 → 패널 {}", "Drag {verb}: {ok} item(s) → panel {}", panel + 1; verb, ok)
             } else {
-                tf!("드래그 {verb} 완료: {ok}개, 실패 {}개 — {}", "Drag {verb}: {ok} done, {} failed — {}", failed, first)
+                tf!("드래그 {verb} 완료: {ok}개, 실패 {}개 — {}", "Drag {verb}: {ok} done, {} failed — {}", failed, first; verb, ok)
             }
         }
         Purpose::Import if failed == 0 => tf!("외부에서 {}개를 가져왔습니다", "Imported {} item(s)", ok),

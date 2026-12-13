@@ -226,7 +226,7 @@ impl App {
                     self.rename_target = Some(path);
                 }
                 shell::Event::Changed => self.refresh_all_panels(),
-                shell::Event::Failed(e) => self.fileop_msg = Some(tf!("Windows 작업에 실패했습니다: {e}", "The Windows action failed: {e}")),
+                shell::Event::Failed(e) => self.fileop_msg = Some(tf!("Windows 작업에 실패했습니다: {e}", "The Windows action failed: {e}"; e)),
             }
         }
     }

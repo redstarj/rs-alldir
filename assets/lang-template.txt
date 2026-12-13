@@ -1,0 +1,1332 @@
+# R.S AllDir language file / 언어 파일
+# 1. Copy this file and rename it: ja.txt, de.txt ... / 복사해서 이름을 바꿉니다.
+# 2. Put the language name after @name= / 설정에 보일 이름을 적습니다.
+# 3. Type the translation after "=". Empty ones stay English. / = 뒤에 번역을 적고, 비우면 영어로 보입니다.
+# Keep {} {name} {:.0} as they are, {} in the same order. \n is a new line. / 자리 표시는 그대로 둡니다.
+@name=
+
+ → panel {}
+=
+
+'.' and '..' cannot be used as names.
+=
+
+'{name}' is password protected.
+=
+
+(Index limit reached: raise it in Settings → Search)
+=
+
+(No text could be extracted — this may be a scanned PDF)
+=
+
+1.5M
+=
+
+3M
+=
+
+600K
+=
+
+A folder cannot be copied or moved into itself.
+=
+
+A higher limit uses more memory
+=
+
+A new version is available.
+=
+
+A password is required
+=
+
+About
+=
+
+Active panel
+=
+
+Add
+=
+
+Always excluded (folders that programs write constantly)
+=
+
+Always expand details
+=
+
+Another program uses the search hotkey. Change it in Settings → General.
+=
+
+Appearance
+=
+
+Archive password
+=
+
+Archives
+=
+
+Archives are read-only. You cannot put files inside.
+=
+
+Arrow keys, Enter and Backspace are reserved for list navigation.
+=
+
+Asks GitHub once a day and tells you. You choose when to install
+=
+
+Author: {a}
+=
+
+Back
+=
+
+Background
+=
+
+Bottom
+=
+
+Browse folders in the panels. Click a file to see its preview on the right.
+=
+
+Browsing
+=
+
+Cancel
+=
+
+Cannot create a temporary folder: {e}
+=
+
+Cannot create the file: {e}
+=
+
+Cannot create the folder: too many with the same name
+=
+
+Cannot create the folder: {e}
+=
+
+Cannot create the language file: {e}
+=
+
+Cannot open the archive: {e}
+=
+
+Cannot open: {e}
+=
+
+Cannot read the 7z file: {other}
+=
+
+Changes detected: batching {}…
+=
+
+Changes on extra drives appear after reindexing.
+=
+
+Check again
+=
+
+Check for new versions
+=
+
+Check for updates
+=
+
+Check now
+=
+
+Checking…
+=
+
+Choose folder…
+=
+
+Choose · go there · close
+=
+
+Clear
+=
+
+Clear shortcut
+=
+
+Click
+=
+
+Click a key button, then press the new key. Esc cancels, × clears.
+=
+
+Click to update
+=
+
+Clipboard ({kind}) {}
+=
+
+Close
+=
+
+Close tab
+=
+
+Close version history
+=
+
+Closing hides the window; search stays one key away
+=
+
+Compare side by side (panel 1 ↔ panel 2)
+=
+
+Compress to zip
+=
+
+Compressed: {}
+=
+
+Compressing…
+=
+
+Confirm delete
+=
+
+Copied {} item(s)
+=
+
+Copied {} item(s) → {}
+=
+
+Copied {} path(s)
+=
+
+Copied {}, failed {} — {}
+=
+
+Copy
+=
+
+Copy failed: {e}
+=
+
+Copy into the active panel
+=
+
+Copy path
+=
+
+Copy to folder…
+=
+
+Copy to target panel
+=
+
+Copy · cut · paste
+=
+
+Could not change the startup entry: {e}
+=
+
+Could not check. See your internet connection.
+=
+
+Could not compress: {e}
+=
+
+Could not create file: {e}
+=
+
+Could not create folder: {e}
+=
+
+Could not create the tray icon.
+=
+
+Could not install: {e}
+=
+
+Could not read folder: {e}
+=
+
+Could not read item: {e}
+=
+
+Could not read the clipboard. Paste again in a moment.
+=
+
+Could not save excluded folders: {e}
+=
+
+Could not save favorites: {e}
+=
+
+Could not save search drives: {e}
+=
+
+Could not save tabs: {e}
+=
+
+Could not save the preview setting: {e}
+=
+
+Could not save the setting: {e}
+=
+
+Could not save the split setting: {e}
+=
+
+Could not save the theme setting: {e}
+=
+
+Could not save the view setting: {e}
+=
+
+Could not start file watching: {e}
+=
+
+Could not use the Windows clipboard; paste works only inside this program.
+=
+
+Create shortcut
+=
+
+Create template
+=
+
+Created: {}
+=
+
+Ctrl+click · Shift+click
+=
+
+Ctrl+wheel
+=
+
+Cut
+=
+
+Cut {} item(s)
+=
+
+Dark
+=
+
+Date
+=
+
+Decompression failed: {e}
+=
+
+Delete
+=
+
+Delete permanently
+=
+
+Deleted {} item(s)
+=
+
+Deleted {}, failed {} — {}
+=
+
+Desktop
+=
+
+Destination folder not found: {}
+=
+
+Devices and drives
+=
+
+Display language
+=
+
+Documents
+=
+
+Double-click
+=
+
+Double-click · Enter
+=
+
+Download from the release page
+=
+
+Downloading and installing…
+=
+
+Downloads
+=
+
+Downloads and installs it. Your settings are kept.
+=
+
+Drag to another panel
+=
+
+Drag {verb}: {ok} done, {} failed — {}
+=
+
+Drag {verb}: {ok} item(s) → panel {}
+=
+
+Draws with Vulkan. Takes effect after you quit completely and start again
+=
+
+Drive
+=
+
+Drop from Explorer
+=
+
+Edit
+=
+
+Enter a folder name (e.g. backup) or a full path.
+=
+
+Enter a new name. / and \\ are not allowed.
+=
+
+Exit
+=
+
+Extra large
+=
+
+Extract
+=
+
+Extract here
+=
+
+Extract to folder…
+=
+
+Extract to other panel
+=
+
+Extracted {ok} item(s) → {}
+=
+
+Extraction failed: {e}
+=
+
+Favorites
+=
+
+Favorites · folders · drives
+=
+
+Favorites, This PC and drives
+=
+
+File
+=
+
+File information below the preview
+=
+
+File to delete:\n{}
+=
+
+File watching off: {err}
+=
+
+Files to delete: {}
+=
+
+Find by extension
+=
+
+Find in name
+=
+
+Find with wildcards
+=
+
+First page text (part):
+=
+
+Fit
+=
+
+Fit to window
+=
+
+Fixed keys
+=
+
+Folder
+=
+
+Folder not found: {}
+=
+
+Folders ({})
+=
+
+Folders excluded from search
+=
+
+Forward
+=
+
+Free
+=
+
+General
+=
+
+Getting started
+=
+
+Global search hotkey
+=
+
+Go to This PC
+=
+
+Go to folder
+=
+
+Go up one folder
+=
+
+Help
+=
+
+Help → Check for updates
+=
+
+Hide details
+=
+
+Hide the window again
+=
+
+How to use
+=
+
+If Vulkan fails to start, the next start goes back to DirectX 12.
+=
+
+Image: {w} × {h} px
+=
+
+Import: {} done, {} failed — {}
+=
+
+Imported {} item(s)
+=
+
+Include in search again
+=
+
+Index
+=
+
+Index limit
+=
+
+Index off (search unavailable)
+=
+
+Index ready
+=
+
+Indexing done: {} files
+=
+
+Indexing…
+=
+
+Indexing… {}
+=
+
+Indexing… {} (search {} cached items meanwhile)
+=
+
+Installed version
+=
+
+Installed. It takes effect after a restart.
+=
+
+Items inside an archive are read-only. Copy them out first.
+=
+
+Items that Windows marks as hidden
+=
+
+Items to show
+=
+
+Jump through the list
+=
+
+Keep in the tray
+=
+
+Keep it in the tray to call up search from anywhere.
+=
+
+Keep open for the next file
+=
+
+Language files
+=
+
+Large
+=
+
+Latest on GitHub
+=
+
+Layout
+=
+
+Letter keys need Ctrl or Alt.
+=
+
+License: MIT + Commons Clause (free to use, not to be sold)
+=
+
+Light
+=
+
+List and preview
+=
+
+List size
+=
+
+List size {:.0}%  (Ctrl+wheel)
+=
+
+List view
+=
+
+Loading the image…
+=
+
+Loading… {name}
+=
+
+Local Disk
+=
+
+Look inside
+=
+
+Memory
+=
+
+Middle-click a folder
+=
+
+Modified
+=
+
+Modified: {}
+=
+
+More Windows options
+=
+
+Move
+=
+
+Move (hold Ctrl to copy)
+=
+
+Move in list (Shift: range)
+=
+
+Move to Recycle Bin
+=
+
+Move to folder…
+=
+
+Move to target panel
+=
+
+Moved {} item(s) → {}
+=
+
+Moved {}, failed {} — {}
+=
+
+Multi-panel, tabbed file explorer + image/PDF preview + instant file search
+=
+
+Music
+=
+
+Name
+=
+
+Names cannot contain / or \\.
+=
+
+Names cannot contain < > : " | ? * or end with a dot.
+=
+
+Names cannot start or end with a space.
+=
+
+Names inside an archive cannot be changed.
+=
+
+Network Drive
+=
+
+Network locations
+=
+
+New folder
+=
+
+New folder ({n})
+=
+
+New name
+=
+
+New tab
+=
+
+New tab ({})
+=
+
+New tab · close tab
+=
+
+New text document
+=
+
+New text file
+=
+
+New version {version}
+=
+
+Next image
+=
+
+Next page
+=
+
+Next tab
+=
+
+No file selected — click a file in a panel
+=
+
+None
+=
+
+Normal
+=
+
+Not a valid zip file: {e}
+=
+
+Not found in the archive: {inner}
+=
+
+Not set
+=
+
+Nothing to paste (press Ctrl+C or Ctrl+X first).
+=
+
+Nothing to undo.
+=
+
+Now {:.0}% · also Ctrl+wheel over the list
+=
+
+Number of panels shown
+=
+
+Number start · digits
+=
+
+OK
+=
+
+Off
+=
+
+Off · uses less memory, file search is unavailable
+=
+
+Off: always start at 'This PC'
+=
+
+Off: show only the file list, like a plain explorer
+=
+
+On extra drives the top-level Windows folder is excluded too.
+=
+
+Open
+=
+
+Open R.S AllDir
+=
+
+Open a folder or file
+=
+
+Open in a new tab
+=
+
+Open in new tab
+=
+
+Open settings…
+=
+
+Open terminal
+=
+
+Open the release page
+=
+
+Open the search window
+=
+
+Open with
+=
+
+Open with default app
+=
+
+Open zip, cbz and 7z files like folders.
+=
+
+Opens search from anywhere while in the tray
+=
+
+Optical Drive
+=
+
+PDF: PDFium  ·  UI: egui/eframe  ·  Archives: zip, 7z
+=
+
+Page image: {w} × {h} px ({} DPI)
+=
+
+Panel number
+=
+
+Panel {}
+=
+
+Password
+=
+
+Paste
+=
+
+Pasted (copy) {} item(s)
+=
+
+Pasted (copy) {}, failed {} — {}
+=
+
+Pasted (move) {} item(s)
+=
+
+Pasted (move) {}, failed {} — {}
+=
+
+Path: {}
+=
+
+Pick one by one · pick a range
+=
+
+Pictures
+=
+
+Pin
+=
+
+Press a key…
+=
+
+Preview
+=
+
+Preview position
+=
+
+Preview · left
+=
+
+Preview · right
+=
+
+Previous image
+=
+
+Previous page
+=
+
+Properties
+=
+
+Put a translation file in the lang folder, then reload
+=
+
+Quick search
+=
+
+Quick search in the top box
+=
+
+Read failed: {e}
+=
+
+Refresh
+=
+
+Reindex now
+=
+
+Reload
+=
+
+Removable Disk
+=
+
+Remove from favorites
+=
+
+Rename
+=
+
+Rename failed: {e}
+=
+
+Rename failed: {} — {e}
+=
+
+Rename multiple files
+=
+
+Rename · delete
+=
+
+Renamed {} item(s) (Ctrl+Z to undo)
+=
+
+Renamed: {} → {}
+=
+
+Rendering the PDF page…
+=
+
+Replace with
+=
+
+Reset this page
+=
+
+Restart now
+=
+
+Restore tabs on start
+=
+
+Restored {} name(s)
+=
+
+Right
+=
+
+Right-click
+=
+
+Same folder: {}
+=
+
+Save memory (Vulkan)
+=
+
+Search
+=
+
+Search from anywhere (default, changeable)
+=
+
+Search index
+=
+
+Search scope and excluded folders…
+=
+
+Search window
+=
+
+Search window…
+=
+
+Search — R.S AllDir
+=
+
+Searches your user folder and the drives chosen in settings. Separate words to require all of them.
+=
+
+See and install a new version
+=
+
+Select a file to preview it here.
+=
+
+Select all
+=
+
+Select and move files as in Explorer. Right-click a file or empty space; 'More Windows options' opens the Explorer menu. Copy and paste work with Explorer too.
+=
+
+Select and preview
+=
+
+Selected: {}
+=
+
+Settings
+=
+
+Settings (change keys under Settings → Shortcuts)
+=
+
+Settings are saved in your user app data folder.
+=
+
+Settings → General
+=
+
+Shortcuts
+=
+
+Shortcuts you can change
+=
+
+Show details
+=
+
+Show hidden and system files
+=
+
+Show in Explorer
+=
+
+Show one to four panels, each with its own tabs.
+=
+
+Side-by-side compare
+=
+
+Size
+=
+
+Size: {}
+=
+
+Slideshow
+=
+
+Slideshow interval
+=
+
+Small
+=
+
+Sort (active panel)
+=
+
+Sort by
+=
+
+Source code (GitHub)
+=
+
+Source not found: {}
+=
+
+Split view
+=
+
+Split, preview position, compare, list size
+=
+
+Start with Windows
+=
+
+Starts in the tray without a window
+=
+
+Startup
+=
+
+Still compressing.
+=
+
+Stop
+=
+
+Stopped at a link or junction: {}
+=
+
+Stopped: {ok} item(s) processed
+=
+
+System
+=
+
+System folder
+=
+
+System follows the Windows setting
+=
+
+Tabs and split view
+=
+
+Take out just what you need
+=
+
+Take out next to the archive
+=
+
+Take out to folder…
+=
+
+Take out to other panel
+=
+
+Target panel
+=
+
+That key was used by '{name}', so it was cleared there.
+=
+
+That name already exists.
+=
+
+The Recycle Bin is recommended. Permanent delete cannot be undone.
+=
+
+The Windows action failed: {e}
+=
+
+The file is too large
+=
+
+The file is too large (over {} MB)
+=
+
+The file operation stopped unexpectedly.
+=
+
+The index is off. Turn it on in Settings → Search to search.
+=
+
+The index is off. Turn it on in Settings → Search.
+=
+
+The name is empty.
+=
+
+The other panel must show a normal folder.
+=
+
+Theme
+=
+
+These files are still being processed.
+=
+
+This PC
+=
+
+Thumbnail view
+=
+
+Thumbnails (remembered per folder)
+=
+
+Title: {t}
+=
+
+Total size
+=
+
+Tray and updates
+=
+
+Tray, start with Windows, search hotkey
+=
+
+Two files would get the same name.
+=
+
+Type
+=
+
+Type part of a name to find it instantly.
+=
+
+Undo
+=
+
+Undo: {} done, {} failed — {}
+=
+
+Undone: {} item(s)
+=
+
+Unknown file name.
+=
+
+Unknown parent folder.
+=
+
+Up one level
+=
+
+Update now
+=
+
+Updates
+=
+
+Version history
+=
+
+Version {}
+=
+
+Videos
+=
+
+View
+=
+
+View menu
+=
+
+Vulkan did not finish starting last time, so DirectX 12 is used again.
+=
+
+Watching files
+=
+
+Watching files ({} folders)
+=
+
+Where images and PDFs appear
+=
+
+Where to search
+=
+
+Windows shell features are unavailable.
+=
+
+Working on files. Progress is shown in the Windows progress window.
+=
+
+Working with files
+=
+
+Wrong password
+=
+
+Wrong password. Try again.
+=
+
+You can close after the file operation ends. You can cancel it in the progress window.
+=
+
+You cannot put files in This PC. Open a drive or folder first.
+=
+
+You have the latest version.
+=
+
+Your user folder is always included. Turn on extra drives.
+=
+
+Zoom in
+=
+
+Zoom out
+=
+
+extracted
+=
+
+name, *.pdf, ext:jpg;png
+=
+
+shortcut
+=
+
+{mark} Details  {summary}
+=
+
+{name}
+=
+
+{name} old name · {n} number · {date} modified. Extension is kept
+=
+
+{n} items (max 200) · ↑↓ select · Enter go · Esc close
+=
+
+{n}{more} items
+=
+
+{problems} name(s) cannot be used
+=
+
+{state} · {} items
+=
+
+{s} s
+=
+
+{} item(s)
+=
+
+{} item(s): {}…{}
+=
+
+{} pages
+=
+
+{} s
+=
+
+…and {} more
+=
+
+▼ (beside the address)
+=
+
+★ Add this folder to favorites
+=
+
+🔍 Search:
+=

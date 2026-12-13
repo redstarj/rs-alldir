@@ -90,7 +90,7 @@ pub fn apply(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, St
     let changed: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(a, b)| a != b).cloned().collect();
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     let step = |from: &Path, to: &Path, done: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
-        let fail = |e: String| tf!("이름 변경 실패: {} — {e}", "Rename failed: {} — {e}", from.display());
+        let fail = |e: String| tf!("이름 변경 실패: {} — {e}", "Rename failed: {} — {e}", from.display(); e);
         // rename은 있는 파일을 덮어쓰므로 먼저 확인한다.
         if to.exists() {
             return Err(fail(tr("같은 이름이 이미 있습니다.", "That name already exists.").to_string()));

@@ -39,7 +39,7 @@ impl App {
     /// Windows 시작 시 실행. 켜면 트레이도 함께 켠다.
     pub(crate) fn set_autostart(&mut self, ctx: &egui::Context, on: bool) {
         if let Err(e) = tray::set_autostart(on) {
-            self.fileop_msg = Some(tf!("시작 프로그램 설정 실패: {e}", "Could not change the startup entry: {e}"));
+            self.fileop_msg = Some(tf!("시작 프로그램 설정 실패: {e}", "Could not change the startup entry: {e}"; e));
             return;
         }
         if on && !self.tray_enabled {

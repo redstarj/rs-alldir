@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.14.0 (2026-12-13)
+
+New
+- Japanese and Simplified Chinese. With a Japanese or Simplified Chinese Windows the app starts in that language
+- Language files: put a translation file in the lang folder next to the program and pick it in Settings (Settings → General → Create template). Untranslated text appears in English
+
 ## 0.13.0 (2026-12-13)
 
 New

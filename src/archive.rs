@@ -158,7 +158,7 @@ fn sz_err(e: sevenz_rust2::Error, has_pw: bool) -> String {
     match e {
         sevenz_rust2::Error::PasswordRequired => PW_REQUIRED.to_string(),
         sevenz_rust2::Error::MaybeBadPassword(_) => if has_pw { PW_WRONG } else { PW_REQUIRED }.to_string(),
-        other => tf!("7z 파일을 읽을 수 없습니다: {other}", "Cannot read the 7z file: {other}"),
+        other => tf!("7z 파일을 읽을 수 없습니다: {other}", "Cannot read the 7z file: {other}"; other),
     }
 }
 
@@ -169,8 +169,8 @@ fn open_7z(zip: &Path) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
 }
 
 fn open_zip(zip: &Path) -> Result<zip::ZipArchive<File>, String> {
-    let f = File::open(zip).map_err(|e| tf!("압축 파일을 열 수 없습니다: {e}", "Cannot open the archive: {e}"))?;
-    zip::ZipArchive::new(f).map_err(|e| tf!("올바른 zip 파일이 아닙니다: {e}", "Not a valid zip file: {e}"))
+    let f = File::open(zip).map_err(|e| tf!("압축 파일을 열 수 없습니다: {e}", "Cannot open the archive: {e}"; e))?;
+    zip::ZipArchive::new(f).map_err(|e| tf!("올바른 zip 파일이 아닙니다: {e}", "Not a valid zip file: {e}"; e))
 }
 
 /// 압축 파일의 항목 목록 (암호 확인 전).
@@ -264,7 +264,7 @@ fn visit(
                 let mut f = match opened {
                     Ok(f) => f,
                     Err(zip::result::ZipError::InvalidPassword) => return Err(PW_WRONG.to_string()),
-                    Err(e) => return Err(wrap(r, tf!("읽기 실패: {e}", "Read failed: {e}"))),
+                    Err(e) => return Err(wrap(r, tf!("읽기 실패: {e}", "Read failed: {e}"; e))),
                 };
                 sink(r, &mut f).map_err(|e| wrap(r, e))?;
             }
@@ -366,14 +366,14 @@ pub fn read(zip: &Path, inner: &str, max: u64) -> Result<Vec<u8>, String> {
     let inner = clean_inner(inner);
     let raws = scan_checked(zip)?;
     let Some(e) = raws.iter().find(|e| e.path == inner && !e.is_dir) else {
-        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"));
+        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"; inner));
     };
     if e.size > max {
         return Err(tf!("파일이 너무 큽니다 ({} MB 넘음)", "The file is too large (over {} MB)", max / 1_000_000));
     }
     let mut buf = Vec::new();
     let mut sink = |_: &Raw, rd: &mut dyn Read| -> Result<(), String> {
-        rd.take(max + 1).read_to_end(&mut buf).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"))
+        rd.take(max + 1).read_to_end(&mut buf).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"; e))
     };
     visit(zip, &raws, &|r| r.path == inner, &mut sink)?;
     if buf.len() as u64 > max {
@@ -450,17 +450,17 @@ pub fn extract_to(zip: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, S
     let prefix = if inner.is_empty() { String::new() } else { format!("{inner}/") };
     let under = |e: &Raw| e.path.starts_with(prefix.as_str()) || e.path == inner;
     if !is_file && !inner.is_empty() && !raws.iter().any(|e| under(e)) {
-        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"));
+        return Err(tf!("압축 파일 안에 없습니다: {inner}", "Not found in the archive: {inner}"; inner));
     }
     let dest = crate::fileops::resolve_conflict(dest_dir, &name);
     let result = (|| -> Result<(), String> {
         if !is_file {
-            std::fs::create_dir_all(&dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
+            std::fs::create_dir_all(&dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"; e))?;
             for e in raws.iter().filter(|e| e.is_dir && e.path.starts_with(prefix.as_str())) {
                 let rel = &e.path[prefix.len()..];
                 if !rel.is_empty() {
                     let t = rel.split('/').fold(dest.clone(), |p, c| p.join(c));
-                    std::fs::create_dir_all(t).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
+                    std::fs::create_dir_all(t).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"; e))?;
                 }
             }
         }
@@ -471,12 +471,12 @@ pub fn extract_to(zip: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, S
                 let rel = &r.path[prefix.len()..];
                 let t = rel.split('/').fold(dest.clone(), |p, c| p.join(c));
                 if let Some(parent) = t.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
+                    std::fs::create_dir_all(parent).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"; e))?;
                 }
                 t
             };
-            let mut out = File::create(&target).map_err(|e| tf!("파일 만들기 실패: {e}", "Could not create file: {e}"))?;
-            std::io::copy(rd, &mut out).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"))
+            let mut out = File::create(&target).map_err(|e| tf!("파일 만들기 실패: {e}", "Could not create file: {e}"; e))?;
+            std::io::copy(rd, &mut out).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"; e))
         };
         visit(zip, &raws, &|r| if is_file { r.path == inner } else { r.path.starts_with(prefix.as_str()) }, &mut sink)
     })();

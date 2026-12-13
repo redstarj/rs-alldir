@@ -301,7 +301,7 @@ impl App {
         if self.preview.loading {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(tf!("불러오는 중… {name}", "Loading… {name}"));
+                ui.label(tf!("불러오는 중… {name}", "Loading… {name}"; name));
             });
             return;
         }
@@ -427,7 +427,7 @@ impl App {
             } else {
                 ui.menu_button(tf!("{}초", "{} s", self.slideshow_interval_secs), |ui| {
                     for s in [1u64, 3, 5, 10] {
-                        ui.selectable_value(&mut self.slideshow_interval_secs, s, tf!("{s}초", "{s} s"));
+                        ui.selectable_value(&mut self.slideshow_interval_secs, s, tf!("{s}초", "{s} s"; s));
                     }
                 })
                 .response
@@ -445,7 +445,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             let mark = if self.info_open { "▼" } else { "▶" };
-            if ui.selectable_label(false, tf!("{mark} 상세 정보  {summary}", "{mark} Details  {summary}")).clicked() {
+            if ui.selectable_label(false, tf!("{mark} 상세 정보  {summary}", "{mark} Details  {summary}"; mark, summary)).clicked() {
                 self.toggle_info();
             }
             if self.info_open {
@@ -465,17 +465,17 @@ impl App {
             }
             if let Some((w, h)) = dims {
                 if self.preview.is_pdf {
-                    ui.label(tf!("페이지 이미지: {w} × {h} px ({} DPI)", "Page image: {w} × {h} px ({} DPI)", self.pdf_effective_dpi));
+                    ui.label(tf!("페이지 이미지: {w} × {h} px ({} DPI)", "Page image: {w} × {h} px ({} DPI)", self.pdf_effective_dpi; w, h));
                 } else {
-                    ui.label(tf!("이미지: {w} × {h} px", "Image: {w} × {h} px"));
+                    ui.label(tf!("이미지: {w} × {h} px", "Image: {w} × {h} px"; w, h));
                 }
             }
             if let Some(info) = &self.preview.pdf {
                 if let Some(t) = &info.title {
-                    ui.label(tf!("제목: {t}", "Title: {t}"));
+                    ui.label(tf!("제목: {t}", "Title: {t}"; t));
                 }
                 if let Some(a) = &info.author {
-                    ui.label(tf!("저자: {a}", "Author: {a}"));
+                    ui.label(tf!("저자: {a}", "Author: {a}"; a));
                 }
                 ui.label(tr("첫 페이지 텍스트 (일부):", "First page text (part):"));
                 if info.first_page_text.trim().is_empty() {

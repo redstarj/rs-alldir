@@ -216,13 +216,33 @@ impl App {
 
     fn settings_general(&mut self, ui: &mut egui::Ui) {
         card(ui, "언어 · Language", |ui| {
+            let mut chosen = None;
             row(ui, tr("화면 언어", "Display language"), "", |ui| {
-                for (label, english) in [("English", true), ("한국어", false)] {
-                    if ui.selectable_label(lang::english() == english, label).clicked() {
-                        self.set_language(english);
+                let builtin = [("en".to_string(), "English".to_string()), ("ko".to_string(), "한국어".to_string())];
+                // 이 줄은 오른쪽부터 채워지므로 거꾸로 넣는다.
+                for (code, name) in self.packs.clone().into_iter().rev().chain(builtin) {
+                    if ui.selectable_label(self.lang_code == code, name).clicked() {
+                        chosen = Some(code);
                     }
                 }
             });
+            ui.separator();
+            let mut reload = false;
+            row(ui, tr("언어 파일", "Language files"), tr("lang 폴더에 번역 파일을 넣고 다시 읽기를 누릅니다", "Put a translation file in the lang folder, then reload"), |ui| {
+                reload = ui.button(tr("다시 읽기", "Reload")).clicked();
+                if ui.button(tr("번역 틀 만들기", "Create template")).clicked() {
+                    self.make_language_template();
+                }
+            });
+            if !self.lang_note.is_empty() {
+                ui.label(egui::RichText::new(&self.lang_note).weak().small());
+            }
+            if reload {
+                self.reload_languages();
+            }
+            if let Some(code) = chosen {
+                self.set_language(&code);
+            }
         });
         card(ui, tr("백그라운드", "Background"), |ui| {
             let ctx = ui.ctx().clone();
@@ -365,7 +385,7 @@ impl App {
                 tr("꺼짐 · 메모리를 덜 쓰고 파일 검색은 안 됩니다", "Off · uses less memory, file search is unavailable").to_string()
             } else {
                 let state = if self.indexing_done { tr("색인 완료", "Index ready") } else { tr("색인 중…", "Indexing…") };
-                tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count)
+                tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count; state)
             };
             row(ui, tr("검색 색인", "Search index"), &status, |ui| {
                 let mut on = self.index_on;

@@ -84,8 +84,33 @@ fn map_file(path: &Path) -> Option<&'static [u8]> {
     Some(Box::leak(data.into_boxed_slice()))
 }
 
+/// 실행 파일 옆의 글꼴 폴더.
+pub fn app_dirs() -> Vec<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("fonts"))).into_iter().collect()
+}
+
+/// 맑은 고딕에 없는 가나·간체자를 위한 Windows 글꼴. 일본어·중국어를 쓸 때는 한글 글꼴 앞에,
+/// 그 밖에는 뒤에 둔다 (설정의 언어 이름과 파일 이름이 네모로 나오지 않게).
+/// 파일은 연결만 하므로 쓰지 않는 글자는 메모리에 올라오지 않는다.
+fn add_language_fonts(fonts: &mut egui::FontDefinitions, language: &str) {
+    let Some(windows) = std::env::var_os("WINDIR") else { return };
+    let dir = PathBuf::from(windows).join("Fonts");
+    let preferred = language.get(..2);
+    // 뒤의 값은 영문·숫자와 줄이 맞도록 내리는 정도 (글자 크기에 대한 비율). 메이리오는 위로 뜬다.
+    for (code, names, lower) in [("ja", ["meiryo.ttc", "YuGothM.ttc"], 0.16), ("zh", ["msyh.ttc", "simsun.ttc"], 0.0)] {
+        let Some(mut data) = names.iter().find_map(|name| font_data(&dir.join(name))) else { continue };
+        data.tweak.y_offset_factor = lower;
+        fonts.font_data.insert(code.to_owned(), std::sync::Arc::new(data));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let list = fonts.families.entry(family).or_default();
+            let at = if preferred == Some(code) { list.iter().position(|n| n == "korean").unwrap_or(list.len()) } else { list.len() };
+            list.insert(at, code.to_owned());
+        }
+    }
+}
+
 /// 한글 글꼴을 egui에 등록하고, 사용한 파일 경로를 돌려준다.
-pub fn install(ctx: &egui::Context, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub fn install(ctx: &egui::Context, dirs: &[PathBuf], language: &str) -> Option<PathBuf> {
     let korean = dirs
         .iter()
         .flat_map(|d| fonts_in(d))
@@ -99,6 +124,7 @@ pub fn install(ctx: &egui::Context, dirs: &[PathBuf]) -> Option<PathBuf> {
         }
         path
     });
+    add_language_fonts(&mut fonts, language);
     add_icon_font(&mut fonts);
     ctx.set_fonts(fonts);
     path
@@ -143,7 +169,7 @@ mod tests {
     #[test]
     fn falls_back_to_the_system_korean_font() {
         let ctx = egui::Context::default();
-        let used = install(&ctx, &[]);
+        let used = install(&ctx, &[], "");
         assert!(used.is_some());
         assert!(has_hangul(&ctx));
     }
@@ -157,7 +183,7 @@ mod tests {
         fs::copy(r"C:\Windows\Fonts\malgunbd.ttf", &mine).unwrap();
         let ctx = egui::Context::default();
 
-        assert_eq!(install(&ctx, &[dir]), Some(mine));
+        assert_eq!(install(&ctx, &[dir], ""), Some(mine));
         assert!(has_hangul(&ctx));
     }
 

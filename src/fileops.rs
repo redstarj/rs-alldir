@@ -102,20 +102,20 @@ fn check_not_inside(src: &Path, dest_dir: &Path) -> Result<(), String> {
 
 /// 디렉터리를 재귀적으로 복사한다.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"))?;
-    for entry in fs::read_dir(src).map_err(|e| tf!("폴더 읽기 실패: {e}", "Could not read folder: {e}"))? {
-        let entry = entry.map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"))?;
+    fs::create_dir_all(dest).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"; e))?;
+    for entry in fs::read_dir(src).map_err(|e| tf!("폴더 읽기 실패: {e}", "Could not read folder: {e}"; e))? {
+        let entry = entry.map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"; e))?;
         let from = entry.path();
         let to = dest.join(entry.file_name());
         // 링크/정션은 따라가지 않는다. 따라가면 순환하거나 바깥 파일까지 옮기게 된다.
-        let kind = entry.file_type().map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"))?;
+        let kind = entry.file_type().map_err(|e| tf!("항목 읽기 실패: {e}", "Could not read item: {e}"; e))?;
         if kind.is_symlink() {
             return Err(tf!("링크/정션이 있어 중단했습니다: {}", "Stopped at a link or junction: {}", from.display()));
         }
         if kind.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
-            fs::copy(&from, &to).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"))?;
+            fs::copy(&from, &to).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"; e))?;
         }
     }
     Ok(())
@@ -146,7 +146,7 @@ pub fn copy_to(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     if src.is_dir() {
         copy_dir_recursive(src, &dest)?;
     } else {
-        fs::copy(src, &dest).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"))?;
+        fs::copy(src, &dest).map_err(|e| tf!("파일 복사 실패: {e}", "Copy failed: {e}"; e))?;
     }
     Ok(dest)
 }
@@ -190,7 +190,7 @@ pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     let same_file = current.to_lowercase() == new_name.to_lowercase()
         && matches!((src.canonicalize(), wanted.canonicalize()), (Ok(a), Ok(b)) if a == b);
     let dest = if same_file { wanted } else { resolve_conflict(parent, new_name) };
-    fs::rename(src, &dest).map_err(|e| tf!("이름 변경 실패: {e}", "Rename failed: {e}"))?;
+    fs::rename(src, &dest).map_err(|e| tf!("이름 변경 실패: {e}", "Rename failed: {e}"; e))?;
     Ok(dest)
 }
 
@@ -202,12 +202,12 @@ pub fn check_delete(path: &Path) -> Result<(), String> {
 /// `dir` 안에 겹치지 않는 이름의 새 폴더를 만든다.
 pub fn create_folder(dir: &Path) -> Result<PathBuf, String> {
     for n in 1..1000 {
-        let name = if n == 1 { tr("새 폴더", "New folder").to_string() } else { tf!("새 폴더 ({n})", "New folder ({n})") };
+        let name = if n == 1 { tr("새 폴더", "New folder").to_string() } else { tf!("새 폴더 ({n})", "New folder ({n})"; n) };
         let path = dir.join(name);
         match std::fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(tf!("폴더를 만들 수 없습니다: {e}", "Cannot create the folder: {e}")),
+            Err(e) => return Err(tf!("폴더를 만들 수 없습니다: {e}", "Cannot create the folder: {e}"; e)),
         }
     }
     Err(tr("폴더를 만들 수 없습니다: 같은 이름이 너무 많습니다", "Cannot create the folder: too many with the same name").to_string())
@@ -231,14 +231,14 @@ pub fn create_text_file(dir: &Path) -> Result<PathBuf, String> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| tf!("파일을 만들 수 없습니다: {e}", "Cannot create the file: {e}"))?;
+        .map_err(|e| tf!("파일을 만들 수 없습니다: {e}", "Cannot create the file: {e}"; e))?;
     Ok(path)
 }
 
 /// 고른 파일·폴더를 첫 항목 옆의 zip 하나로 묶는다. 링크(정션 포함)는 따라가지 않는다.
 /// 이미 있는 파일은 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
 pub fn compress(sources: &[PathBuf]) -> Result<PathBuf, String> {
-    let fail = |e: String| tf!("압축하지 못했습니다: {e}", "Could not compress: {e}");
+    let fail = |e: String| tf!("압축하지 못했습니다: {e}", "Could not compress: {e}"; e);
     let first = sources.first().ok_or_else(|| fail("-".to_string()))?;
     let dir = first.parent().ok_or_else(|| fail(first.display().to_string()))?;
     let stem = if first.is_dir() { first.file_name() } else { first.file_stem() };

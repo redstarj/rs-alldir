@@ -124,7 +124,7 @@ impl App {
                     if ui.button(tr("취소", "Cancel")).clicked() {
                         close = true;
                     }
-                    ui.weak(if problems == 0 { tf!("{}개", "{} item(s)", planned.len()) } else { tf!("바꿀 수 없는 이름 {problems}개", "{problems} name(s) cannot be used") });
+                    ui.weak(if problems == 0 { tf!("{}개", "{} item(s)", planned.len()) } else { tf!("바꿀 수 없는 이름 {problems}개", "{problems} name(s) cannot be used"; problems) });
                 });
             });
         if run {

@@ -312,7 +312,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, favorites::serialize(&self.favorites)));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("즐겨찾기 저장 실패: {e}", "Could not save favorites: {e}"));
+            self.fileop_msg = Some(tf!("즐겨찾기 저장 실패: {e}", "Could not save favorites: {e}"; e));
         }
     }
 

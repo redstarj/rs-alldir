@@ -83,13 +83,13 @@ impl App {
             let dir = std::env::temp_dir().join(format!("rs-alldir-open-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             if let Err(e) = std::fs::create_dir_all(&dir) {
-                self.fileop_msg = Some(tf!("임시 폴더를 만들 수 없습니다: {e}", "Cannot create a temporary folder: {e}"));
+                self.fileop_msg = Some(tf!("임시 폴더를 만들 수 없습니다: {e}", "Cannot create a temporary folder: {e}"; e));
                 return;
             }
             match archive::extract_to(&zip, &inner, &dir) {
                 Ok(p) => p,
                 Err(e) => {
-                    self.fileop_msg = Some(tf!("열 수 없습니다: {e}", "Cannot open: {e}"));
+                    self.fileop_msg = Some(tf!("열 수 없습니다: {e}", "Cannot open: {e}"; e));
                     return;
                 }
             }
@@ -99,7 +99,7 @@ impl App {
         self.last_opened = Some(target.clone());
         #[cfg(not(test))]
         if let Err(e) = std::process::Command::new("explorer.exe").arg(&target).spawn() {
-            self.fileop_msg = Some(tf!("열 수 없습니다: {e}", "Cannot open: {e}"));
+            self.fileop_msg = Some(tf!("열 수 없습니다: {e}", "Cannot open: {e}"; e));
         }
     }
 
@@ -196,13 +196,13 @@ impl App {
                     return;
                 }
                 Err(e) => {
-                    self.fileop_msg = Some(tf!("압축 풀기 실패: {e}", "Extraction failed: {e}"));
+                    self.fileop_msg = Some(tf!("압축 풀기 실패: {e}", "Extraction failed: {e}"; e));
                     self.refresh_all_panels();
                     return;
                 }
             }
         }
-        self.fileop_msg = Some(tf!("압축 풀기 완료: {ok}개 → {}", "Extracted {ok} item(s) → {}", dest.display()));
+        self.fileop_msg = Some(tf!("압축 풀기 완료: {ok}개 → {}", "Extracted {ok} item(s) → {}", dest.display(); ok));
         self.refresh_all_panels();
     }
 

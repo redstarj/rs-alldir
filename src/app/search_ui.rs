@@ -128,7 +128,7 @@ impl App {
             }
             let n = self.find.results.len();
             let more = if n >= FIND_LIMIT { tr(" 이상", "+") } else { "" };
-            ui.label(tf!("{n}개{more}", "{n}{more} items"));
+            ui.label(tf!("{n}개{more}", "{n}{more} items"; n, more));
             let has = self.find.results.get(self.find.sel).is_some();
             if ui.add_enabled(has, egui::Button::new(tr("폴더로 이동", "Go to folder"))).clicked() {
                 jump = Some(self.find.sel);
@@ -362,7 +362,7 @@ impl App {
                         return;
                     }
                     let n = self.cached_results.len();
-                    ui.label(egui::RichText::new(tf!("{n}개 (최대 200개) · ↑↓ 고르기 · Enter 이동 · Esc 닫기", "{n} items (max 200) · ↑↓ select · Enter go · Esc close")).weak().small());
+                    ui.label(egui::RichText::new(tf!("{n}개 (최대 200개) · ↑↓ 고르기 · Enter 이동 · Esc 닫기", "{n} items (max 200) · ↑↓ select · Enter go · Esc close"; n)).weak().small());
                     egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
                         for (i, p) in self.cached_results.iter().enumerate() {
                             let name = p.file_name().unwrap_or_default().to_string_lossy();

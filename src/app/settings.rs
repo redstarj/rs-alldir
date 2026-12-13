@@ -109,7 +109,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, self.auto_check.serialize()));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("설정 저장 실패: {e}", "Could not save the setting: {e}"));
+            self.fileop_msg = Some(tf!("설정 저장 실패: {e}", "Could not save the setting: {e}"; e));
         }
     }
 
@@ -196,7 +196,7 @@ impl App {
                     restart = ui.button(tr("지금 다시 시작", "Restart now")).clicked();
                 }
                 update::Flow::Installed(Err(e)) => {
-                    ui.colored_label(ui.visuals().error_fg_color, tf!("설치하지 못했습니다: {e}", "Could not install: {e}"));
+                    ui.colored_label(ui.visuals().error_fg_color, tf!("설치하지 못했습니다: {e}", "Could not install: {e}"; e));
                     ui.hyperlink_to(tr("릴리스 페이지에서 직접 받기", "Download from the release page"), update::LATEST_URL);
                 }
             }
@@ -248,7 +248,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, text));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("미리보기 설정 저장 실패: {e}", "Could not save the preview setting: {e}"));
+            self.fileop_msg = Some(tf!("미리보기 설정 저장 실패: {e}", "Could not save the preview setting: {e}"; e));
         }
     }
 
@@ -266,7 +266,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, text));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("테마 설정 저장 실패: {e}", "Could not save the theme setting: {e}"));
+            self.fileop_msg = Some(tf!("테마 설정 저장 실패: {e}", "Could not save the theme setting: {e}"; e));
         }
     }
 
@@ -289,7 +289,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, self.panel_count.to_string()));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("분할 설정 저장 실패: {e}", "Could not save the split setting: {e}"));
+            self.fileop_msg = Some(tf!("분할 설정 저장 실패: {e}", "Could not save the split setting: {e}"; e));
         }
     }
 
@@ -305,7 +305,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, favorites::serialize(&self.index_drives)));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("검색 드라이브 저장 실패: {e}", "Could not save search drives: {e}"));
+            self.fileop_msg = Some(tf!("검색 드라이브 저장 실패: {e}", "Could not save search drives: {e}"; e));
         }
         self.reindex();
     }
@@ -316,13 +316,41 @@ impl App {
         self.reindex();
     }
 
-    /// 화면 언어를 바꾸고 기억한다.
-    pub(crate) fn set_language(&mut self, english: bool) {
-        lang::set_english(english);
-        self.save_setting(LANGUAGE_FILE_NAME, if english { "en" } else { "ko" });
+    /// 화면 언어를 바꾸고 기억한다. `code`는 `ko`, `en` 또는 언어 파일 이름.
+    pub(crate) fn set_language(&mut self, code: &str) {
+        self.lang_code = lang::apply(&self.lang_dir, code);
+        self.save_setting(LANGUAGE_FILE_NAME, code);
+        self.language_changed();
+    }
+
+    /// 언어 파일을 다시 읽는다 (파일을 고치거나 넣은 뒤).
+    pub(crate) fn reload_languages(&mut self) {
+        self.packs = lang::available(&self.lang_dir);
+        if !["ko", "en"].contains(&self.lang_code.as_str()) {
+            let code = self.lang_code.clone();
+            self.lang_code = lang::apply(&self.lang_dir, &code);
+        }
+        self.language_changed();
+    }
+
+    fn language_changed(&mut self) {
         // "내 PC" 목록의 제목과 종류는 만들 때 정해지므로 다시 만든다.
         self.refresh_all_panels();
         self.path_popup = None;
+        self.lang_note.clear();
+        // 일본어·중국어 글꼴은 다음 화면에서 다시 등록한다.
+        self.fonts_stale = true;
+    }
+
+    /// 번역할 사람에게 줄 틀 파일을 언어 폴더에 만든다.
+    pub(crate) fn make_language_template(&mut self) {
+        let file = self.lang_dir.join("template.txt");
+        let written = std::fs::create_dir_all(&self.lang_dir)
+            .and_then(|()| std::fs::write(&file, include_str!("../../assets/lang-template.txt")));
+        self.lang_note = match written {
+            Ok(()) => tf!("만들었습니다: {}", "Created: {}", file.display()),
+            Err(e) => tf!("번역 파일을 만들 수 없습니다: {e}", "Cannot create the language file: {e}"; e),
+        };
     }
 
     pub(crate) fn save_setting(&mut self, name: &str, text: &str) {
@@ -332,7 +360,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, text));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("설정 저장 실패: {e}", "Could not save the setting: {e}"));
+            self.fileop_msg = Some(tf!("설정 저장 실패: {e}", "Could not save the setting: {e}"; e));
         }
     }
 
@@ -389,7 +417,7 @@ impl App {
         self.keys_note = match taken {
             Some(other) => {
                 let name = keymap::ALL.iter().find(|a| a.0 == other).map_or("", |a| tr(a.2, a.3));
-                tf!("'{name}'에서 쓰던 키라서 그쪽은 비웠습니다.", "That key was used by '{name}', so it was cleared there.")
+                tf!("'{name}'에서 쓰던 키라서 그쪽은 비웠습니다.", "That key was used by '{name}', so it was cleared there."; name)
             }
             None => String::new(),
         };
@@ -446,7 +474,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, if on { "show" } else { "hide" }));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("보기 설정 저장 실패: {e}", "Could not save the view setting: {e}"));
+            self.fileop_msg = Some(tf!("보기 설정 저장 실패: {e}", "Could not save the view setting: {e}"; e));
         }
     }
 
@@ -493,7 +521,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, favorites::serialize(&lines)));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("제외 폴더 저장 실패: {e}", "Could not save excluded folders: {e}"));
+            self.fileop_msg = Some(tf!("제외 폴더 저장 실패: {e}", "Could not save excluded folders: {e}"; e));
         }
         self.drop_excluded();
         self.reindex();
@@ -543,7 +571,7 @@ impl App {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&file, if on { "pinned" } else { "folded" }));
         if let Err(e) = written {
-            self.fileop_msg = Some(tf!("미리보기 설정 저장 실패: {e}", "Could not save the preview setting: {e}"));
+            self.fileop_msg = Some(tf!("미리보기 설정 저장 실패: {e}", "Could not save the preview setting: {e}"; e));
         }
     }
 }

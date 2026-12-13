@@ -196,7 +196,7 @@ impl App {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(version) = self.auto_check.notice(env!("CARGO_PKG_VERSION")).map(str::to_string) {
-                    let text = egui::RichText::new(tf!("새 버전 {version}", "New version {version}")).color(ui.visuals().warn_fg_color);
+                    let text = egui::RichText::new(tf!("새 버전 {version}", "New version {version}"; version)).color(ui.visuals().warn_fg_color);
                     if ui.button(text).on_hover_text(tr("눌러서 업데이트", "Click to update")).clicked() {
                         self.open_update_notice(version);
                     }
@@ -206,7 +206,7 @@ impl App {
                         ClipboardKind::Copy => tr("복사", "Copy"),
                         ClipboardKind::Cut => tr("잘라내기", "Cut"),
                     };
-                    ui.label(egui::RichText::new(tf!("클립보드({kind}) {}개", "Clipboard ({kind}) {}", cb.srcs.len())).weak());
+                    ui.label(egui::RichText::new(tf!("클립보드({kind}) {}개", "Clipboard ({kind}) {}", cb.srcs.len(); kind)).weak());
                 }
             });
         });

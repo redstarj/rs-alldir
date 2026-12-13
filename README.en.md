@@ -41,6 +41,18 @@ On empty space: new folder, new text file, sort, open terminal and more.
 **More Windows options** opens the Explorer menu as it is.
 Files you copy or cut can be pasted into Explorer, and the other way round.
 
+### Adding a language
+
+Korean, English, Japanese and Simplified Chinese are built in. The Japanese and Chinese texts are machine-assisted and may read awkwardly. A `ja.txt` or `zh.txt` in the `lang` folder takes priority over the built-in one.
+
+A translation file is all it takes; no code changes.
+
+1. Press **Settings → General → Create template**. It writes `template.txt` in the `lang` folder next to the program.
+2. Copy it to a name like `ja.txt` or `de.txt`, put the language name after `@name=` and each translation after `=` (UTF-8).
+3. Press **Reload** and pick the language.
+
+Empty entries, and entries whose `{}` or `{name}` placeholders differ from the English text, appear in English. The Windows progress window follows the Windows language, and the version history and help pictures are not translated. A wrong translation can make buttons such as Delete misleading, so only use files you trust.
+
 **Help** menu: How to use (topics with screenshots), Check for updates, About.
 The update window compares the installed version with the latest one on GitHub.
 It downloads and installs only when you press **Update now**. Your settings are kept.

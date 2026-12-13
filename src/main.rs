@@ -287,6 +287,13 @@ struct App {
     /// 업데이트 확인과 설치가 어디까지 갔는지.
     update: update::Flow,
     auto_check: update::AutoCheck,
+    /// 언어 파일 폴더, 지금 쓰는 언어 코드, 폴더에 있는 언어들, 설정 창의 안내.
+    lang_dir: PathBuf,
+    lang_code: String,
+    packs: Vec<(String, String)>,
+    lang_note: String,
+    /// 언어가 바뀌어 글꼴을 다시 등록해야 하는지.
+    fonts_stale: bool,
     /// 돌고 있는 자동 확인과 마지막으로 시도한 때.
     auto_rx: Option<std::sync::mpsc::Receiver<update::Status>>,
     auto_tried: Option<Instant>,
@@ -477,12 +484,8 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let font_dirs: Vec<PathBuf> = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|d| d.join("fonts")))
-            .into_iter()
-            .collect();
-        let font = fonts::install(&cc.egui_ctx, &font_dirs);
+        let saved = std::fs::read_to_string(cache_path().with_file_name(LANGUAGE_FILE_NAME)).unwrap_or_default();
+        let font = fonts::install(&cc.egui_ctx, &fonts::app_dirs(), saved.trim());
         let mut app = Self::build(&cc.egui_ctx, home_dir(), cache_path(), true);
         if font.is_none() {
             app.fileop_msg = Some("Korean font not found: put a .ttf file in the fonts folder".into());
@@ -516,11 +519,9 @@ impl App {
             _ => egui::ThemePreference::System,
         };
         // 언어: 저장한 선택이 없으면 Windows 표시 언어를 따른다. 목록을 만들기 전에 정한다.
-        lang::set_english(match std::fs::read_to_string(cache_file.with_file_name(LANGUAGE_FILE_NAME)).unwrap_or_default().trim() {
-            "en" => true,
-            "ko" => false,
-            _ => lang::system_is_english(),
-        });
+        let lang_dir = lang::app_dir();
+        let lang_code = lang::apply(&lang_dir, std::fs::read_to_string(cache_file.with_file_name(LANGUAGE_FILE_NAME)).unwrap_or_default().trim());
+        let packs = lang::available(&lang_dir);
         apply_style(ctx);
         ctx.set_theme(theme);
         let tray_enabled = std::fs::read_to_string(cache_file.with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
@@ -641,6 +642,11 @@ impl App {
             show_update: false,
             update: update::Flow::Idle,
             auto_check,
+            lang_dir,
+            lang_code,
+            packs,
+            lang_note: String::new(),
+            fonts_stale: false,
             auto_rx: None,
             auto_tried: None,
             update_exe: None,
@@ -827,7 +833,7 @@ impl App {
             .and_then(|()| std::fs::write(&file, &text));
         match written {
             Ok(()) => self.saved_tabs = text,
-            Err(e) => self.fileop_msg = Some(tf!("탭 저장 실패: {e}", "Could not save tabs: {e}")),
+            Err(e) => self.fileop_msg = Some(tf!("탭 저장 실패: {e}", "Could not save tabs: {e}"; e)),
         }
     }
 
@@ -1038,7 +1044,7 @@ impl App {
             .and_then(|()| std::fs::write(&file, &text));
         match written {
             Ok(()) => self.saved_views_text = text,
-            Err(e) => self.fileop_msg = Some(tf!("보기 설정 저장 실패: {e}", "Could not save the view setting: {e}")),
+            Err(e) => self.fileop_msg = Some(tf!("보기 설정 저장 실패: {e}", "Could not save the view setting: {e}"; e)),
         }
         self.last_views_save = Instant::now();
     }
@@ -1077,6 +1083,9 @@ impl eframe::App for App {
 impl App {
     /// 한 프레임 전체 (테스트에서도 같은 경로를 쓰기 위해 `update`에서 분리했다).
     fn run_frame(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.fonts_stale) {
+            fonts::install(ctx, &fonts::app_dirs(), &self.lang_code);
+        }
         self.run_background(ctx);
         self.run_auto_check(ctx);
         self.poll_file_jobs();
@@ -1159,7 +1168,7 @@ impl App {
                 }
                 if let Some(err) = &self.watch_error {
                     ui.separator();
-                    ui.colored_label(ui.visuals().error_fg_color, tf!("파일 감시 안 됨: {err}", "File watching off: {err}"));
+                    ui.colored_label(ui.visuals().error_fg_color, tf!("파일 감시 안 됨: {err}", "File watching off: {err}"; err));
                 } else if self.watcher.is_some() {
                     ui.separator();
                     if cfg!(windows) {
@@ -1384,7 +1393,7 @@ impl App {
                 .show(ctx, |ui| {
                     let Some(p) = self.pw_prompt.as_mut() else { return };
                     let name = p.zip.file_name().unwrap_or(p.zip.as_os_str()).to_string_lossy().into_owned();
-                    ui.label(tf!("'{name}' 은(는) 암호가 걸려 있습니다.", "'{name}' is password protected."));
+                    ui.label(tf!("'{name}' 은(는) 암호가 걸려 있습니다.", "'{name}' is password protected."; name));
                     if p.wrong {
                         ui.colored_label(ui.visuals().error_fg_color, tr("암호가 틀렸습니다. 다시 입력하세요.", "Wrong password. Try again."));
                     }

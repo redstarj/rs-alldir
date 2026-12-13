@@ -1420,7 +1420,7 @@ fn the_preview_keeps_the_same_height_while_thumbnails_load() {
     }
     let (mut app, ctx) = app(&home);
     app.async_preview = false;
-    crate::fonts::install(&ctx, &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist").join("fonts")]);
+    crate::fonts::install(&ctx, &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist").join("fonts")], "");
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
         ..Default::default()
@@ -1446,7 +1446,7 @@ fn many_thumbnails_never_make_the_preview_panel_wider_than_the_window() {
     }
     let (mut app, ctx) = app(&home);
     app.async_preview = false;
-    crate::fonts::install(&ctx, &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist").join("fonts")]);
+    crate::fonts::install(&ctx, &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist").join("fonts")], "");
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
         ..Default::default()
@@ -2064,13 +2064,13 @@ fn the_language_setting_switches_text_and_is_remembered() {
     let ctx = egui::Context::default();
     let mut app = App::with_home(&ctx, home.clone(), cache.clone());
 
-    app.set_language(true);
+    app.set_language("en");
     assert_eq!(display_path(&my_pc()), "This PC");
     crate::lang::set_english(false);
     let _again = App::with_home(&ctx, home, cache);
     assert!(crate::lang::english(), "다시 시작해도 영어");
 
-    app.set_language(false);
+    app.set_language("ko");
     assert_eq!(display_path(&my_pc()), "내 PC");
 }
 
@@ -2694,4 +2694,166 @@ fn a_newer_version_found_at_start_is_announced_until_turned_off() {
     app.show_update = false;
     let shown = screen_text(&mut app, &ctx);
     assert!(!shown.contains("새 버전 999.0.0"), "{shown}");
+}
+
+/// 소스에 적힌 영어 문구: "한글", "English"가 나란히 있는 곳과 `tr(상수, "English")`.
+fn source_texts() -> std::collections::BTreeSet<String> {
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("app_tests.rs") && !path.ends_with("lang.rs") {
+                out.push(path);
+            }
+        }
+    }
+    let hangul = |t: &str| t.chars().any(|c| ('가'..='힣').contains(&c));
+    let mut paths = Vec::new();
+    files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut paths);
+    let mut found = std::collections::BTreeSet::new();
+    for path in paths {
+        let code = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        let mut chars = code.chars().peekable();
+        // 앞 문자열과, 그 뒤에 나온 문자열 밖의 글.
+        let (mut before, mut between) = (None::<String>, String::new());
+        while let Some(ch) = chars.next() {
+            if ch == '/' && chars.peek() == Some(&'/') {
+                while chars.next().is_some_and(|c| c != '\n') {}
+            } else if ch == '\'' {
+                // 문자 리터럴 '"' 가 문자열로 읽히지 않게 건너뛴다.
+                let mut ahead = chars.clone();
+                let first = ahead.next();
+                if first == Some('\\') {
+                    ahead.next();
+                }
+                if ahead.next() == Some('\'') {
+                    chars = ahead;
+                }
+                between.push(ch);
+            } else if ch == '"' {
+                // r"..." 안의 역슬래시는 그대로 글자다.
+                let raw = between.ends_with('r');
+                let mut text = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' if !raw => match chars.next() {
+                            Some('n') => text.push('\n'),
+                            Some('t') => text.push('\t'),
+                            Some('\n') => while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                                chars.next();
+                            },
+                            Some('u') => {
+                                let hex: String = chars.by_ref().skip(1).take_while(|c| *c != '}').collect();
+                                text.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                            }
+                            Some(other) => text.push(other),
+                            None => {}
+                        },
+                        c => text.push(c),
+                    }
+                }
+                let pair = before.as_deref().is_some_and(|b| hangul(b) && between.trim() == ",");
+                let constant = between
+                    .rsplit_once("tr(")
+                    .and_then(|(_, rest)| rest.trim().strip_suffix(','))
+                    .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_uppercase() || c == '_'));
+                if (pair || constant) && !hangul(&text) && text.chars().any(|c| c.is_alphabetic()) {
+                    found.insert(text.clone());
+                }
+                before = Some(text);
+                between.clear();
+            } else {
+                between.push(ch);
+            }
+        }
+    }
+    found
+}
+
+fn lang_template() -> String {
+    let mut out = String::from(
+        "# R.S AllDir language file / 언어 파일\n\
+         # 1. Copy this file and rename it: ja.txt, de.txt ... / 복사해서 이름을 바꿉니다.\n\
+         # 2. Put the language name after @name= / 설정에 보일 이름을 적습니다.\n\
+         # 3. Type the translation after \"=\". Empty ones stay English. / = 뒤에 번역을 적고, 비우면 영어로 보입니다.\n\
+         # Keep {} {name} {:.0} as they are, {} in the same order. \\n is a new line. / 자리 표시는 그대로 둡니다.\n\
+         @name=\n",
+    );
+    for text in source_texts() {
+        let mut line = text.replace('\\', "\\\\").replace('\n', "\\n");
+        if line.starts_with(['#', '=', '@']) {
+            line.insert(0, '\\');
+        }
+        out.push_str(&format!("\n{line}\n=\n"));
+    }
+    out
+}
+
+/// 문구를 바꾼 뒤: `cargo test write_the_language_template -- --ignored`
+#[test]
+#[ignore]
+fn write_the_language_template() {
+    std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("lang-template.txt"), lang_template()).unwrap();
+}
+
+#[test]
+fn the_language_template_lists_every_text_in_the_source() {
+    let texts = source_texts();
+    for expected in ["Open", "{n}{more} items", "A password is required", "Settings"] {
+        assert!(texts.contains(expected), "{expected}");
+    }
+    assert!(texts.len() > 300, "{}", texts.len());
+    let file = include_str!("../assets/lang-template.txt").replace("\r\n", "\n");
+    assert_eq!(file, lang_template(), "문구가 바뀌었으면 write_the_language_template 시험을 돌린다");
+}
+
+#[test]
+fn a_language_file_can_be_added_and_chosen() {
+    let home = kb_home("lang_pack");
+    let (mut app, ctx) = app(&home);
+    app.lang_dir = home.join("lang");
+    app.make_language_template();
+    let template = app.lang_dir.join("template.txt");
+    assert!(template.is_file(), "{}", app.lang_note);
+
+    std::fs::write(app.lang_dir.join("ja.txt"), "@name=日本語\nSettings\n=設定テスト\n").unwrap();
+    std::fs::write(app.lang_dir.join("en.txt"), "Settings\n=X\n").unwrap();
+    std::fs::write(app.lang_dir.join("bad name.txt"), "").unwrap();
+    app.reload_languages();
+    assert_eq!(app.packs, bundled(), "내장 언어와 틀, 이상한 이름은 빼고, 같은 코드는 파일이 앞선다");
+
+    app.set_language("ja");
+    app.show_settings = true;
+    let shown = screen_text(&mut app, &ctx);
+    assert!(shown.contains("設定テスト") && shown.contains("日本語"), "{shown}");
+    let saved = std::fs::read_to_string(app.cache_file.with_file_name(LANGUAGE_FILE_NAME)).unwrap();
+    assert_eq!(saved, "ja");
+
+    std::fs::remove_file(app.lang_dir.join("ja.txt")).unwrap();
+    app.reload_languages();
+    assert_eq!(app.packs, bundled());
+    assert!(app.lang_code == "ja" && lang::translated("Cancel").is_some(), "파일을 지우면 내장 번역");
+    std::fs::write(app.lang_dir.join("xx.txt"), "Settings\n=X\n").unwrap();
+    app.reload_languages();
+    app.set_language("xx");
+    std::fs::remove_file(app.lang_dir.join("xx.txt")).unwrap();
+    app.reload_languages();
+    assert!(lang::english() && app.lang_code == "en", "파일이 없어지면 영어");
+    app.set_language("ko");
+}
+
+fn bundled() -> Vec<(String, String)> {
+    vec![("ja".to_string(), "日本語".to_string()), ("zh".to_string(), "简体中文".to_string())]
+}
+
+#[test]
+fn the_bundled_languages_translate_every_text() {
+    let texts = source_texts();
+    for (code, text) in lang::BUNDLED {
+        let pack = lang::Pack::parse(text);
+        let missing: Vec<&String> = texts.iter().filter(|t| !pack.has(t)).collect();
+        assert!(missing.is_empty(), "{code}: 번역이 없거나 자리 표시가 다름: {missing:?}");
+    }
 }
