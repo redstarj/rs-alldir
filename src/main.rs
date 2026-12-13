@@ -356,6 +356,7 @@ struct App {
     vulkan: bool,
     /// Vulkan으로 시작하는 중이면 남은 확인 횟수. 화면이 한 번 그려지면 표시를 지운다.
     vulkan_check: u8,
+    scale_loaded: bool,
     index_rx: Receiver<IndexMsg>,
     indexing_done: bool,
     indexed_count: usize,
@@ -773,6 +774,7 @@ impl App {
             hide_after: None,
             hide_in: None,
             vulkan_check: 0,
+            scale_loaded: false,
             preview_prev: if preview_pos == PreviewPos::Off { PreviewPos::Right } else { preview_pos },
         };
         app.sync_drive_watches();
@@ -1079,6 +1081,14 @@ impl eframe::App for App {
                 graphics::started(&settings_dir());
             } else {
                 ctx.request_repaint();
+            }
+        }
+        if !self.scale_loaded {
+            self.scale_loaded = true;
+            if let Ok(text) = std::fs::read_to_string(settings_dir().join("ui-scale-v1.txt")) {
+                if let Ok(pct) = text.trim().parse::<f32>() {
+                    ctx.set_zoom_factor((pct / 100.0).clamp(0.8, 1.5));
+                }
             }
         }
         self.run_frame(ctx);

@@ -321,6 +321,17 @@ impl App {
 
     fn settings_look(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        card(ui, tr("인터페이스 배율", "Interface scale"), |ui| {
+            row(ui, tr("배율", "Scale"), tr("글자와 버튼 크기를 고정 배율로 바꿉니다", "Fixed scale for text and buttons"), |ui| {
+                for pct in [80u32, 90, 100, 110, 125, 150] {
+                    let current = (ctx.zoom_factor() * 100.0).round() as u32;
+                    if ui.selectable_label(current == pct, format!("{pct}%")).clicked() {
+                        ctx.set_zoom_factor(pct as f32 / 100.0);
+                        self.save_setting("ui-scale-v1.txt", &pct.to_string());
+                    }
+                }
+            });
+        });
         card(ui, tr("테마", "Theme"), |ui| {
             ui.label(egui::RichText::new(tr("시스템은 Windows 설정을 따릅니다", "System follows the Windows setting")).weak().small());
             let current = ctx.options(|o| o.theme_preference);
