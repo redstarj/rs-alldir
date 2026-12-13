@@ -21,6 +21,18 @@ pub(crate) fn version_history(ui: &mut egui::Ui) {
     });
 }
 
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// 도움말 메뉴에서 여는 창.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum InfoWindow {
+    Help,
+    Update,
+    About,
+}
+
 impl App {
     /// 새 버전이 있는지 GitHub에 묻는다. 사용자가 눌렀을 때만 부른다.
     pub(crate) fn check_for_update(&mut self, ctx: &egui::Context) {
@@ -50,6 +62,63 @@ impl App {
             ctx.request_repaint();
         });
         self.update = update::Flow::Installing(rx);
+    }
+
+    /// 오늘 아직 안 했으면 새 버전을 조용히 확인한다. 실패하면 한 시간 뒤에 다시.
+    pub(crate) fn run_auto_check(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.auto_rx {
+            if let Ok(status) = rx.try_recv() {
+                self.auto_rx = None;
+                self.auto_checked(status, &today());
+            }
+            return;
+        }
+        let recently = self.auto_tried.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3600));
+        // 시험은 네트워크를 쓰지 않는다.
+        if cfg!(test) || recently || !self.auto_check.due(&today()) {
+            return;
+        }
+        self.auto_tried = Some(std::time::Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check(env!("CARGO_PKG_VERSION")));
+            ctx.request_repaint();
+        });
+        self.auto_rx = Some(rx);
+    }
+
+    /// 확인 결과를 기억한다.
+    pub(crate) fn auto_checked(&mut self, status: update::Status, today: &str) {
+        if let update::Status::Newer(v) | update::Status::Latest(v) = status {
+            self.auto_check.day = today.to_string();
+            self.auto_check.seen = v;
+            self.save_auto_check();
+        }
+    }
+
+    pub(crate) fn set_auto_check(&mut self, on: bool) {
+        self.auto_check.enabled = on;
+        self.save_auto_check();
+    }
+
+    fn save_auto_check(&mut self) {
+        let file = self.cache_file.with_file_name(UPDATE_FILE_NAME);
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, self.auto_check.serialize()));
+        if let Err(e) = written {
+            self.fileop_msg = Some(tf!("설정 저장 실패: {e}", "Could not save the setting: {e}"));
+        }
+    }
+
+    /// 알림을 눌렀을 때: 업데이트 창을 새 버전이 보이는 상태로 연다.
+    pub(crate) fn open_update_notice(&mut self, version: String) {
+        self.open_info(InfoWindow::Update);
+        if matches!(self.update, update::Flow::Idle | update::Flow::Done(_)) {
+            self.update = update::Flow::Done(update::Status::Newer(version));
+        }
     }
 
     /// 새 버전으로 다시 켠다. 새 프로그램은 이 프로그램이 끝나기를 기다린다.
@@ -428,6 +497,13 @@ impl App {
         }
         self.drop_excluded();
         self.reindex();
+    }
+
+    /// 도움말 메뉴의 창을 연다. 한 번에 하나만 보이게 나머지는 닫는다.
+    pub(crate) fn open_info(&mut self, window: InfoWindow) {
+        self.show_help = window == InfoWindow::Help;
+        self.show_update = window == InfoWindow::Update;
+        self.show_about = window == InfoWindow::About;
     }
 
     /// 도움말·프로그램 정보 창.

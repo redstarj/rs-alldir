@@ -195,6 +195,7 @@ impl App {
                 self.set_panel_count(DEFAULT_PANEL_COUNT);
                 self.set_preview_pos(PreviewPos::Right);
                 self.set_vulkan(false);
+                self.set_auto_check(true);
             }
             SettingsTab::Look => {
                 self.set_theme(ctx, egui::ThemePreference::System);
@@ -286,6 +287,14 @@ impl App {
                 }
             });
             ui.label(egui::RichText::new(tr("Vulkan으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If Vulkan fails to start, the next start goes back to DirectX 12.")).weak().small());
+        });
+        card(ui, tr("업데이트", "Updates"), |ui| {
+            let mut auto = self.auto_check.enabled;
+            row(ui, tr("새 버전 자동 확인", "Check for new versions"), tr("하루 한 번 GitHub에 확인해 알려 줍니다. 설치는 직접 누릅니다", "Asks GitHub once a day and tells you. You choose when to install"), |ui| {
+                if switch(ui, &mut auto).changed() {
+                    self.set_auto_check(auto);
+                }
+            });
         });
     }
 

@@ -44,6 +44,7 @@ Files you copy or cut can be pasted into Explorer, and the other way round.
 **Help** menu: How to use (topics with screenshots), Check for updates, About.
 The update window compares the installed version with the latest one on GitHub.
 It downloads and installs only when you press **Update now**. Your settings are kept.
+The app also asks GitHub once a day whether there is a new version and shows it in the menu bar (turn this off in **Settings → General**).
 
 ## File list
 

@@ -150,6 +150,7 @@ const FIND_LIMIT: usize = 2000;
 const EXCLUDED_FILE_NAME: &str = "index-excluded-v1.txt";
 const DRIVES_FILE_NAME: &str = "index-drives-v1.txt";
 const HIDDEN_FILE_NAME: &str = "show-hidden-v1.txt";
+const UPDATE_FILE_NAME: &str = "update-check-v1.txt";
 const KEYS_FILE_NAME: &str = "keys-v1.txt";
 const LIMIT_FILE_NAME: &str = "index-limit-v1.txt";
 const LANGUAGE_FILE_NAME: &str = "language-v1.txt";
@@ -285,6 +286,10 @@ struct App {
     show_update: bool,
     /// 업데이트 확인과 설치가 어디까지 갔는지.
     update: update::Flow,
+    auto_check: update::AutoCheck,
+    /// 돌고 있는 자동 확인과 마지막으로 시도한 때.
+    auto_rx: Option<std::sync::mpsc::Receiver<update::Status>>,
+    auto_tried: Option<Instant>,
     /// 업데이트를 설치한 실행 파일 (다시 시작할 때 쓴다).
     update_exe: Option<PathBuf>,
     /// 주소창 목록에 보여 줄 즐겨찾기 폴더.
@@ -555,6 +560,7 @@ impl App {
         );
         let show_hidden = std::fs::read_to_string(cache_file.with_file_name(HIDDEN_FILE_NAME))
             .is_ok_and(|t| t.trim() == "show");
+        let auto_check = update::AutoCheck::parse(&std::fs::read_to_string(cache_file.with_file_name(UPDATE_FILE_NAME)).unwrap_or_default());
         let panels = std::array::from_fn(|i| {
             let t: &Tabs = &tabs[i];
             let mut p = Panel::new(t.dirs[t.active].clone());
@@ -634,6 +640,9 @@ impl App {
             show_about: false,
             show_update: false,
             update: update::Flow::Idle,
+            auto_check,
+            auto_rx: None,
+            auto_tried: None,
             update_exe: None,
             favorites: favorites::parse(
                 &std::fs::read_to_string(cache_file.with_file_name(FAVORITES_FILE_NAME)).unwrap_or_default(),
@@ -1069,6 +1078,7 @@ impl App {
     /// 한 프레임 전체 (테스트에서도 같은 경로를 쓰기 위해 `update`에서 분리했다).
     fn run_frame(&mut self, ctx: &egui::Context) {
         self.run_background(ctx);
+        self.run_auto_check(ctx);
         self.poll_file_jobs();
         self.poll_transfers();
         if !self.file_jobs.is_empty() {

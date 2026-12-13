@@ -2,6 +2,14 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.13.0 (2026-12-13)
+
+New
+- Checks for a new version once a day and shows it in the menu bar (you choose when to install; can be turned off in Settings → General)
+
+Fixed
+- Several windows from the Help menu (How to use, Check for updates, About) could be open side by side
+
 ## 0.12.0 (2026-12-13)
 
 New

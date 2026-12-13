@@ -2659,3 +2659,39 @@ fn a_permanent_delete_is_not_offered_for_undo() {
     assert!(!home.join("b.txt").exists());
     assert!(app.undo_stack.is_empty());
 }
+
+#[test]
+fn only_one_window_of_the_help_menu_is_open_at_a_time() {
+    use crate::app::settings::InfoWindow;
+    let home = kb_home("one_info");
+    let (mut app, _ctx) = app(&home);
+    app.open_info(InfoWindow::Update);
+    app.open_info(InfoWindow::About);
+    assert_eq!((app.show_help, app.show_update, app.show_about), (false, false, true));
+    app.open_info(InfoWindow::Help);
+    assert_eq!((app.show_help, app.show_update, app.show_about), (true, false, false));
+}
+
+#[test]
+fn a_newer_version_found_at_start_is_announced_until_turned_off() {
+    let home = kb_home("auto_update");
+    let (mut app, ctx) = app(&home);
+    assert!(app.auto_check.due("2026-12-13"), "처음에는 켜져 있고 확인 전");
+    app.auto_checked(update::Status::Failed, "2026-12-13");
+    assert!(app.auto_check.due("2026-12-13"), "실패하면 다시 확인한다");
+
+    app.auto_checked(update::Status::Newer("999.0.0".to_string()), "2026-12-13");
+    assert!(!app.auto_check.due("2026-12-13") && app.auto_check.due("2026-12-14"));
+    let shown = screen_text(&mut app, &ctx);
+    assert!(shown.contains("새 버전 999.0.0"), "{shown}");
+    let saved = std::fs::read_to_string(app.cache_file.with_file_name(UPDATE_FILE_NAME)).unwrap();
+    assert_eq!(update::AutoCheck::parse(&saved), app.auto_check);
+
+    app.open_update_notice("999.0.0".to_string());
+    assert!(app.show_update && !app.show_about);
+
+    app.set_auto_check(false);
+    app.show_update = false;
+    let shown = screen_text(&mut app, &ctx);
+    assert!(!shown.contains("새 버전 999.0.0"), "{shown}");
+}

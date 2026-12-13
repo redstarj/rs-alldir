@@ -1,4 +1,5 @@
-//! 새 버전이 나왔는지 확인하고 설치한다. 사용자가 누를 때만 GitHub에 묻는다.
+//! 새 버전이 나왔는지 확인하고 설치한다. 확인은 하루 한 번 자동으로(끌 수 있음) 또는 사용자가 누를 때.
+//! 설치는 사용자가 누를 때만 한다.
 
 use std::path::Path;
 
@@ -14,6 +15,39 @@ pub enum Status {
     Latest(String),
     /// 확인하지 못했다 (네트워크 등).
     Failed,
+}
+
+/// 자동 확인: 켜짐 여부, 마지막으로 확인한 날, 그때 GitHub에 있던 버전.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoCheck {
+    pub enabled: bool,
+    pub day: String,
+    pub seen: String,
+}
+
+impl AutoCheck {
+    /// 저장한 글에서 읽는다. 처음에는 켜져 있다.
+    pub fn parse(text: &str) -> Self {
+        let mut lines = text.lines().map(str::trim);
+        let enabled = lines.next() != Some("off");
+        let day = lines.next().unwrap_or_default().to_string();
+        let seen = lines.next().unwrap_or_default().to_string();
+        Self { enabled, day, seen }
+    }
+
+    pub fn serialize(&self) -> String {
+        format!("{}\n{}\n{}\n", if self.enabled { "on" } else { "off" }, self.day, self.seen)
+    }
+
+    /// 오늘 아직 확인하지 않았는지.
+    pub fn due(&self, today: &str) -> bool {
+        self.enabled && self.day != today
+    }
+
+    /// 알릴 새 버전.
+    pub fn notice(&self, current: &str) -> Option<&str> {
+        (self.enabled && is_newer(&self.seen, current)).then_some(self.seen.as_str())
+    }
 }
 
 /// 응답 머리말의 `location`에서 버전을 꺼낸다. 숫자와 점이 아니면 믿지 않는다.

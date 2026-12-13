@@ -1,5 +1,6 @@
 //! 메뉴 막대.
 
+use crate::app::settings::InfoWindow;
 use crate::lang::tr;
 use crate::*;
 
@@ -180,28 +181,34 @@ impl App {
             });
             ui.menu_button(tr("도움말", "Help"), |ui| {
                 if ui.button(tr("사용 방법", "How to use")).clicked() {
-                    self.show_help = true;
+                    self.open_info(InfoWindow::Help);
                     ui.close();
                 }
                 if ui.button(tr("업데이트 확인", "Check for updates")).clicked() {
-                    self.show_update = true;
+                    self.open_info(InfoWindow::Update);
                     self.check_for_update(ui.ctx());
                     ui.close();
                 }
                 if ui.button(tr("프로그램 정보", "About")).clicked() {
-                    self.show_about = true;
+                    self.open_info(InfoWindow::About);
                     ui.close();
                 }
             });
-            if let Some(cb) = &self.clipboard {
-                let kind = match cb.kind {
-                    ClipboardKind::Copy => tr("복사", "Copy"),
-                    ClipboardKind::Cut => tr("잘라내기", "Cut"),
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(version) = self.auto_check.notice(env!("CARGO_PKG_VERSION")).map(str::to_string) {
+                    let text = egui::RichText::new(tf!("새 버전 {version}", "New version {version}")).color(ui.visuals().warn_fg_color);
+                    if ui.button(text).on_hover_text(tr("눌러서 업데이트", "Click to update")).clicked() {
+                        self.open_update_notice(version);
+                    }
+                }
+                if let Some(cb) = &self.clipboard {
+                    let kind = match cb.kind {
+                        ClipboardKind::Copy => tr("복사", "Copy"),
+                        ClipboardKind::Cut => tr("잘라내기", "Cut"),
+                    };
                     ui.label(egui::RichText::new(tf!("클립보드({kind}) {}개", "Clipboard ({kind}) {}", cb.srcs.len())).weak());
-                });
-            }
+                }
+            });
         });
     }
 }
