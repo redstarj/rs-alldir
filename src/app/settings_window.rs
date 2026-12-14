@@ -4,11 +4,13 @@ use crate::lang::tr;
 use crate::*;
 
 /// (페이지, 한국어 이름, 영어 이름)
-const PAGES: [(SettingsTab, &str, &str); 5] = [
+const PAGES: [(SettingsTab, &str, &str); 7] = [
     (SettingsTab::General, "일반", "General"),
     (SettingsTab::Look, "모양", "Appearance"),
     (SettingsTab::Browse, "탐색", "Browsing"),
     (SettingsTab::Search, "검색", "Search"),
+    (SettingsTab::FileOps, "파일 작업", "File operations"),
+    (SettingsTab::Menu, "바로 가기 메뉴", "Context menu"),
     (SettingsTab::Keys, "단축키", "Shortcuts"),
 ];
 
@@ -183,6 +185,8 @@ impl App {
             SettingsTab::Look => self.settings_look(ui),
             SettingsTab::Browse => self.settings_browse(ui),
             SettingsTab::Search => self.settings_search(ui),
+            SettingsTab::FileOps => self.settings_fileops(ui),
+            SettingsTab::Menu => self.settings_menu(ui),
             SettingsTab::Keys => self.settings_keys(ui),
         });
     }
@@ -210,7 +214,7 @@ impl App {
                 self.capturing = None;
                 self.save_keys();
             }
-            SettingsTab::Search => {}
+            SettingsTab::Search | SettingsTab::FileOps | SettingsTab::Menu => {}
         }
     }
 
@@ -316,6 +320,33 @@ impl App {
                     self.set_auto_check(auto);
                 }
             });
+        });
+    }
+
+    fn settings_fileops(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("복사 및 이동", "Copy and move"), |ui| {
+            row(ui, tr("이름이 겹칠 때 기본 선택", "Default when names conflict"), tr("충돌 화면에서 처음 골라져 있는 항목입니다. 항목마다 바꿀 수 있습니다", "Preselected in the conflict dialog; changeable per item"), |ui| {
+                for (value, label) in [(0u8, tr("둘 다 유지", "Keep both")), (1, tr("바꾸기", "Replace")), (2, tr("건너뛰기", "Skip")), (3, tr("(1) 붙이기", "Add (1)"))] {
+                    if ui.selectable_label(self.conflict_default == value, label).clicked() {
+                        self.conflict_default = value;
+                        self.save_setting("conflict-default-v1.txt", &value.to_string());
+                    }
+                }
+            });
+            ui.label(egui::RichText::new(tr("같은 드라이브에서는 이동, 다른 드라이브로는 복사가 기본입니다. Ctrl을 누르고 끌면 복사, Shift를 누르면 이동으로 바뀝니다.", "Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.")).weak().small());
+        });
+    }
+
+    fn settings_menu(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("우클릭 메뉴", "Right-click menu"), |ui| {
+            let mut extra = self.windows_menu_extra;
+            row(ui, tr("'Windows 메뉴 더 보기' 표시", "Show 'More Windows options'"), tr("자체 기능을 먼저 보여 주고, Windows 및 다른 프로그램 항목은 구분선 아래에 둡니다", "Own features first; Windows and other programs below a separator"), |ui| {
+                if switch(ui, &mut extra).changed() {
+                    self.windows_menu_extra = extra;
+                    self.save_setting("windows-menu-extra-v1.txt", if extra { "on" } else { "off" });
+                }
+            });
+            ui.label(egui::RichText::new(tr("열기, 복사, 잘라내기, 붙여넣기, 이름 변경, 삭제는 항상 표시됩니다.", "Open, copy, cut, paste, rename and delete are always shown.")).weak().small());
         });
     }
 

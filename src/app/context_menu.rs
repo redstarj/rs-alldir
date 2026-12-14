@@ -32,6 +32,7 @@ pub(crate) struct ItemMenu {
     pub my_pc: bool,
     pub selected: usize,
     pub can_paste: bool,
+    pub windows_extra: bool,
 }
 
 fn item(ui: &mut egui::Ui, enabled: bool, label: &str, cmd: MenuCmd, picked: &mut Option<MenuCmd>) {
@@ -56,9 +57,9 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
     }
     if !m.my_pc {
         ui.separator();
-        item(ui, true, tr("복사", "Copy"), MenuCmd::Edit(EditCmd::Copy), picked);
-        item(ui, true, tr("잘라내기", "Cut"), MenuCmd::Edit(EditCmd::Cut), picked);
-        item(ui, m.can_paste, tr("붙여넣기", "Paste"), MenuCmd::Edit(EditCmd::Paste), picked);
+        item(ui, true, tr("복사    Ctrl+C", "Copy    Ctrl+C"), MenuCmd::Edit(EditCmd::Copy), picked);
+        item(ui, true, tr("잘라내기    Ctrl+X", "Cut    Ctrl+X"), MenuCmd::Edit(EditCmd::Cut), picked);
+        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
         ui.separator();
         item(ui, true, tr("경로 복사", "Copy path"), MenuCmd::CopyPath, picked);
         if real {
@@ -67,14 +68,16 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
             // 압축 풀기는 압축 파일일 때만 메뉴 맨 위에 따로 나온다 (panel_ui).
         }
         ui.separator();
-        item(ui, true, tr("이름 변경", "Rename"), MenuCmd::Edit(EditCmd::Rename), picked);
-        item(ui, true, tr("삭제", "Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
-        item(ui, true, tr("모두 선택", "Select all"), MenuCmd::Edit(EditCmd::SelectAll), picked);
+        item(ui, true, tr("이름 변경    F2", "Rename    F2"), MenuCmd::Edit(EditCmd::Rename), picked);
+        item(ui, true, tr("삭제    Delete", "Delete    Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
+        item(ui, true, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     }
     if !m.inside_archive {
         ui.separator();
         item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        if m.windows_extra {
+            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        }
     }
 }
 
@@ -85,10 +88,10 @@ pub(crate) fn folder_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<M
         item(ui, true, tr("새 폴더", "New folder"), MenuCmd::NewFolder, picked);
         item(ui, true, tr("새 텍스트 파일", "New text file"), MenuCmd::NewTextFile, picked);
         ui.separator();
-        item(ui, m.can_paste, tr("붙여넣기", "Paste"), MenuCmd::Edit(EditCmd::Paste), picked);
+        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
     }
     item(ui, true, tr("새로 고침", "Refresh"), MenuCmd::Refresh, picked);
-    item(ui, !m.my_pc, tr("모두 선택", "Select all"), MenuCmd::Edit(EditCmd::SelectAll), picked);
+    item(ui, !m.my_pc, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     ui.menu_button(tr("정렬", "Sort by"), |ui| {
         for (key, label) in [
             (panel::SortKey::Name, tr("이름", "Name")),
@@ -103,7 +106,9 @@ pub(crate) fn folder_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<M
         ui.separator();
         item(ui, true, tr("터미널 열기", "Open terminal"), MenuCmd::Terminal, picked);
         item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        if m.windows_extra {
+            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        }
     }
 }
 

@@ -262,6 +262,8 @@ enum SettingsTab {
     Look,
     Browse,
     Search,
+    FileOps,
+    Menu,
     Keys,
 }
 
@@ -464,6 +466,8 @@ struct App {
     find_box_id: Option<egui::Id>,
     /// 미리보기 위치 (설정에서 바꾼다).
     preview_pos: PreviewPos,
+    conflict_default: u8,
+    windows_menu_extra: bool,
     /// 미리보기를 끄기 전의 위치 (다시 켤 때 돌아간다).
     preview_prev: PreviewPos,
     /// 마지막으로 알려진 보통(최대화 아님) 창 위치·크기와 마지막으로 저장한 글.
@@ -530,6 +534,8 @@ impl App {
         let packs = lang::available(&lang_dir);
         apply_style(ctx);
         ctx.set_theme(theme);
+        let conflict_default = std::fs::read_to_string(cache_file.with_file_name("conflict-default-v1.txt")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        let windows_menu_extra = std::fs::read_to_string(cache_file.with_file_name("windows-menu-extra-v1.txt")).map(|t| t.trim() != "off").unwrap_or(true);
         let tray_enabled = std::fs::read_to_string(cache_file.with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
         let hotkey = tray::Hotkey::parse(&std::fs::read_to_string(cache_file.with_file_name(HOTKEY_FILE_NAME)).unwrap_or_default());
         let preview_pos = match std::fs::read_to_string(cache_file.with_file_name(PREVIEW_FILE_NAME))
@@ -765,6 +771,8 @@ impl App {
             exclude_box_id: None,
             find_box_id: None,
             preview_pos,
+            conflict_default,
+            windows_menu_extra,
             win_normal,
             win_saved: String::new(),
             win_last_write: Instant::now(),

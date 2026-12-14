@@ -61,7 +61,7 @@ impl App {
             let conflicts: Vec<(PathBuf, ConflictChoice)> = srcs.iter()
                 .filter(|src| src.parent() != Some(dest))
                 .filter(|src| src.file_name().map(|n| dest.join(n).exists()).unwrap_or(false))
-                .map(|src| (src.clone(), ConflictChoice::KeepBoth)).collect();
+                .map(|src| (src.clone(), match self.conflict_default { 1 => ConflictChoice::Replace, 2 => ConflictChoice::Skip, 3 => ConflictChoice::Numbered, _ => ConflictChoice::KeepBoth })).collect();
             if !conflicts.is_empty() {
                 self.conflict_job = Some(ConflictJob { purpose, kind, srcs: srcs.to_vec(), dest: dest.to_path_buf(), items: conflicts });
                 return;
@@ -322,7 +322,7 @@ impl App {
         egui::Window::new(tr("이름이 같은 항목이 있습니다", "Items with the same name exist"))
             .id(egui::Id::new("conflict_window")).collapsible(false).resizable(true)
             .show(ctx, |ui| {
-                ui.label(tf!("항목 {}개와 같은 이름이 이미 있습니다.", "{} items already exist with the same name.", job.items.len()));
+                ui.label(tf!("항목 {}개와 같은 이름이 \"{}\"에 이미 있습니다. 이름이 같은 폴더는 병합됩니다.", "{} items already exist in \"{}\". Folders with the same name are merged.", job.items.len(), job.dest.display()));
                 ui.horizontal(|ui| {
                     ui.label(tr("모두:", "All:"));
                     for (label, choice) in [(tr("둘 다 유지", "Keep both"), ConflictChoice::KeepBoth), (tr("바꾸기", "Replace"), ConflictChoice::Replace), (tr("건너뛰기", "Skip"), ConflictChoice::Skip), (tr("(1) 붙이기", "Add (1)"), ConflictChoice::Numbered)] {
@@ -333,8 +333,21 @@ impl App {
                 });
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for (src, choice) in &mut job.items {
-                        ui.horizontal(|ui| {
+                        let meta = |p: &Path| std::fs::metadata(p).map(|m| {
+                            let size = if m.is_dir() { tr("폴더", "Folder").to_string() } else if m.len() >= 1_048_576 { format!("{:.1} MB", m.len() as f64 / 1_048_576.0) } else if m.len() >= 1024 { format!("{} KB", m.len() / 1024) } else { format!("{} B", m.len()) };
+                            let when = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| chrono::DateTime::from_timestamp(d.as_secs() as i64, 0).map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()).unwrap_or_default();
+                            (size, when, m.modified().ok())
+                        }).unwrap_or_default();
+                        let (src_size, src_when, src_mtime) = meta(src);
+                        let existing = job.dest.join(src.file_name().unwrap_or_default());
+                        let (old_size, old_when, old_mtime) = meta(&existing);
+                        let newer = match (src_mtime, old_mtime) { (Some(a), Some(b)) if a > b => tr(" 더 최신", " newer"), _ => "" };
+                        ui.vertical(|ui| {
                             ui.label(src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                            ui.label(egui::RichText::new(tf!("이 항목: {} · {}{}", "This item: {} · {}{}", src_size, src_when, newer)).weak().small());
+                            ui.label(egui::RichText::new(tf!("이미 있음: {} · {}", "Existing: {} · {}", old_size, old_when)).weak().small());
+                        });
+                        ui.horizontal(|ui| {
                             for (label, value) in [(tr("둘 다 유지", "Keep both"), ConflictChoice::KeepBoth), (tr("바꾸기", "Replace"), ConflictChoice::Replace), (tr("건너뛰기", "Skip"), ConflictChoice::Skip), (tr("(1) 붙이기", "Add (1)"), ConflictChoice::Numbered)] {
                                 ui.selectable_value(choice, value, label);
                             }

@@ -5,6 +5,9 @@
 # Keep {} {name} {:.0} as they are, {} in the same order. \n is a new line. / 자리 표시는 그대로 둡니다.
 @name=
 
+ newer
+=
+
  → panel {}
 =
 
@@ -206,6 +209,9 @@ Compressing…
 Confirm delete
 =
 
+Context menu
+=
+
 Continue
 =
 
@@ -222,6 +228,12 @@ Copied {}, failed {} — {}
 =
 
 Copy
+=
+
+Copy    Ctrl+C
+=
+
+Copy and move
 =
 
 Copy failed: {e}
@@ -326,6 +338,9 @@ Ctrl+wheel
 Cut
 =
 
+Cut    Ctrl+X
+=
+
 Cut {} item(s)
 =
 
@@ -338,7 +353,13 @@ Date
 Decompression failed: {e}
 =
 
+Default when names conflict
+=
+
 Delete
+=
+
+Delete    Delete
 =
 
 Delete permanently
@@ -410,6 +431,9 @@ Enter a folder name (e.g. backup) or a full path.
 Enter a new name. / and \\ are not allowed.
 =
 
+Existing: {} · {}
+=
+
 Exit
 =
 
@@ -453,6 +477,9 @@ File
 =
 
 File information below the preview
+=
+
+File operations
 =
 
 File to delete:\n{}
@@ -851,10 +878,16 @@ Open with default app
 Open zip, cbz and 7z files like folders.
 =
 
+Open, copy, cut, paste, rename and delete are always shown.
+=
+
 Opens search from anywhere while in the tray
 =
 
 Optical Drive
+=
+
+Own features first; Windows and other programs below a separator
 =
 
 PDF: PDFium  ·  UI: egui/eframe  ·  Archives: zip, 7z
@@ -873,6 +906,9 @@ Password
 =
 
 Paste
+=
+
+Paste    Ctrl+V
 =
 
 Pasted (copy) {} item(s)
@@ -897,6 +933,9 @@ Pictures
 =
 
 Pin
+=
+
+Preselected in the conflict dialog; changeable per item
 =
 
 Press a key…
@@ -953,6 +992,9 @@ Remove from favorites
 Rename
 =
 
+Rename    F2
+=
+
 Rename failed: {e}
 =
 
@@ -998,6 +1040,12 @@ Right
 Right-click
 =
 
+Right-click menu
+=
+
+Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.
+=
+
 Same folder: {}
 =
 
@@ -1037,6 +1085,9 @@ Select a file to preview it here.
 Select all
 =
 
+Select all    Ctrl+A
+=
+
 Select and move files as in Explorer. Right-click a file or empty space; 'More Windows options' opens the Explorer menu. Copy and paste work with Explorer too.
 =
 
@@ -1062,6 +1113,9 @@ Shortcuts
 =
 
 Shortcuts you can change
+=
+
+Show 'More Windows options'
 =
 
 Show details
@@ -1203,6 +1257,9 @@ These files are still being processed.
 =
 
 This PC
+=
+
+This item: {} · {}{}
 =
 
 Thumbnail view
@@ -1358,7 +1415,7 @@ shortcut
 {} item(s): {}…{}
 =
 
-{} items already exist with the same name.
+{} items already exist in "{}". Folders with the same name are merged.
 =
 
 {} pages

@@ -738,6 +738,7 @@ impl App {
                             my_pc: self.panels[idx].is_my_pc(),
                             selected: self.panels[idx].selection.len(),
                             can_paste: self.clipboard.is_some(),
+                            windows_extra: self.windows_menu_extra,
                         };
                         resp.context_menu(|ui| {
                             if is_arc_file || inside_arc {
@@ -981,6 +982,7 @@ impl App {
             my_pc: self.panels[idx].is_my_pc(),
             selected: 0,
             can_paste: self.clipboard.is_some(),
+                            windows_extra: self.windows_menu_extra,
         };
         let mut chosen = None;
         resp.context_menu(|ui| folder_menu(ui, &menu, &mut chosen));
