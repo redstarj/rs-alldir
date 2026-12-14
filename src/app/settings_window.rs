@@ -114,7 +114,7 @@ fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// 왼쪽에 이름과 설명, 오른쪽에 조작 단추를 둔 한 줄.
 fn row(ui: &mut egui::Ui, title: &str, description: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        let text_width = (ui.available_width() - 240.0).max(160.0);
+        let text_width = (ui.available_width() - 320.0).max(140.0);
         ui.vertical(|ui| {
             ui.set_width(text_width);
             ui.label(title);
@@ -157,7 +157,10 @@ impl App {
                         });
                     });
                     ui.separator();
-                    ui.vertical(|ui| self.settings_page(ui));
+                    ui.vertical(|ui| {
+                        ui.set_width((size.x - 175.0).max(260.0));
+                        self.settings_page(ui);
+                    });
                 });
             });
     }
@@ -325,7 +328,9 @@ impl App {
 
     fn settings_fileops(&mut self, ui: &mut egui::Ui) {
         card(ui, tr("복사 및 이동", "Copy and move"), |ui| {
-            row(ui, tr("이름이 겹칠 때 기본 선택", "Default when names conflict"), tr("충돌 화면에서 처음 골라져 있는 항목입니다. 항목마다 바꿀 수 있습니다", "Preselected in the conflict dialog; changeable per item"), |ui| {
+            ui.label(tr("이름이 겹칠 때 기본 선택", "Default when names conflict"));
+            ui.label(egui::RichText::new(tr("충돌 화면에서 처음 골라져 있는 항목입니다. 항목마다 바꿀 수 있습니다", "Preselected in the conflict dialog; changeable per item")).weak().small());
+            ui.horizontal_wrapped(|ui| {
                 for (value, label) in [(0u8, tr("둘 다 유지", "Keep both")), (1, tr("바꾸기", "Replace")), (2, tr("건너뛰기", "Skip")), (3, tr("(1) 붙이기", "Add (1)"))] {
                     if ui.selectable_label(self.conflict_default == value, label).clicked() {
                         self.conflict_default = value;
