@@ -45,6 +45,7 @@ impl App {
         #[derive(Debug)]
         enum Act {
             Delete,
+            DeletePermanent,
             Rename,
             Copy,
             Cut,
@@ -79,7 +80,7 @@ impl App {
         let act = bound.or(undo.then_some(Act::Undo)).or_else(|| ctx.input(|i| {
             let clip = i.events.iter().find_map(|e| match e {
                 egui::Event::Copy => Some(Act::Copy),
-                egui::Event::Cut if i.modifiers.shift && !i.modifiers.command => Some(Act::Delete),
+                egui::Event::Cut if i.modifiers.shift && !i.modifiers.command => Some(Act::DeletePermanent),
                 egui::Event::Cut => Some(Act::Cut),
                 egui::Event::Paste(_) => Some(Act::Paste),
                 _ => None,
@@ -158,6 +159,16 @@ impl App {
                 }
             }
             Some(Act::Delete) => {
+                // 일반 삭제는 묻지 않고 휴지통으로 (Windows 탐색기와 같음).
+                let targets = self.selection_paths();
+                if !targets.is_empty() {
+                    self.fileop_msg = None;
+                    self.confirm_delete = targets;
+                    self.delete_confirmed(false);
+                }
+            }
+            Some(Act::DeletePermanent) => {
+                // Shift+Delete만 영구 삭제 확인 창을 띄운다.
                 let targets = self.selection_paths();
                 if !targets.is_empty() {
                     self.fileop_msg = None;

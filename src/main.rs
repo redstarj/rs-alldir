@@ -1391,14 +1391,11 @@ impl App {
                             ui.label(tf!("…외 {}개", "…and {} more", targets.len() - 5));
                         }
                     }
-                    ui.label(tr("휴지통으로 보내기를 권장합니다. 영구 삭제는 되돌릴 수 없습니다.", "The Recycle Bin is recommended. Permanent delete cannot be undone."));
+                    ui.label(tr("영구 삭제합니다. 휴지통을 거치지 않으며 되돌릴 수 없습니다.", "Delete permanently, bypassing the Recycle Bin. This cannot be undone."));
                     if let Some(msg) = &self.fileop_msg {
                         ui.colored_label(ui.visuals().error_fg_color, msg.clone());
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(tr("휴지통으로 보내기", "Move to Recycle Bin")).clicked() {
-                            delete = Some(false);
-                        }
                         if ui.button(tr("영구 삭제", "Delete permanently")).clicked() {
                             delete = Some(true);
                         }

@@ -132,7 +132,7 @@ impl App {
             return;
         }
         let screen = ctx.screen_rect().size();
-        let size = egui::vec2((screen.x - 60.0).clamp(420.0, 760.0), (screen.y - 140.0).clamp(280.0, 540.0));
+        let size = egui::vec2((screen.x - 60.0).clamp(560.0, 880.0), (screen.y - 100.0).clamp(360.0, 640.0));
         egui::Window::new(tr("설정", "Settings"))
             .id(egui::Id::new("settings_window"))
             .title_bar(false)
@@ -143,7 +143,7 @@ impl App {
                 ui.set_height(size.y);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(130.0);
+                        ui.set_width(150.0);
                         ui.horizontal(|ui| {
                             let gear = winicons::glyph(ui.ctx(), winicons::SETTINGS, 18.0).color(ui.visuals().selection.bg_fill);
                             ui.label(gear);
@@ -158,7 +158,7 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.set_width((size.x - 175.0).max(260.0));
+                        ui.set_width((size.x - 195.0).max(300.0));
                         self.settings_page(ui);
                     });
                 });

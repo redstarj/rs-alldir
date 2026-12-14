@@ -53,6 +53,7 @@ impl App {
                 if !targets.is_empty() {
                     self.fileop_msg = None;
                     self.confirm_delete = targets;
+                    self.delete_confirmed(false);
                 }
             }
             EditCmd::Rename => {
