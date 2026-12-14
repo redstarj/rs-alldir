@@ -218,12 +218,23 @@ enum PanelAction {
 /// 압축 풀기 목적지.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ExtractTo {
-    /// 압축 파일이 있는 폴더.
+    /// 압축 파일이 있는 폴더에 바로.
     Here,
+    /// 압축 파일이 있는 폴더에 파일 이름 폴더를 만들어.
+    Named,
     /// 옆 패널이 보고 있는 폴더.
     OtherPanel,
     /// 폴더 선택 창.
     Pick,
+}
+
+/// 압축 파일 이름을 정하는 창의 상태.
+struct ZipName {
+    paths: Vec<PathBuf>,
+    name: String,
+    error: Option<String>,
+    /// 방금 열려 입력 칸을 잡아야 한다.
+    fresh: bool,
 }
 
 /// 압축 파일 암호를 묻는 창의 상태.
@@ -233,7 +244,7 @@ struct PwPrompt {
     /// 직전에 넣은 암호가 틀렸다.
     wrong: bool,
     /// 암호를 받은 뒤 다시 할 압축 풀기 (대상들, 목적지).
-    retry: Option<(Vec<PathBuf>, PathBuf)>,
+    retry: Option<(Vec<PathBuf>, PathBuf, bool)>,
 }
 
 /// 4단계: 앱 안에서 패널 간에 끌고 있는 파일들.
@@ -304,6 +315,8 @@ struct App {
     /// 돌고 있는 자동 확인과 마지막으로 시도한 때.
     auto_rx: Option<std::sync::mpsc::Receiver<update::Status>>,
     auto_tried: Option<Instant>,
+    /// 이번에 켠 뒤로 새 버전을 확인했는지.
+    auto_done: bool,
     /// 업데이트를 설치한 실행 파일 (다시 시작할 때 쓴다).
     update_exe: Option<PathBuf>,
     /// 주소창 목록에 보여 줄 즐겨찾기 폴더.
@@ -329,6 +342,8 @@ struct App {
     #[cfg(test)]
     shell_log: Vec<shell::Request>,
     zip_rx: Option<Receiver<Result<PathBuf, String>>>,
+    zip_add_rx: Option<Receiver<Result<usize, String>>>,
+    zip_name: Option<ZipName>,
     unzip_rx: Option<Receiver<Result<PathBuf, String>>>,
     help_page: usize,
     help_images: std::collections::HashMap<&'static str, egui::TextureHandle>,
@@ -519,6 +534,9 @@ impl App {
             app.fileop_msg = Some("Korean font not found: put a .ttf file in the fonts folder".into());
         }
         app.main_hwnd = window_handle(cc);
+        if let Some(main) = app.main_hwnd {
+            tray::listen_for_second_instance(cc.egui_ctx.clone(), main);
+        }
         app.apply_tray(&cc.egui_ctx);
         if app.tray.is_some() && started_by_windows() {
             app.hide_after = Some(1);
@@ -683,6 +701,7 @@ impl App {
             fonts_stale: false,
             auto_rx: None,
             auto_tried: None,
+            auto_done: false,
             update_exe: None,
             favorites: favorites::parse(
                 &std::fs::read_to_string(cache_file.with_file_name(FAVORITES_FILE_NAME)).unwrap_or_default(),
@@ -700,6 +719,8 @@ impl App {
             #[cfg(test)]
             shell_log: Vec::new(),
             zip_rx: None,
+            zip_add_rx: None,
+            zip_name: None,
             unzip_rx: None,
             help_page: 0,
             help_images: Default::default(),
@@ -1381,7 +1402,8 @@ impl App {
                     }
                     PanelAction::Extract(idx, srcs, to, anchor) => {
                         if let Some(dest) = self.extract_dest(idx, to, &anchor) {
-                            self.extract_paths(srcs, dest);
+                            // 다른 패널은 전처럼 파일 이름 폴더에 푼다.
+                            self.extract_paths(srcs, dest, matches!(to, ExtractTo::Here | ExtractTo::Pick));
                         } else if to == ExtractTo::OtherPanel {
                             self.fileop_msg = Some(tr("옆 패널이 일반 폴더를 보고 있어야 합니다.", "The other panel must show a normal folder.").to_string());
                         }
@@ -1404,6 +1426,7 @@ impl App {
         });
 
         self.conflict_window(ctx);
+        self.zip_name_window(ctx);
         // --- 3단계: 삭제 확인 창 (4단계: 여러 개 삭제) ---
         if !self.confirm_delete.is_empty() {
             let targets = self.confirm_delete.clone();
@@ -1667,6 +1690,15 @@ fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, mode: grap
     })
 }
 
+/// OpenGL 방식은 wgpu를 거치지 않는 가벼운 렌더러를 쓴다. WGPU_BACKEND를 정했으면 wgpu에 맡긴다.
+fn pick_renderer(from_env: bool, mode: graphics::Mode) -> eframe::Renderer {
+    if !from_env && mode == graphics::Mode::OpenGl {
+        eframe::Renderer::Glow
+    } else {
+        eframe::Renderer::Wgpu
+    }
+}
+
 /// 설정 파일들이 있는 폴더.
 fn settings_dir() -> PathBuf {
     let cache = cache_path();
@@ -1699,11 +1731,11 @@ fn main() -> eframe::Result<()> {
     if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent) {
         update::remove_old_files(dir);
     }
-    // 트레이에 이미 떠 있으면 그 창을 띄우고 끝낸다.
-    let tray_on = std::fs::read_to_string(cache_path().with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
-    if tray_on && tray::hand_over_to_running_instance() {
+    // 이미 떠 있으면 그 창을 띄우고 끝낸다 (도우미와 업데이트 재시작은 위에서 먼저 처리했다).
+    if tray::hand_over_to_running_instance() {
         return Ok(());
     }
+    let tray_on = std::fs::read_to_string(cache_path().with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
     // 기본값은 성능 우선이라 GPU 메모리를 수백 MB 미리 잡는다. 2D 화면에는 작게 잡아도 충분하다.
     let descriptor = setup.device_descriptor.clone();
@@ -1739,7 +1771,7 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_maximized(false).with_position([-32000.0, -32000.0]).with_active(false);
     }
     let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
+        renderer: pick_renderer(from_env.is_some(), graphics.mode),
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(setup),
             ..Default::default()
@@ -1757,7 +1789,7 @@ fn main() -> eframe::Result<()> {
             app.running_mode = graphics.mode;
             app.vulkan_check = if from_env.is_some() || graphics.mode == graphics::Mode::Dx12 { 0 } else { 2 };
             if graphics.fell_back {
-                app.fileop_msg = Some(lang::tr("지난번 Vulkan 시작이 끝나지 않아 DirectX 12로 되돌렸습니다.", "Vulkan did not finish starting last time, so DirectX 12 is used again.").to_string());
+                app.fileop_msg = Some(lang::tr("지난번 그래픽 시작이 끝나지 않아 DirectX 12로 되돌렸습니다.", "Graphics did not finish starting last time, so DirectX 12 is used again.").to_string());
             }
             Ok(Box::new(app))
         }),

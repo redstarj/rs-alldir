@@ -106,6 +106,13 @@ fn instance_name(exe: &Path) -> String {
     format!("rs-alldir-tray-{:016x}", h.finish())
 }
 
+/// 다른 프로세스가 창을 띄우라고 알리면 `main` 창을 앞으로 가져온다. 트레이를 끈 창을 위한 것.
+pub fn listen_for_second_instance(ctx: egui::Context, main: isize) {
+    if let Ok(exe) = std::env::current_exe() {
+        sys::listen(&instance_name(&exe), ctx, main);
+    }
+}
+
 /// 같은 프로그램이 이미 떠 있으면 그 창을 띄우라고 알리고 true를 돌려준다.
 pub fn hand_over_to_running_instance() -> bool {
     std::env::current_exe().is_ok_and(|exe| sys::hand_over(&instance_name(&exe)))
@@ -415,6 +422,9 @@ mod sys {
     extern "system" {
         fn GetModuleHandleW(name: *const u16) -> Handle;
         fn CreateMutexW(attributes: *const u8, owner: i32, name: *const u16) -> Handle;
+        fn CreateEventW(attributes: *const u8, manual: i32, initial: i32, name: *const u16) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
         fn GetLastError() -> u32;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetCurrentProcess() -> Handle;
@@ -462,20 +472,50 @@ mod sys {
         const ANY_PROCESS: u32 = u32::MAX;
         // 이 뮤텍스는 프로그램이 끝날 때까지 잡고 있는다.
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide(name).as_ptr()) };
-        if mutex == 0 || unsafe { GetLastError() } != ALREADY_EXISTS {
+        if mutex == 0 {
+            return false;
+        }
+        let first = unsafe { GetLastError() } != ALREADY_EXISTS;
+        // 알림용 이벤트. 처음 켠 쪽이 만들어 두므로, 그 창이 아직 뜨기 전에 온 알림도 남는다.
+        let show_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&event_name(name)).as_ptr()) };
+        if first {
             return false;
         }
         let other = unsafe { FindWindowW(wide(name).as_ptr(), std::ptr::null()) };
-        if other == 0 {
-            // 트레이를 끈 채 떠 있는 창이거나 아직 시작 중이다: 그냥 하나 더 연다.
-            unsafe { CloseHandle(mutex) };
-            return false;
-        }
+        unsafe { AllowSetForegroundWindow(ANY_PROCESS) };
+        // 트레이가 있으면 그쪽에 알려 숨은 창까지 꺼낸다. 없으면 창이 기다리는 이벤트를 켠다.
+        let told = unsafe {
+            if other != 0 {
+                PostMessageW(other, WM_SECOND_INSTANCE, 0, 0) != 0
+            } else {
+                show_event != 0 && SetEvent(show_event) != 0
+            }
+        };
         unsafe {
-            AllowSetForegroundWindow(ANY_PROCESS);
-            PostMessageW(other, WM_SECOND_INSTANCE, 0, 0);
+            CloseHandle(mutex);
+            if show_event != 0 {
+                CloseHandle(show_event);
+            }
         }
-        true
+        told
+    }
+
+    fn event_name(name: &str) -> String {
+        format!("{name}-show")
+    }
+
+    pub fn listen(name: &str, ctx: egui::Context, main: Handle) {
+        const INFINITE: u32 = u32::MAX;
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&event_name(name)).as_ptr()) };
+        if event == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            while unsafe { WaitForSingleObject(event, INFINITE) } == 0 {
+                show(main);
+                ctx.request_repaint();
+            }
+        });
     }
 
     struct State {
@@ -633,11 +673,21 @@ mod sys {
     pub fn hand_over(_: &str) -> bool {
         false
     }
+    pub fn listen(_: &str, _: egui::Context, _: isize) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_start_is_handed_to_the_first_even_without_a_tray() {
+        let name = format!("rs-alldir-test-{}", std::process::id());
+        assert!(!sys::hand_over(&name), "처음 켠 것은 그대로 뜬다");
+        assert!(sys::hand_over(&name), "두 번째는 넘기고 끝낸다");
+        assert!(sys::hand_over(&name), "세 번째도");
+    }
 
     #[test]
     fn hotkey_choices_survive_saving() {

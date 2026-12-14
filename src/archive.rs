@@ -148,7 +148,8 @@ fn safe_path(name: &str) -> Option<String> {
         return None;
     }
     let comps: Vec<&str> = name.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
-    if comps.is_empty() || comps.iter().any(|c| *c == "..") || comps[0].contains(':') {
+    // Windows는 끝의 점과 공백을 떼어내고, ':'는 드라이브나 숨은 스트림으로 읽는다.
+    if comps.is_empty() || comps.iter().any(|c| c.trim_end_matches(['.', ' ']).is_empty() || c.contains(':')) {
         return None;
     }
     Some(comps.join("/"))
@@ -522,6 +523,51 @@ pub fn extract_to(zip: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, S
                 let _ = std::fs::remove_file(&dest);
             } else {
                 let _ = std::fs::remove_dir_all(&dest);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 압축 파일의 내용을 폴더를 만들지 않고 `dest_dir`에 바로 푼다. 덮어쓰지 않는다:
+/// 맨 위 항목의 이름이 겹치면 번호를 붙이고, 실패하면 이번에 만든 것만 지운다.
+pub fn extract_into(zip: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let raws = scan_checked(zip)?;
+    // 대소문자만 다른 이름은 Windows에서 같은 것이므로 하나로 묶는다.
+    let mut tops: HashMap<String, PathBuf> = HashMap::new();
+    for e in raws.iter() {
+        let top = e.path.split('/').next().unwrap_or_default();
+        tops.entry(top.to_lowercase()).or_insert_with(|| crate::fileops::resolve_conflict(dest_dir, top));
+    }
+    let target_of = |path: &str| {
+        let mut parts = path.split('/');
+        let top = tops[&parts.next().unwrap_or_default().to_lowercase()].clone();
+        parts.fold(top, |p, c| p.join(c))
+    };
+    let folder = |p: &Path| std::fs::create_dir_all(p).map_err(|e| tf!("폴더 만들기 실패: {e}", "Could not create folder: {e}"; e));
+    let result = (|| -> Result<(), String> {
+        for e in raws.iter().filter(|e| e.is_dir) {
+            folder(&target_of(&e.path))?;
+        }
+        let mut sink = |r: &Raw, rd: &mut dyn Read| -> Result<(), String> {
+            let target = target_of(&r.path);
+            if let Some(parent) = target.parent() {
+                folder(parent)?;
+            }
+            let mut out = File::options().write(true).create_new(true).open(&target).map_err(|e| tf!("파일 만들기 실패: {e}", "Could not create file: {e}"; e))?;
+            std::io::copy(rd, &mut out).map(|_| ()).map_err(|e| tf!("압축 해제 실패: {e}", "Decompression failed: {e}"; e))
+        };
+        visit(zip, &raws, &|_| true, &mut sink)
+    })();
+    match result {
+        Ok(()) => Ok(tops.into_values().collect()),
+        Err(e) => {
+            for made in tops.values() {
+                if made.is_dir() {
+                    let _ = std::fs::remove_dir_all(made);
+                } else {
+                    let _ = std::fs::remove_file(made);
+                }
             }
             Err(e)
         }

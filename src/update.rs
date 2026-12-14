@@ -39,9 +39,9 @@ impl AutoCheck {
         format!("{}\n{}\n{}\n", if self.enabled { "on" } else { "off" }, self.day, self.seen)
     }
 
-    /// 오늘 아직 확인하지 않았는지.
-    pub fn due(&self, today: &str) -> bool {
-        self.enabled && self.day != today
+    /// 켤 때마다 한 번 확인한다. 켜 둔 채 날이 바뀌면 다시 확인한다.
+    pub fn due(&self, today: &str, checked_this_run: bool) -> bool {
+        self.enabled && (!checked_this_run || self.day != today)
     }
 
     /// 알릴 새 버전.

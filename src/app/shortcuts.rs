@@ -38,6 +38,7 @@ impl App {
             || self.rename_target.is_some()
             || self.batch.is_some()
             || self.pw_prompt.is_some()
+            || self.zip_name.is_some()
             || !self.confirm_delete.is_empty()
         {
             return;

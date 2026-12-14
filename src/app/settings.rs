@@ -75,7 +75,7 @@ impl App {
         }
         let recently = self.auto_tried.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3600));
         // 시험은 네트워크를 쓰지 않는다.
-        if cfg!(test) || recently || !self.auto_check.due(&today()) {
+        if cfg!(test) || recently || !self.auto_check.due(&today(), self.auto_done) {
             return;
         }
         self.auto_tried = Some(std::time::Instant::now());
@@ -91,6 +91,7 @@ impl App {
     /// 확인 결과를 기억한다.
     pub(crate) fn auto_checked(&mut self, status: update::Status, today: &str) {
         if let update::Status::Newer(v) | update::Status::Latest(v) = status {
+            self.auto_done = true;
             self.auto_check.day = today.to_string();
             self.auto_check.seen = v;
             self.save_auto_check();

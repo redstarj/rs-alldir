@@ -70,9 +70,6 @@ Archives are read-only. You cannot put files inside.
 Arrow keys, Enter and Backspace are reserved for list navigation.
 =方向键、Enter 和 Backspace 保留给列表导航。
 
-Asks GitHub once a day and tells you. You choose when to install
-=每天向 GitHub 查询一次并提示。安装时机由您决定
-
 Author: {a}
 =作者:{a}
 
@@ -408,9 +405,6 @@ Extract
 
 Extract here
 =解压到此处
-
-Extract to folder…
-=解压到文件夹…
 
 Extract to other panel
 =解压到另一个面板
@@ -1237,8 +1231,8 @@ View
 View menu
 =查看菜单
 
-Vulkan did not finish starting last time, so DirectX 12 is used again.
-=上次 Vulkan 未能完成启动,因此改用 DirectX 12。
+Graphics did not finish starting last time, so DirectX 12 is used again.
+=上次图形启动未完成，已改回 DirectX 12。
 
 Watching files
 =正在监视文件
@@ -1450,8 +1444,29 @@ Windows asks for administrator approval when turned on, at startup and on reinde
 Chosen by the WGPU_BACKEND environment variable.
 =由环境变量 WGPU_BACKEND 指定。
 
-Extract each to a folder named after it
-=分别解压到以文件名命名的文件夹
+Add files to archive…
+=向压缩文件添加文件…
 
-Extract to folder '{}'
-=解压到“{}”文件夹
+Added {n} file(s) to the archive.
+=已向压缩文件添加 {n} 个文件。
+
+Archive name
+=压缩文件名
+
+Asks GitHub at every start and tells you. You choose when to install
+=每次启动时检查 GitHub 并通知您。安装时间由您决定
+
+Could not add to the archive: {e}
+=无法添加到压缩文件：{e}
+
+Each to a folder named after it
+=各自到与文件同名的文件夹
+
+Files cannot be added to a password-protected archive.
+=无法向带密码的压缩文件添加文件。
+
+To current folder
+=到当前文件夹
+
+To folder named after file ({})
+=到与文件同名的文件夹（{}）

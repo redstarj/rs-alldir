@@ -135,8 +135,8 @@ impl App {
         let Some(p) = self.pw_prompt.take() else { return };
         archive::set_password(&p.zip, &p.input);
         self.refresh_all_panels();
-        if let Some((srcs, dest)) = p.retry {
-            self.extract_paths(srcs, dest);
+        if let Some((srcs, dest, direct)) = p.retry {
+            self.extract_paths(srcs, dest, direct);
         }
     }
 
@@ -154,10 +154,107 @@ impl App {
         }
     }
 
+    /// 압축 파일에 파일을 더하는 일을 뒤에서 시작한다.
+    pub(crate) fn add_to_archive(&mut self, ctx: &egui::Context, zip: PathBuf, files: Vec<PathBuf>) {
+        if self.zip_add_rx.is_some() {
+            self.fileop_msg = Some(tr("압축이 아직 진행 중입니다.", "Still compressing.").to_string());
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fileops::add_to_zip(&zip, &files));
+            ctx.request_repaint();
+        });
+        self.zip_add_rx = Some(rx);
+        self.fileop_msg = Some(tr("압축 중…", "Compressing…").to_string());
+    }
+
+    /// 압축 파일 이름을 묻는 창을 연다.
+    pub(crate) fn ask_zip_name(&mut self, paths: Vec<PathBuf>) {
+        if self.zip_rx.is_some() {
+            self.fileop_msg = Some(tr("압축이 아직 진행 중입니다.", "Still compressing.").to_string());
+            return;
+        }
+        let Some(first) = paths.first() else { return };
+        let name = fileops::default_archive_name(first);
+        self.zip_name = Some(ZipName { paths, name, error: None, fresh: true });
+    }
+
+    /// 압축 파일 이름을 정한 뒤 뒤에서 압축을 시작한다.
+    pub(crate) fn confirm_zip_name(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.zip_name.as_mut() else { return };
+        let name = match fileops::archive_name(&pending.name) {
+            Ok(name) => name,
+            Err(e) => {
+                pending.error = Some(e);
+                return;
+            }
+        };
+        let paths = std::mem::take(&mut pending.paths);
+        self.zip_name = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fileops::compress_named(&paths, &name));
+            ctx.request_repaint();
+        });
+        self.zip_rx = Some(rx);
+        self.fileop_msg = Some(tr("압축 중…", "Compressing…").to_string());
+    }
+
+    pub(crate) fn zip_name_window(&mut self, ctx: &egui::Context) {
+        if self.zip_name.is_none() {
+            return;
+        }
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new(tr("압축 파일 이름", "Archive name"))
+            .id(egui::Id::new("zip_name"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let Some(pending) = self.zip_name.as_mut() else { return };
+                let id = egui::Id::new("zip_name_input");
+                let resp = ui
+                    .horizontal(|ui| {
+                        let resp = ui.add(egui::TextEdit::singleline(&mut pending.name).id(id).desired_width(280.0));
+                        ui.label(".zip");
+                        resp
+                    })
+                    .inner;
+                if pending.fresh {
+                    // 처음에는 이름 전체를 골라 둬서 바로 덮어 쓸 수 있게 한다.
+                    // 새 창의 첫 화면은 크기를 재는 것이라, 포커스가 잡힐 때까지 되풀이한다.
+                    pending.fresh = !resp.has_focus();
+                    resp.request_focus();
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    let end = egui::text::CCursor::new(pending.name.chars().count());
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+                    state.store(ui.ctx(), id);
+                }
+                if let Some(e) = &pending.error {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                confirm = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                ui.horizontal(|ui| {
+                    confirm |= ui.button(tr("확인", "OK")).clicked();
+                    cancel |= ui.button(tr("취소", "Cancel")).clicked();
+                });
+            });
+        if cancel {
+            self.zip_name = None;
+        } else if confirm {
+            self.confirm_zip_name(ctx);
+        }
+    }
+
     /// 압축 풀기 목적지 폴더. `src`는 압축 파일 자신이거나 그 안의 항목이다.
     pub(crate) fn extract_dest(&self, idx: usize, to: ExtractTo, src: &std::path::Path) -> Option<PathBuf> {
         match to {
-            ExtractTo::Here => match archive::split(src) {
+            ExtractTo::Here | ExtractTo::Named => match archive::split(src) {
                 Some((zip, _)) => zip.parent().map(|d| d.to_path_buf()),
                 None => src.parent().map(|d| d.to_path_buf()),
             },
@@ -173,16 +270,23 @@ impl App {
     }
 
     /// 압축 파일 안의 항목(또는 압축 파일 전체)을 `dest`에 푼다. 암호가 필요하면 먼저 묻고 이어서 푼다.
-    pub(crate) fn extract_paths(&mut self, srcs: Vec<PathBuf>, dest: PathBuf) {
+    /// `direct`면 압축 파일 전체를 폴더를 만들지 않고 `dest`에 바로 푼다.
+    pub(crate) fn extract_paths(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, direct: bool) {
         if self.refuse_my_pc(&dest) {
             return;
         }
         let mut ok = 0usize;
         for src in &srcs {
-            match copy_to(src, &dest) {
-                Ok(new_path) => {
+            let extracted = match archive::split(src) {
+                Some((zip, inner)) if direct && inner.is_empty() => archive::extract_into(&zip, &dest),
+                _ => copy_to(src, &dest).map(|made| vec![made]),
+            };
+            match extracted {
+                Ok(made) => {
                     ok += 1;
-                    self.update_index_add(&new_path);
+                    for new_path in &made {
+                        self.update_index_add(new_path);
+                    }
                 }
                 Err(e) if archive::is_password_error(&e) => {
                     if let Some((zip, _)) = archive::split(src) {
@@ -190,7 +294,7 @@ impl App {
                             zip,
                             input: String::new(),
                             wrong: e == archive::PW_WRONG,
-                            retry: Some((srcs[ok..].to_vec(), dest.clone())),
+                            retry: Some((srcs[ok..].to_vec(), dest.clone(), direct)),
                         });
                     }
                     self.fileop_msg = Some(archive::message(&e));

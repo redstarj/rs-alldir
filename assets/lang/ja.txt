@@ -70,9 +70,6 @@ Archives are read-only. You cannot put files inside.
 Arrow keys, Enter and Backspace are reserved for list navigation.
 =矢印キー、Enter、Backspace は一覧の操作用に予約されています。
 
-Asks GitHub once a day and tells you. You choose when to install
-=1日1回 GitHub を確認してお知らせします。インストールは手動です
-
 Author: {a}
 =作成者: {a}
 
@@ -408,9 +405,6 @@ Extract
 
 Extract here
 =ここに展開
-
-Extract to folder…
-=フォルダーに展開…
 
 Extract to other panel
 =相手側パネルに展開
@@ -1237,8 +1231,8 @@ View
 View menu
 =表示メニュー
 
-Vulkan did not finish starting last time, so DirectX 12 is used again.
-=前回 Vulkan の起動が完了しなかったため、DirectX 12 を使います。
+Graphics did not finish starting last time, so DirectX 12 is used again.
+=前回のグラフィックスの起動が完了しなかったため、DirectX 12 に戻しました。
 
 Watching files
 =ファイルを監視中
@@ -1450,8 +1444,29 @@ Windows asks for administrator approval when turned on, at startup and on reinde
 Chosen by the WGPU_BACKEND environment variable.
 =環境変数 WGPU_BACKEND で指定された方式です。
 
-Extract each to a folder named after it
-=それぞれファイル名のフォルダーに展開
+Add files to archive…
+=圧縮ファイルにファイルを追加…
 
-Extract to folder '{}'
-=「{}」フォルダーに展開
+Added {n} file(s) to the archive.
+=圧縮ファイルに {n} 件追加しました。
+
+Archive name
+=圧縮ファイル名
+
+Asks GitHub at every start and tells you. You choose when to install
+=起動のたびに GitHub を確認してお知らせします。インストールは手動です
+
+Could not add to the archive: {e}
+=圧縮ファイルに追加できませんでした: {e}
+
+Each to a folder named after it
+=それぞれファイル名のフォルダーへ
+
+Files cannot be added to a password-protected archive.
+=パスワード付きの圧縮ファイルには追加できません。
+
+To current folder
+=現在のフォルダーへ
+
+To folder named after file ({})
+=ファイル名のフォルダーへ（{}）

@@ -13,6 +13,8 @@ pub(crate) enum MenuCmd {
     CopyPath,
     Shortcut,
     Zip,
+    /// zip 파일에 다른 파일 더하기.
+    ZipAdd,
     Properties,
     /// Windows 탐색기의 우클릭 메뉴를 그대로 띄운다.
     WindowsMenu,
@@ -32,6 +34,8 @@ pub(crate) struct ItemMenu {
     pub my_pc: bool,
     pub selected: usize,
     pub can_paste: bool,
+    /// 누른 항목이 zip 파일 하나.
+    pub zip_file: bool,
     pub windows_extra: bool,
     /// 보일 항목을 순서대로.
     pub layout: Vec<&'static str>,
@@ -119,6 +123,9 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
         if visible {
             lines.before_item(ui);
             item(ui, enabled, &with_key(id, key), cmd, picked);
+            if id == "zip" && m.zip_file && one {
+                item(ui, true, tr("압축 파일에 파일 추가…", "Add files to archive…"), MenuCmd::ZipAdd, picked);
+            }
         }
     }
 }
@@ -217,18 +224,13 @@ impl App {
                 self.shell_request(ctx, shell::Request::Shortcut { target: one, link });
             }
             MenuCmd::Zip => {
-                if self.zip_rx.is_some() {
-                    self.fileop_msg = Some(tr("압축이 아직 진행 중입니다.", "Still compressing.").to_string());
-                    return;
+                self.ask_zip_name(paths);
+            }
+            MenuCmd::ZipAdd => {
+                let Some(zip) = paths.into_iter().next() else { return };
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    self.add_to_archive(ctx, zip, files);
                 }
-                let (tx, rx) = std::sync::mpsc::channel();
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(fileops::compress(&paths));
-                    ctx.request_repaint();
-                });
-                self.zip_rx = Some(rx);
-                self.fileop_msg = Some(tr("압축 중…", "Compressing…").to_string());
             }
             MenuCmd::Properties => self.shell_request(ctx, shell::Request::Properties(paths)),
             MenuCmd::WindowsMenu => self.shell_request(ctx, shell::Request::Menu { paths, background: target.is_none() }),
@@ -283,6 +285,16 @@ impl App {
                 Err(e) => self.fileop_msg = Some(e),
             }
         }
+        if let Some(done) = self.zip_add_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.zip_add_rx = None;
+            // 읽어 둔 목록은 옛 내용이다.
+            archive::clear_cache();
+            self.refresh_all_panels();
+            self.fileop_msg = Some(match done {
+                Ok(n) => tf!("압축 파일에 {n}개 추가했습니다.", "Added {n} file(s) to the archive."; n),
+                Err(e) => e,
+            });
+        }
         if let Some(done) = self.unzip_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.unzip_rx = None;
             match done {
@@ -303,21 +315,11 @@ impl App {
                     self.rename_target = Some(path);
                 }
                 shell::Event::Changed => self.refresh_all_panels(),
-                shell::Event::OwnZip(paths) => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(fileops::compress(&paths));
-                    });
-                    self.zip_rx = Some(rx);
-                }
+                shell::Event::OwnZip(paths) => self.ask_zip_name(paths),
                 shell::Event::OwnUnzip(path) => {
+                    // "여기에": 메뉴의 "현재 폴더에"와 같이 바로 푼다 (암호가 있으면 묻는다).
                     if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(crate::archive::extract_to(&path, "", &dir));
-                        });
-                        self.unzip_rx = Some(rx);
-                        self.fileop_msg = Some(tr("압축 푸는 중…", "Extracting…").to_string());
+                        self.extract_paths(vec![archive::join(&path, "")], dir, true);
                     }
                 }
                 shell::Event::Failed(e) => self.fileop_msg = Some(tf!("Windows 작업에 실패했습니다: {e}", "The Windows action failed: {e}"; e)),

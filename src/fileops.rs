@@ -224,6 +224,61 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
+/// zip 파일에 파일들을 더한다. 사본에 쓴 다음 바꿔치기해서, 중간에 실패해도 원본은 그대로다.
+/// 같은 이름이 이미 있으면 번호를 붙여 둘 다 둔다. 암호가 걸린 압축 파일은 받지 않는다.
+pub fn add_to_zip(zip: &Path, files: &[PathBuf]) -> Result<usize, String> {
+    let fail = |e: String| tf!("압축 파일에 추가하지 못했습니다: {e}", "Could not add to the archive: {e}"; e);
+    let mut names = std::collections::HashSet::new();
+    {
+        let file = std::fs::File::open(zip).map_err(|e| fail(e.to_string()))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| fail(e.to_string()))?;
+        for i in 0..archive.len() {
+            let entry = archive.by_index_raw(i).map_err(|e| fail(e.to_string()))?;
+            if entry.encrypted() {
+                return Err(tr("암호가 걸린 압축 파일에는 추가할 수 없습니다.", "Files cannot be added to a password-protected archive.").to_string());
+            }
+            names.insert(crate::archive::decode_name(entry.name_raw()).to_lowercase());
+        }
+    }
+    let dir = zip.parent().ok_or_else(|| fail(zip.display().to_string()))?;
+    let temp = free_name(dir, &default_archive_name(zip), "zip.tmp");
+    let written = (|| -> Result<usize, String> {
+        std::fs::copy(zip, &temp).map_err(|e| e.to_string())?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&temp).map_err(|e| e.to_string())?;
+        let mut writer = zip::ZipWriter::new_append(file).map_err(|e| e.to_string())?;
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true);
+        let mut added = 0;
+        for source in files {
+            if source == zip || source == &temp || source.is_dir() {
+                continue;
+            }
+            let original = source.file_name().ok_or_else(|| source.display().to_string())?.to_string_lossy().into_owned();
+            let parts = Path::new(&original);
+            let stem = parts.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = parts.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            let mut name = original.clone();
+            let mut n = 2;
+            while !names.insert(name.to_lowercase()) {
+                name = format!("{stem} ({n}){ext}");
+                n += 1;
+            }
+            let mut input = std::fs::File::open(source).map_err(|e| e.to_string())?;
+            writer.start_file(name, options).map_err(|e| e.to_string())?;
+            std::io::copy(&mut input, &mut writer).map_err(|e| e.to_string())?;
+            added += 1;
+        }
+        writer.finish().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, zip).map_err(|e| e.to_string())?;
+        Ok(added)
+    })();
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        fail(e)
+    })
+}
+
 /// 빈 텍스트 파일을 만든다.
 pub fn create_text_file(dir: &Path) -> Result<PathBuf, String> {
     let path = free_name(dir, tr("새 텍스트 문서", "New text document"), "txt");
@@ -238,12 +293,33 @@ pub fn create_text_file(dir: &Path) -> Result<PathBuf, String> {
 /// 고른 파일·폴더를 첫 항목 옆의 zip 하나로 묶는다. 링크(정션 포함)는 따라가지 않는다.
 /// 이미 있는 파일은 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
 pub fn compress(sources: &[PathBuf]) -> Result<PathBuf, String> {
+    let name = sources.first().map(|first| default_archive_name(first)).unwrap_or_default();
+    compress_named(sources, &name)
+}
+
+/// 압축 파일의 기본 이름: 폴더는 폴더 이름, 파일은 확장자를 뺀 이름.
+pub fn default_archive_name(first: &Path) -> String {
+    let stem = if first.is_dir() { first.file_name() } else { first.file_stem() };
+    stem.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".to_string())
+}
+
+/// 입력한 이름에서 끝의 ".zip"을 떼고, 파일 이름으로 쓸 수 있는지 확인한다.
+pub fn archive_name(input: &str) -> Result<String, String> {
+    let name = input.trim();
+    let name = match name.len().checked_sub(4).and_then(|i| name.get(i..).map(|tail| (i, tail))) {
+        Some((i, tail)) if tail.eq_ignore_ascii_case(".zip") => &name[..i],
+        _ => name,
+    };
+    validate_new_name(name)?;
+    Ok(name.to_string())
+}
+
+/// `compress`와 같되 첫 항목 옆에 `name`.zip으로 만든다. 같은 이름이 있으면 번호를 붙인다.
+pub fn compress_named(sources: &[PathBuf], name: &str) -> Result<PathBuf, String> {
     let fail = |e: String| tf!("압축하지 못했습니다: {e}", "Could not compress: {e}"; e);
     let first = sources.first().ok_or_else(|| fail("-".to_string()))?;
     let dir = first.parent().ok_or_else(|| fail(first.display().to_string()))?;
-    let stem = if first.is_dir() { first.file_name() } else { first.file_stem() };
-    let stem = stem.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".to_string());
-    let target = free_name(dir, &stem, "zip");
+    let target = free_name(dir, name, "zip");
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| fail(e.to_string()))?;
     let written = (|| -> Result<(), String> {
         let mut zip = zip::ZipWriter::new(file);
@@ -494,6 +570,66 @@ mod tests {
         assert!(names(&two).contains("note.txt") && names(&two).contains("pics/a.txt"));
         assert!(compress(&[dir.join("missing")]).is_err());
         assert!(!dir.join("missing.zip").exists(), "실패하면 반쪽짜리를 남기지 않는다");
+    }
+
+    #[test]
+    fn an_archive_takes_the_typed_name_without_overwriting() {
+        let dir = temp_dir("zip_named");
+        std::fs::write(dir.join("note.txt"), "n").unwrap();
+        assert_eq!(archive_name(" photos.ZIP ").unwrap(), "photos");
+        assert_eq!(archive_name("여행 사진").unwrap(), "여행 사진");
+        for bad in ["", ".zip", "a/b", "a:b", "a*b"] {
+            assert!(archive_name(bad).is_err(), "{bad}");
+        }
+        let source = [dir.join("note.txt")];
+        assert_eq!(compress_named(&source, "trip").unwrap(), dir.join("trip.zip"));
+        assert_eq!(compress_named(&source, "trip").unwrap(), dir.join("trip (2).zip"));
+    }
+
+    #[test]
+    fn files_are_added_to_a_zip_and_a_failure_leaves_it_untouched() {
+        let dir = temp_dir("zip_add");
+        let zip = dir.join("p.zip");
+        crate::archive::make_test_zip(&zip, &[("a.txt", b"old")]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "new").unwrap();
+        std::fs::write(dir.join("src/한글.txt"), "k").unwrap();
+        assert_eq!(add_to_zip(&zip, &[dir.join("src/a.txt"), dir.join("src/한글.txt")]).unwrap(), 2);
+        let read = |name: &str| {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+            let mut out = String::new();
+            std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut out).unwrap();
+            out
+        };
+        assert_eq!((read("a.txt"), read("a (2).txt"), read("한글.txt")), ("old".into(), "new".into(), "k".into()));
+        let before = std::fs::read(&zip).unwrap();
+        assert!(add_to_zip(&zip, &[dir.join("src/a.txt"), dir.join("missing")]).is_err());
+        assert_eq!(std::fs::read(&zip).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "임시 파일을 남기지 않는다");
+        let secret = dir.join("s.zip");
+        crate::archive::make_test_zip_encrypted(&secret, &[("s.txt", b"x")], "pw");
+        assert!(add_to_zip(&secret, &[dir.join("src/a.txt")]).is_err());
+    }
+
+    #[test]
+    fn adding_to_a_zip_keeps_korean_names_written_in_cp949() {
+        let dir = temp_dir("zip_cp949");
+        let zip = dir.join("k.zip");
+        crate::archive::make_test_zip(&zip, &[("XXXX.txt", b"old")]);
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let spots: Vec<usize> = (0..bytes.len() - 3).filter(|&i| &bytes[i..i + 4] == b"XXXX").collect();
+        assert_eq!(spots.len(), 2, "머리말과 목록");
+        for i in spots {
+            bytes[i..i + 4].copy_from_slice(&[0xC7, 0xD1, 0xB1, 0xDB]);
+        }
+        std::fs::write(&zip, bytes).unwrap();
+        std::fs::write(dir.join("new.txt"), "n").unwrap();
+        add_to_zip(&zip, &[dir.join("new.txt")]).unwrap();
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let names: Vec<String> = (0..z.len()).map(|i| crate::archive::decode_name(z.by_index_raw(i).unwrap().name_raw())).collect();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0], "한글.txt", "원래 이름이 그대로여야 한다");
+        assert_eq!(names[1], "new.txt");
     }
 
     #[test]

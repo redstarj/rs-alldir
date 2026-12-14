@@ -56,7 +56,7 @@ Empty entries, and entries whose `{}` or `{name}` placeholders differ from the E
 **Help** menu: How to use (topics with screenshots), Check for updates, About.
 The update window compares the installed version with the latest one on GitHub.
 It downloads and installs only when you press **Update now**. Your settings are kept.
-The app also asks GitHub once a day whether there is a new version and shows it in the menu bar (turn this off in **Settings → General**).
+The app also asks GitHub at every start whether there is a new version and shows it in the menu bar (turn this off in **Settings → General**).
 
 ## File list
 
@@ -117,8 +117,8 @@ Files changed while it is hidden are added to the index the next time the window
 - Copy, move and delete run in the Windows progress window (time remaining, pause, cancel). When a name already exists, Windows asks whether to replace, skip or keep both.
 - **Ctrl+Z** undoes copy, move, delete to the Recycle Bin and rename, newest first. Permanent deletes and replaced files cannot be undone.
 - Select several files and press **F2** to rename them together with numbers, dates or find and replace.
-- **Archives** (zip, cbz, 7z, cb7): open them like folders (read-only). Extract with right-click,
-  or drag files to another panel. Passwords are kept in memory only.
+- **Archives** (zip, cbz, 7z, cb7): open them like folders (read-only inside). Right-click **Extract** to unpack into the current folder, a folder named after the file or a folder you choose,
+  or drag files to another panel. Right-click a zip file to add files to it. Passwords are kept in memory only.
 
 ## Shortcuts
 

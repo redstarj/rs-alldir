@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.17.1 (2026-12-15)
+
+Brings back the 0.16.2 features that 0.17.0 did not have.
+
+Changed
+- The OpenGL mode draws with the lightweight OpenGL renderer instead of wgpu, to use less memory
+- Checks for a new version at every start (no once-a-day limit)
+- Only one instance: starting it again brings the running window to the front
+- "Compress to zip" asks for the name first (the folder or file name is filled in; Enter compresses)
+- Extract submenu: current folder / folder named after the file / choose folder / other panel. "Current folder" and "choose folder" extract straight into that folder, and clashing names get a number. "Extract here" in the Windows menu extracts directly too
+- "Add files to archive" on zip files (not password-protected ones; a clashing name gets a number)
+
 ## 0.17.0 (2026-12-14)
 
 0.17.0 continues from the 0.16.1 source. These 0.16.2 features are not in it yet: the OpenGL lightweight renderer, the update check at every start, single-instance behaviour, naming a zip when compressing, the extract submenu, and adding files to an archive.
@@ -13,6 +25,34 @@ New
 - The extract menu shows the folder it will create; several selected archives extract into their own folders
 - Indexing time is shown (Settings → Search)
 - Edit the right-click menu: in Settings → Context menu, hide items or change their order (on files and folders, and on empty space, separately). Reset puts it back
+
+## 0.16.2 (2026-12-14)
+
+New
+- A name window when compressing to zip (the folder or file name is filled in)
+- Add outside files to an archive; extract submenu (current folder / folder named after the file / choose folder)
+
+Changed
+- The OpenGL mode draws with the lightweight OpenGL renderer instead of wgpu, to use less memory
+- Checks for a new version at every start (no once-a-day limit); only one instance can run
+
+## 0.16.1 (2026-12-14)
+
+Changed
+- Delete now moves to the Recycle Bin without asking; only Shift+Delete asks, before deleting permanently
+- Fixed overlapping settings screen and OpenGL selection going back to DirectX 12 on the next start; the settings show the mode in use
+
+## 0.16.0 (2026-12-14)
+
+New
+- Automatic graphics mode: Vulkan where it works, otherwise OpenGL, DirectX 12 over Remote Desktop. Settings can also pick Auto/Vulkan/DirectX 12/OpenGL. Fixes slowness on old integrated graphics that fell back to software DirectX 12
+- Text file preview (txt/md/log/ini/json/xml/csv and others, UTF-8/CP949 detected)
+- "Extract here" on right-click; the Windows menu shows the app's own items on top
+- Drag items inside an archive out to Explorer or the desktop
+- OneDrive, Dropbox and Google Drive sync folders are detected
+- Interface scale setting (80/90/100/110/125/150%)
+- A screen for copy/move name clashes: keep both, replace, skip or add (1), item by item, with size and date
+- File operation and context menu pages in Settings
 
 ## 0.15.0 (2026-12-13)
 

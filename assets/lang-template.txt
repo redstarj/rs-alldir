@@ -59,6 +59,12 @@ Add
 Add (1)
 =
 
+Add files to archive…
+=
+
+Added {n} file(s) to the archive.
+=
+
 All:
 =
 
@@ -74,6 +80,9 @@ Another program uses the search hotkey. Change it in Settings → General.
 Appearance
 =
 
+Archive name
+=
+
 Archive password
 =
 
@@ -86,7 +95,7 @@ Archives are read-only. You cannot put files inside.
 Arrow keys, Enter and Backspace are reserved for list navigation.
 =
 
-Asks GitHub once a day and tells you. You choose when to install
+Asks GitHub at every start and tells you. You choose when to install
 =
 
 Author: {a}
@@ -260,6 +269,9 @@ Copy to target panel
 Copy · cut · paste
 =
 
+Could not add to the archive: {e}
+=
+
 Could not change the startup entry: {e}
 =
 
@@ -422,6 +434,9 @@ Drive
 Drop from Explorer
 =
 
+Each to a folder named after it
+=
+
 Edit
 =
 
@@ -446,15 +461,6 @@ Extra large
 Extract
 =
 
-Extract each to a folder named after it
-=
-
-Extract to folder '{}'
-=
-
-Extract to folder…
-=
-
 Extract to other panel
 =
 
@@ -462,9 +468,6 @@ Extracted {ok} item(s) → {}
 =
 
 Extracted: {}
-=
-
-Extracting…
 =
 
 Extraction failed: {e}
@@ -495,6 +498,9 @@ File to delete:\n{}
 =
 
 File watching off: {err}
+=
+
+Files cannot be added to a password-protected archive.
 =
 
 Files to delete: {}
@@ -561,6 +567,9 @@ Go up one folder
 =
 
 Graphics
+=
+
+Graphics did not finish starting last time, so DirectX 12 is used again.
 =
 
 Help
@@ -1277,6 +1286,12 @@ Thumbnails (remembered per folder)
 Title: {t}
 =
 
+To current folder
+=
+
+To folder named after file ({})
+=
+
 Total size
 =
 
@@ -1335,9 +1350,6 @@ View
 =
 
 View menu
-=
-
-Vulkan did not finish starting last time, so DirectX 12 is used again.
 =
 
 Watching files

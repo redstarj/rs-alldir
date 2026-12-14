@@ -755,6 +755,7 @@ impl App {
                             my_pc: self.panels[idx].is_my_pc(),
                             selected: self.panels[idx].selection.len(),
                             can_paste: self.clipboard.is_some(),
+                            zip_file: !entry.is_dir && entry.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")),
                             windows_extra: self.windows_menu_extra,
                             layout: self.item_menu_layout.shown(),
                         };
@@ -767,25 +768,36 @@ impl App {
                             vec![entry.path.clone()]
                         };
                         resp.context_menu(|ui| {
-                            if is_arc_file || inside_arc {
-                                let (here, other, pick) = if is_arc_file {
-                                    let here = if archives.len() > 1 {
-                                        tr("각각 파일 이름 폴더에 압축 풀기", "Extract each to a folder named after it").to_string()
+                            if is_arc_file {
+                                ui.menu_button(tr("압축 해제", "Extract"), |ui| {
+                                    if ui.button(tr("현재 폴더에", "To current folder")).clicked() {
+                                        picked = Some(ExtractTo::Here);
+                                    }
+                                    let named = if archives.len() > 1 {
+                                        tr("각각 파일 이름 폴더에", "Each to a folder named after it").to_string()
                                     } else {
                                         let stem = entry.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                        tf!("'{}' 폴더에 압축 풀기", "Extract to folder '{}'", stem)
+                                        tf!("파일명 폴더에 ({})", "To folder named after file ({})", stem)
                                     };
-                                    (here, tr("다른 패널에 압축 풀기", "Extract to other panel"), tr("폴더를 골라 압축 풀기…", "Extract to folder…"))
-                                } else {
-                                    (tr("압축 파일 옆 폴더로 꺼내기", "Take out next to the archive").to_string(), tr("다른 패널로 꺼내기", "Take out to other panel"), tr("폴더를 골라 꺼내기…", "Take out to folder…"))
-                                };
-                                if ui.button(here).clicked() {
+                                    if ui.button(named).clicked() {
+                                        picked = Some(ExtractTo::Named);
+                                    }
+                                    if ui.button(tr("폴더 선택…", "Choose folder…")).clicked() {
+                                        picked = Some(ExtractTo::Pick);
+                                    }
+                                    if ui.add_enabled(can_other, egui::Button::new(tr("다른 패널에 압축 풀기", "Extract to other panel"))).clicked() {
+                                        picked = Some(ExtractTo::OtherPanel);
+                                    }
+                                });
+                                ui.separator();
+                            } else if inside_arc {
+                                if ui.button(tr("압축 파일 옆 폴더로 꺼내기", "Take out next to the archive")).clicked() {
                                     picked = Some(ExtractTo::Here);
                                 }
-                                if ui.add_enabled(can_other, egui::Button::new(other)).clicked() {
+                                if ui.add_enabled(can_other, egui::Button::new(tr("다른 패널로 꺼내기", "Take out to other panel"))).clicked() {
                                     picked = Some(ExtractTo::OtherPanel);
                                 }
-                                if ui.button(pick).clicked() {
+                                if ui.button(tr("폴더를 골라 꺼내기…", "Take out to folder…")).clicked() {
                                     picked = Some(ExtractTo::Pick);
                                 }
                                 ui.separator();
@@ -1014,7 +1026,8 @@ impl App {
             my_pc: self.panels[idx].is_my_pc(),
             selected: 0,
             can_paste: self.clipboard.is_some(),
-                            windows_extra: self.windows_menu_extra,
+                            zip_file: false,
+            windows_extra: self.windows_menu_extra,
             layout: self.folder_menu_layout.shown(),
         };
         let mut chosen = None;

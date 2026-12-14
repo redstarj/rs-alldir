@@ -476,6 +476,12 @@ fn windows_defaults_to_dx12_but_respects_the_env_choice() {
         assert_eq!(pick_backends(None, graphics::Mode::Vulkan), Backends::VULKAN);
     }
     assert_eq!(pick_backends(Some(Backends::DX12), graphics::Mode::Vulkan), Backends::DX12, "환경 변수가 먼저");
+    use eframe::Renderer;
+    assert_eq!(pick_renderer(false, graphics::Mode::OpenGl), Renderer::Glow);
+    assert_eq!(pick_renderer(true, graphics::Mode::OpenGl), Renderer::Wgpu, "환경 변수가 먼저");
+    for mode in [graphics::Mode::Vulkan, graphics::Mode::Dx12, graphics::Mode::Auto] {
+        assert_eq!(pick_renderer(false, mode), Renderer::Wgpu);
+    }
 }
 
 #[test]
@@ -973,7 +979,7 @@ fn extracting_an_encrypted_archive_asks_first_then_extracts_after_the_password()
     let out = home.join("out");
     fs::create_dir_all(&out).unwrap();
     let (mut app, _ctx) = app(&home);
-    app.extract_paths(vec![crate::archive::join(&z, "")], out.clone());
+    app.extract_paths(vec![crate::archive::join(&z, "")], out.clone(), false);
     assert!(app.pw_prompt.is_some(), "암호를 먼저 물어야 한다");
     assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     app.pw_prompt.as_mut().unwrap().input = "열쇠1".into();
@@ -996,8 +1002,18 @@ fn extract_here_puts_a_folder_next_to_the_archive_and_other_panel_uses_that_pane
     assert_eq!(app.extract_dest(0, ExtractTo::Here, &inside), Some(home.clone()), "압축 파일이 있는 폴더");
     app.panels[1].go_to(&crate::archive::join(&z, ""));
     assert_eq!(app.extract_dest(0, ExtractTo::OtherPanel, &z), None, "압축 파일 안은 대상이 될 수 없다");
-    app.extract_paths(vec![crate::archive::join(&z, "")], home.clone());
+    assert_eq!(app.extract_dest(0, ExtractTo::Named, &z), Some(home.clone()));
+    app.extract_paths(vec![crate::archive::join(&z, "")], home.clone(), false);
     assert_eq!(fs::read(home.join("pack").join("a.txt")).unwrap(), b"hello");
+    // "현재 폴더에"는 폴더를 만들지 않고, 겹치는 이름은 번호를 붙인다.
+    let here = home.join("here");
+    fs::create_dir_all(&here).unwrap();
+    fs::write(here.join("a.txt"), "mine").unwrap();
+    app.extract_paths(vec![crate::archive::join(&z, "")], here.clone(), true);
+    assert!(!here.join("pack").exists(), "{:?}", app.fileop_msg);
+    assert!(app.index.items().any(|i| i.raw_name() == "a (1).txt"), "바로 푼 것도 검색된다");
+    assert_eq!(fs::read(here.join("a.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(here.join("a (1).txt")).unwrap(), b"hello");
 }
 
 #[test]
@@ -2421,6 +2437,18 @@ fn file_menu_commands_act_on_the_selection() {
     app.run_menu(&ctx, 0, target.clone(), MenuCmd::CopyPath);
     assert!(app.fileop_msg.as_deref().is_some_and(|m| m.contains("경로")), "{:?}", app.fileop_msg);
     app.run_menu(&ctx, 0, target, MenuCmd::Zip);
+    assert_eq!(app.zip_name.as_ref().map(|z| z.name.as_str()), Some("b"), "이름 창이 기본 이름으로 뜬다");
+    for _ in 0..3 {
+        send(&mut app, &ctx, vec![]);
+    }
+    // Delete는 파일이 아니라 입력 칸의 고른 글자(이름 전체)를 지운다.
+    send(&mut app, &ctx, vec![key_down(egui::Key::Delete)]);
+    assert!(app.confirm_delete.is_empty() && b.exists(), "이름을 입력하는 동안 단축키는 쉰다");
+    assert_eq!(app.zip_name.as_ref().map(|z| z.name.as_str()), Some(""));
+    assert!(!home.join("b.zip").exists());
+    send(&mut app, &ctx, vec![egui::Event::Text("b".into())]);
+    send(&mut app, &ctx, vec![key_down(egui::Key::Enter)]);
+    assert!(app.zip_name.is_none(), "Enter로 확정한다: {:?}", app.fileop_msg);
     let started = std::time::Instant::now();
     while app.zip_rx.is_some() && started.elapsed().as_secs() < 10 {
         screen_text(&mut app, &ctx);
@@ -2683,12 +2711,13 @@ fn only_one_window_of_the_help_menu_is_open_at_a_time() {
 fn a_newer_version_found_at_start_is_announced_until_turned_off() {
     let home = kb_home("auto_update");
     let (mut app, ctx) = app(&home);
-    assert!(app.auto_check.due("2026-12-13"), "처음에는 켜져 있고 확인 전");
+    assert!(app.auto_check.due("2026-12-13", app.auto_done), "처음에는 켜져 있고 확인 전");
     app.auto_checked(update::Status::Failed, "2026-12-13");
-    assert!(app.auto_check.due("2026-12-13"), "실패하면 다시 확인한다");
+    assert!(app.auto_check.due("2026-12-13", app.auto_done), "실패하면 다시 확인한다");
 
     app.auto_checked(update::Status::Newer("999.0.0".to_string()), "2026-12-13");
-    assert!(!app.auto_check.due("2026-12-13") && app.auto_check.due("2026-12-14"));
+    assert!(!app.auto_check.due("2026-12-13", app.auto_done) && app.auto_check.due("2026-12-14", app.auto_done));
+    assert!(app.auto_check.due("2026-12-13", false), "다시 켜면 같은 날에도 확인한다");
     let shown = screen_text(&mut app, &ctx);
     assert!(shown.contains("새 버전 999.0.0"), "{shown}");
     let saved = std::fs::read_to_string(app.cache_file.with_file_name(UPDATE_FILE_NAME)).unwrap();

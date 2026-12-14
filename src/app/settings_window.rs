@@ -334,7 +334,7 @@ impl App {
         });
         card(ui, tr("업데이트", "Updates"), |ui| {
             let mut auto = self.auto_check.enabled;
-            row(ui, tr("새 버전 자동 확인", "Check for new versions"), tr("하루 한 번 GitHub에 확인해 알려 줍니다. 설치는 직접 누릅니다", "Asks GitHub once a day and tells you. You choose when to install"), |ui| {
+            row(ui, tr("새 버전 자동 확인", "Check for new versions"), tr("켤 때마다 GitHub에 확인해 알려 줍니다. 설치는 직접 누릅니다", "Asks GitHub at every start and tells you. You choose when to install"), |ui| {
                 if switch(ui, &mut auto).changed() {
                     self.set_auto_check(auto);
                 }
