@@ -8,6 +8,9 @@
  newer
 =
 
+ · took {:.1}s{how}
+=
+
  → panel {}
 =
 
@@ -164,6 +167,9 @@ Choose folder…
 Choose · go there · close
 =
 
+Chosen by the WGPU_BACKEND environment variable.
+=
+
 Clear
 =
 
@@ -228,9 +234,6 @@ Copied {}, failed {} — {}
 =
 
 Copy
-=
-
-Copy    Ctrl+C
 =
 
 Copy and move
@@ -341,9 +344,6 @@ Currently running: {}
 Cut
 =
 
-Cut    Ctrl+X
-=
-
 Cut {} item(s)
 =
 
@@ -362,10 +362,10 @@ Default when names conflict
 Delete
 =
 
-Delete    Delete
+Delete permanently
 =
 
-Delete permanently
+Delete permanently, bypassing the Recycle Bin. This cannot be undone.
 =
 
 Deleted {} item(s)
@@ -446,7 +446,10 @@ Extra large
 Extract
 =
 
-Extract here
+Extract each to a folder named after it
+=
+
+Extract to folder '{}'
 =
 
 Extract to folder…
@@ -465,6 +468,9 @@ Extracting…
 =
 
 Extraction failed: {e}
+=
+
+Fast NTFS index
 =
 
 Favorites
@@ -716,9 +722,6 @@ Move (hold Ctrl to copy)
 Move in list (Shift: range)
 =
 
-Move to Recycle Bin
-=
-
 Move to folder…
 =
 
@@ -804,6 +807,9 @@ Normal
 =
 
 Not a valid zip file: {e}
+=
+
+Not approved; indexed the ordinary way.
 =
 
 Not found in the archive: {inner}
@@ -911,9 +917,6 @@ Password
 Paste
 =
 
-Paste    Ctrl+V
-=
-
 Pasted (copy) {} item(s)
 =
 
@@ -995,9 +998,6 @@ Remove from favorites
 Rename
 =
 
-Rename    F2
-=
-
 Rename failed: {e}
 =
 
@@ -1046,6 +1046,12 @@ Right-click
 Right-click menu
 =
 
+Right-clicking a file or folder
+=
+
+Right-clicking empty space
+=
+
 Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.
 =
 
@@ -1086,9 +1092,6 @@ Select a file to preview it here.
 =
 
 Select all
-=
-
-Select all    Ctrl+A
 =
 
 Select and move files as in Explorer. Right-click a file or empty space; 'More Windows options' opens the Explorer menu. Copy and paste work with Explorer too.
@@ -1226,9 +1229,6 @@ That key was used by '{name}', so it was cleared there.
 That name already exists.
 =
 
-The Recycle Bin is recommended. Permanent delete cannot be undone.
-=
-
 The Windows action failed: {e}
 =
 
@@ -1310,6 +1310,9 @@ Unknown file name.
 Unknown parent folder.
 =
 
+Untick to hide; use ▲▼ to reorder
+=
+
 Up one level
 =
 
@@ -1347,6 +1350,9 @@ Where images and PDFs appear
 =
 
 Where to search
+=
+
+Windows asks for administrator approval when turned on, at startup and on reindex
 =
 
 Windows shell features are unavailable.
@@ -1431,6 +1437,9 @@ shortcut
 =
 
 …and {} more
+=
+
+── Separator ──
 =
 
 ▼ (beside the address)

@@ -1341,3 +1341,117 @@ shortcut
 
 🔍 Search:
 =🔍 検索:
+
+ newer
+= 新しい
+
+Add (1)
+=(1) を付ける
+
+All:
+=すべて:
+
+Context menu
+=右クリックメニュー
+
+Continue
+=続行
+
+Copy and move
+=コピーと移動
+
+Currently running: {}
+=現在の描画方式: {}
+
+Default when names conflict
+=名前が重複した場合の既定
+
+Delete permanently, bypassing the Recycle Bin. This cannot be undone.
+=ごみ箱を使わずに完全に削除します。元に戻せません。
+
+Existing: {} · {}
+=既存: {} · {}
+
+File operations
+=ファイル操作
+
+Fixed scale for text and buttons
+=文字とボタンの表示倍率を固定します
+
+Interface scale
+=画面の倍率
+
+Items with the same name exist
+=同じ名前の項目があります
+
+Keep both
+=両方残す
+
+Open, copy, cut, paste, rename and delete are always shown.
+=開く、コピー、切り取り、貼り付け、名前の変更、削除は常に表示されます。
+
+Own features first; Windows and other programs below a separator
+=本アプリの機能を先に表示し、Windows と他のアプリの項目は区切り線の下に置きます
+
+Preselected in the conflict dialog; changeable per item
+=重複確認の画面で最初に選ばれます。項目ごとに変更できます
+
+Replace
+=置き換える
+
+Right-click menu
+=右クリックメニュー
+
+Right-clicking a file or folder
+=ファイル・フォルダーを右クリックしたとき
+
+Right-clicking empty space
+=何もない所を右クリックしたとき
+
+Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.
+=同じドライブでは移動、別のドライブへはコピーします。Ctrl を押しながらドラッグでコピー、Shift で移動します。
+
+Scale
+=倍率
+
+Show 'More Windows options'
+=「Windows のその他のオプション」を表示
+
+Skip
+=スキップ
+
+The chosen mode applies from the next start.
+=選んだ方式は次回の起動から適用されます。
+
+This item: {} · {}{}
+=この項目: {} · {}{}
+
+Untick to hide; use ▲▼ to reorder
+=チェックを外すと非表示になります。▲▼で順番を変えます
+
+{} items already exist in "{}". Folders with the same name are merged.
+={}個の項目が「{}」に既にあります。同じ名前のフォルダーは統合されます。
+
+── Separator ──
+=── 区切り線 ──
+
+Fast NTFS index
+=NTFS 高速索引
+
+Not approved; indexed the ordinary way.
+=権限がないため、通常の方法で索引しました。
+
+Windows asks for administrator approval when turned on, at startup and on reindex
+=オンにしたとき、起動時、再索引のときに Windows の管理者確認が表示されます
+
+ · took {:.1}s{how}
+= · 所要 {:.1}秒{how}
+
+Chosen by the WGPU_BACKEND environment variable.
+=環境変数 WGPU_BACKEND で指定された方式です。
+
+Extract each to a folder named after it
+=それぞれファイル名のフォルダーに展開
+
+Extract to folder '{}'
+=「{}」フォルダーに展開

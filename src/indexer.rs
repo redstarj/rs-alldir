@@ -24,6 +24,10 @@ pub const MAX_INDEXED_FILES: usize = 600_000;
 pub enum IndexMsg {
     /// 경로와 (크기, 수정시간 초, 나노초). 화면 스레드가 디스크를 다시 읽지 않게 함께 보낸다.
     Batch(Vec<(Arc<Path>, (u64, u64, u32))>),
+    /// 관리자 확인이 끝나 도우미가 읽기 시작했다.
+    ScanStarted,
+    /// NTFS 빠른 색인을 못 써서 일반 방식으로 읽는다.
+    NtfsFailed,
     Done(usize),
 }
 
@@ -50,7 +54,7 @@ pub const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-fn should_skip(dir_name: &str) -> bool {
+pub(crate) fn should_skip(dir_name: &str) -> bool {
     SKIP_DIRS.contains(&dir_name) || dir_name.eq_ignore_ascii_case("$RECYCLE.BIN")
 }
 
@@ -156,14 +160,31 @@ fn lower_priority() {
 }
 
 /// 홈 디렉터리와, 사용자가 더 고른 드라이브의 인덱싱을 시작한다. 홈을 먼저 읽는다.
-pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, limit: usize) -> Receiver<IndexMsg> {
+pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, limit: usize, ntfs: bool) -> Receiver<IndexMsg> {
     let (tx, rx): (Sender<IndexMsg>, Receiver<IndexMsg>) = channel();
     thread::spawn(move || {
         lower_priority();
         let mut batch = Vec::with_capacity(512);
         let mut total: usize = 0;
+        // NTFS 빠른 색인: 읽은 곳은 건너뛰고, 못 읽은 곳(NTFS 아님, 권한 거절)만 아래에서 돈다.
+        let mut only: Option<Vec<PathBuf>> = None;
+        if ntfs {
+            let request = crate::mft::Request { home: home.clone(), extras: extras.clone(), rules: rules.clone(), limit };
+            match crate::mft::scan(&request, &tx) {
+                Ok((sent, skipped)) => {
+                    total = sent;
+                    only = Some(skipped);
+                }
+                Err(_) => {
+                    let _ = tx.send(IndexMsg::NtfsFailed);
+                }
+            }
+        }
         let roots = std::iter::once((&home, 8, false)).chain(extras.iter().map(|r| (r, 12, true)));
         'roots: for (root, depth, is_drive) in roots {
+            if only.as_ref().is_some_and(|list| !list.contains(root)) {
+                continue;
+            }
             let walker = walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .max_depth(depth)

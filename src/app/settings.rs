@@ -457,15 +457,28 @@ impl App {
         self.recompute_search();
     }
 
+    pub(crate) fn set_ntfs_index(&mut self, on: bool) {
+        self.ntfs_index = on;
+        self.ntfs_failed = false;
+        self.save_setting(NTFS_FILE_NAME, if on { "on" } else { "off" });
+        // 끌 때는 이미 읽은 색인을 그대로 쓴다.
+        if on {
+            self.reindex();
+        }
+    }
+
     /// 색인을 처음부터 다시 읽는다. 끝날 때까지는 기존 색인으로 검색된다.
     pub(crate) fn reindex(&mut self) {
         self.sync_drive_watches();
         if !self.index_on {
             return;
         }
-        self.index_rx = indexer::start_indexing(self.home.clone(), self.index_drives.clone(), self.excluded.clone(), self.index_limit);
+        self.index_rx = indexer::start_indexing(self.home.clone(), self.index_drives.clone(), self.excluded.clone(), self.index_limit, self.ntfs_index);
+        self.ntfs_failed = false;
         self.index.begin_scan();
         self.indexing_done = false;
+        self.index_started = std::time::Instant::now();
+        self.index_secs = None;
     }
 
     pub(crate) fn set_show_hidden(&mut self, on: bool) {

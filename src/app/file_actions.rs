@@ -4,6 +4,7 @@ use crate::app::transfer::{Purpose, Undo};
 use crate::ops::Kind;
 use crate::lang::tr;
 use crate::clipboard;
+use crate::app::panel_ui::{row_scale, scaled_font};
 use crate::*;
 
 impl App {
@@ -189,7 +190,7 @@ impl App {
                             zip,
                             input: String::new(),
                             wrong: e == archive::PW_WRONG,
-                            retry: Some((srcs.clone(), dest.clone())),
+                            retry: Some((srcs[ok..].to_vec(), dest.clone())),
                         });
                     }
                     self.fileop_msg = Some(archive::message(&e));
@@ -328,6 +329,71 @@ impl App {
                 self.rename_target = Some(path);
             }
             Err(e) => self.fileop_msg = Some(e),
+        }
+    }
+
+    pub(crate) fn cancel_rename(&mut self) {
+        self.rename_target = None;
+        self.rename_edit = None;
+        self.rename_text.clear();
+    }
+
+    /// 이름 바꾸기 창을 띄워야 하는지. 목록에서 고치던 항목이 사라졌으면 그만둔다.
+    pub(crate) fn window_rename_wanted(&mut self) -> bool {
+        let Some(target) = self.rename_target.clone() else {
+            self.rename_edit = None;
+            return false;
+        };
+        let listed = |p: &panel::Panel| p.entries.iter().any(|e| e.path == target);
+        match &self.rename_edit {
+            Some((idx, path)) if *path == target => {
+                if !listed(&self.panels[*idx]) {
+                    self.cancel_rename();
+                }
+                false
+            }
+            _ => !listed(&self.panels[self.active_panel]),
+        }
+    }
+
+    /// `name_rect` 자리에 이름 입력 칸을 그린다. Enter나 다른 곳을 누르면 바꾸고 Esc는 그만둔다.
+    pub(crate) fn inline_rename(&mut self, ui: &mut egui::Ui, idx: usize, name_rect: egui::Rect, is_dir: bool) {
+        let Some(target) = self.rename_target.clone() else { return };
+        let id = egui::Id::new(("inline_rename", idx));
+        if self.rename_edit.as_ref() != Some(&(idx, target.clone())) {
+            self.rename_edit = Some((idx, target.clone()));
+            // 탐색기처럼 확장자 앞까지만 골라 둔다.
+            let stem = match self.rename_text.rfind('.') {
+                Some(dot) if dot > 0 && !is_dir => self.rename_text[..dot].chars().count(),
+                _ => self.rename_text.chars().count(),
+            };
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
+            state.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        // 그림 줄처럼 높은 줄에서도 한 줄 높이로, 세로 가운데에 둔다.
+        let font = scaled_font(ui, egui::TextStyle::Body, row_scale(ui.ctx()));
+        let height = (ui.fonts(|f| f.row_height(&font)) + 4.0).min(name_rect.height());
+        let name_rect = egui::Rect::from_center_size(name_rect.center(), egui::vec2(name_rect.width(), height));
+        let resp = ui.put(name_rect, egui::TextEdit::singleline(&mut self.rename_text).id(id).font(font).desired_width(name_rect.width()));
+        if resp.lost_focus() {
+            let (enter, escape) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
+            if escape {
+                self.cancel_rename();
+                return;
+            }
+            self.do_rename();
+            if self.rename_target.is_some() {
+                // 바꿀 수 없는 이름: Enter면 계속 고치고, 다른 곳을 눌렀으면 그만둔다.
+                if enter {
+                    resp.request_focus();
+                } else {
+                    self.cancel_rename();
+                }
+            }
+        } else if !resp.has_focus() {
+            resp.request_focus();
         }
     }
 

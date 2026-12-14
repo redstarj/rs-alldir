@@ -13,6 +13,8 @@
 
 #[macro_use]
 mod lang;
+mod menu_layout;
+mod mft;
 mod app;
 use crate::lang::tr;
 #[cfg(test)]
@@ -29,6 +31,7 @@ mod keymap;
 mod index_store;
 mod indexer;
 mod mypc;
+mod ntfs;
 mod ops;
 mod panel;
 mod preview;
@@ -149,6 +152,8 @@ const THEME_FILE_NAME: &str = "theme-v1.txt";
 const FIND_LIMIT: usize = 2000;
 const EXCLUDED_FILE_NAME: &str = "index-excluded-v1.txt";
 const DRIVES_FILE_NAME: &str = "index-drives-v1.txt";
+const NTFS_FILE_NAME: &str = "ntfs-index-v1.txt";
+const MENU_FILE_NAME: &str = "context-menu-v1.txt";
 const HIDDEN_FILE_NAME: &str = "show-hidden-v1.txt";
 const UPDATE_FILE_NAME: &str = "update-check-v1.txt";
 const KEYS_FILE_NAME: &str = "keys-v1.txt";
@@ -427,6 +432,11 @@ struct App {
     /// 뒤에서 도는 파일 작업.
     file_jobs: Vec<app::transfer::FileJob>,
     rename_text: String,
+    /// 목록에서 이름을 고치는 중인 (패널, 경로). 입력 칸을 처음 열 때 정해진다.
+    rename_edit: Option<(usize, PathBuf)>,
+    /// 색인을 시작한 때와 끝날 때까지 걸린 초.
+    index_started: std::time::Instant,
+    index_secs: Option<f32>,
     /// 파일 작업 결과/오류 메시지 (상태 표시줄에 표시).
     fileop_msg: Option<String>,
     /// 복사/이동 대상 패널 (0..3).
@@ -470,6 +480,12 @@ struct App {
     preview_pos: PreviewPos,
     conflict_default: u8,
     windows_menu_extra: bool,
+    /// NTFS 빠른 색인(관리자 권한)을 쓰는지, 마지막 시도가 실패했는지.
+    ntfs_index: bool,
+    ntfs_failed: bool,
+    /// 우클릭 메뉴의 순서와 표시: 항목 위, 빈 곳.
+    item_menu_layout: menu_layout::Layout,
+    folder_menu_layout: menu_layout::Layout,
     /// 미리보기를 끄기 전의 위치 (다시 켤 때 돌아간다).
     preview_prev: PreviewPos,
     /// 마지막으로 알려진 보통(최대화 아님) 창 위치·크기와 마지막으로 저장한 글.
@@ -538,6 +554,10 @@ impl App {
         ctx.set_theme(theme);
         let conflict_default = std::fs::read_to_string(cache_file.with_file_name("conflict-default-v1.txt")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
         let windows_menu_extra = std::fs::read_to_string(cache_file.with_file_name("windows-menu-extra-v1.txt")).map(|t| t.trim() != "off").unwrap_or(true);
+        let ntfs_index = std::fs::read_to_string(cache_file.with_file_name(NTFS_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
+        let menu_text = std::fs::read_to_string(cache_file.with_file_name(MENU_FILE_NAME)).unwrap_or_default();
+        let item_menu_layout = menu_layout::Layout::parse(&menu_text, "item", menu_layout::ITEM);
+        let folder_menu_layout = menu_layout::Layout::parse(&menu_text, "folder", menu_layout::FOLDER);
         let tray_enabled = std::fs::read_to_string(cache_file.with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
         let hotkey = tray::Hotkey::parse(&std::fs::read_to_string(cache_file.with_file_name(HOTKEY_FILE_NAME)).unwrap_or_default());
         let preview_pos = match std::fs::read_to_string(cache_file.with_file_name(PREVIEW_FILE_NAME))
@@ -623,7 +643,7 @@ impl App {
             &std::fs::read_to_string(cache_file.with_file_name(KEYS_FILE_NAME)).unwrap_or_default(),
         );
         let index_rx = if index_on {
-            indexer::start_indexing(home.clone(), index_drives.clone(), excluded.clone(), index_limit)
+            indexer::start_indexing(home.clone(), index_drives.clone(), excluded.clone(), index_limit, ntfs_index)
         } else {
             std::sync::mpsc::channel().1
         };
@@ -749,6 +769,9 @@ impl App {
             undo_stack: Vec::new(),
             file_jobs: Vec::new(),
             rename_text: String::new(),
+            rename_edit: None,
+            index_started: std::time::Instant::now(),
+            index_secs: None,
             fileop_msg: None,
             target_panel: 1,
             thumb_cache: ThumbCache::new(),
@@ -777,6 +800,10 @@ impl App {
             preview_pos,
             conflict_default,
             windows_menu_extra,
+            ntfs_index,
+            ntfs_failed: false,
+            item_menu_layout,
+            folder_menu_layout,
             win_normal,
             win_saved: String::new(),
             win_last_write: Instant::now(),
@@ -876,8 +903,15 @@ impl App {
                     }
                     self.indexed_count = self.index.len();
                 }
+                // 걸린 시간에 관리자 확인 창에서 기다린 시간은 넣지 않는다.
+                IndexMsg::ScanStarted => self.index_started = std::time::Instant::now(),
+                IndexMsg::NtfsFailed => {
+                    self.ntfs_failed = true;
+                    self.index_started = std::time::Instant::now();
+                }
                 IndexMsg::Done(total) => {
                     self.indexing_done = true;
+                    self.index_secs = Some(self.index_started.elapsed().as_secs_f32());
                     self.indexed_count = total;
                     // 캐시에는 있는데 스캔에서 안 본 경로(삭제된 파일)는 지운다.
                     changed |= self.index.end_scan();
@@ -1452,7 +1486,8 @@ impl App {
         }
 
         // --- 3단계: 이름 변경 창 ---
-        if self.rename_target.is_some() {
+        // 목록에 보이는 항목은 그 자리에서 고친다. 목록에 없는 것(검색 결과 등)만 창을 띄운다.
+        if self.window_rename_wanted() {
             let mut done = false;
             let mut cancel = false;
             egui::Window::new(tr("이름 변경", "Rename"))
@@ -1604,6 +1639,19 @@ fn window_icon() -> Option<egui::IconData> {
     Some(egui::IconData { rgba: img.into_raw(), width, height })
 }
 
+fn env_mode(backends: eframe::egui_wgpu::wgpu::Backends) -> graphics::Mode {
+    use eframe::egui_wgpu::wgpu::Backends;
+    if backends.contains(Backends::DX12) {
+        graphics::Mode::Dx12
+    } else if backends.contains(Backends::VULKAN) {
+        graphics::Mode::Vulkan
+    } else if backends.contains(Backends::GL) {
+        graphics::Mode::OpenGl
+    } else {
+        graphics::Mode::Dx12
+    }
+}
+
 /// 그래픽 백엔드를 고른다. 사용자가 `WGPU_BACKEND`로 정했으면 그대로 따르고,
 /// 아니면 설정에서 메모리 절약(`vulkan`)을 켠 경우 Vulkan, 그 밖에 Windows에서는 DirectX12만 쓴다. Vulkan은 원격 가상 디스플레이(StarDesk 등)에서
 /// 흰 화면 뒤 종료되고, OpenGL은 일부 AMD 드라이버에서 충돌하기 때문이다.
@@ -1639,6 +1687,10 @@ fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
 }
 
 fn main() -> eframe::Result<()> {
+    // NTFS 색인 도우미(관리자 권한): 목록만 보내고 끝난다. 다른 준비는 하지 않는다.
+    if mft::run_helper_if_asked() {
+        return Ok(());
+    }
     // 업데이트 뒤 다시 켠 경우: 이전 프로그램이 끝난 뒤에 시작한다.
     let mut args = std::env::args().skip_while(|a| a != "--wait-pid").skip(1);
     if let Some(pid) = args.next().and_then(|a| a.parse().ok()) {
@@ -1662,7 +1714,7 @@ fn main() -> eframe::Result<()> {
     let from_env = eframe::egui_wgpu::wgpu::Backends::from_env();
     // 환경 변수로 직접 고른 때는 저장한 선택과 복귀 표시를 건드리지 않는다.
     let graphics = match from_env {
-        Some(_) => graphics::Choice { vulkan: false, mode: graphics::Mode::Dx12, fell_back: false },
+        Some(backends) => graphics::Choice { vulkan: false, mode: env_mode(backends), fell_back: false },
         None => graphics::choose(&settings_dir(), graphics::available()),
     };
     setup.instance_descriptor.backends = pick_backends(from_env, graphics.mode);
@@ -1703,7 +1755,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let mut app = App::new(cc);
             app.running_mode = graphics.mode;
-            app.vulkan_check = if graphics.mode == graphics::Mode::Dx12 { 0 } else { 2 };
+            app.vulkan_check = if from_env.is_some() || graphics.mode == graphics::Mode::Dx12 { 0 } else { 2 };
             if graphics.fell_back {
                 app.fileop_msg = Some(lang::tr("지난번 Vulkan 시작이 끝나지 않아 DirectX 12로 되돌렸습니다.", "Vulkan did not finish starting last time, so DirectX 12 is used again.").to_string());
             }

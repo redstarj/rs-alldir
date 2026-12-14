@@ -1,6 +1,7 @@
 //! 설정 창: 왼쪽에 분류, 오른쪽에 카드로 묶은 항목.
 
 use crate::lang::tr;
+use crate::app::context_menu::menu_label;
 use crate::*;
 
 /// (페이지, 한국어 이름, 영어 이름)
@@ -217,7 +218,14 @@ impl App {
                 self.capturing = None;
                 self.save_keys();
             }
-            SettingsTab::Search | SettingsTab::FileOps | SettingsTab::Menu => {}
+            SettingsTab::Menu => {
+                self.windows_menu_extra = true;
+                self.save_setting("windows-menu-extra-v1.txt", "on");
+                self.item_menu_layout = menu_layout::Layout::new(menu_layout::ITEM);
+                self.folder_menu_layout = menu_layout::Layout::new(menu_layout::FOLDER);
+                self.save_menu_layout();
+            }
+            SettingsTab::Search | SettingsTab::FileOps => {}
         }
     }
 
@@ -316,6 +324,9 @@ impl App {
             });
             let running = match self.running_mode { crate::graphics::Mode::Vulkan => "Vulkan", crate::graphics::Mode::OpenGl => "OpenGL", crate::graphics::Mode::Dx12 => "DirectX 12", crate::graphics::Mode::Auto => tr("자동", "Auto") };
             ui.label(tf!("지금 실행 중: {}", "Currently running: {}", running));
+            if std::env::var_os("WGPU_BACKEND").is_some() {
+                ui.label(egui::RichText::new(tr("환경 변수 WGPU_BACKEND가 정한 방식입니다.", "Chosen by the WGPU_BACKEND environment variable.")).weak().small());
+            }
             if self.wanted_mode != self.running_mode {
                 ui.label(egui::RichText::new(tr("고른 방식은 다음 실행부터 적용됩니다.", "The chosen mode applies from the next start.")).weak().small());
             }
@@ -358,6 +369,21 @@ impl App {
             });
             ui.label(egui::RichText::new(tr("열기, 복사, 잘라내기, 붙여넣기, 이름 변경, 삭제는 항상 표시됩니다.", "Open, copy, cut, paste, rename and delete are always shown.")).weak().small());
         });
+        let mut changed = false;
+        for (title, layout) in [
+            (tr("파일·폴더를 우클릭할 때", "Right-clicking a file or folder"), &mut self.item_menu_layout),
+            (tr("빈 곳을 우클릭할 때", "Right-clicking empty space"), &mut self.folder_menu_layout),
+        ] {
+            card(ui, title, |ui| changed |= menu_editor(ui, title, layout));
+        }
+        if changed {
+            self.save_menu_layout();
+        }
+    }
+
+    pub(crate) fn save_menu_layout(&mut self) {
+        let text = self.item_menu_layout.serialize("item") + &self.folder_menu_layout.serialize("folder");
+        self.save_setting(MENU_FILE_NAME, &text);
     }
 
     fn settings_look(&mut self, ui: &mut egui::Ui) {
@@ -440,6 +466,13 @@ impl App {
                 let state = if self.indexing_done { tr("색인 완료", "Index ready") } else { tr("색인 중…", "Indexing…") };
                 tf!("{state} · 항목 {}개", "{state} · {} items", self.indexed_count; state)
             };
+            let status = match self.index_secs {
+                Some(secs) if self.index_on && self.indexing_done => {
+                    let how = if self.ntfs_index && !self.ntfs_failed { " · NTFS" } else { "" };
+                    status + &tf!(" · 걸린 시간 {:.1}초{how}", " · took {:.1}s{how}", secs; how)
+                }
+                _ => status,
+            };
             row(ui, tr("검색 색인", "Search index"), &status, |ui| {
                 let mut on = self.index_on;
                 if switch(ui, &mut on).changed() {
@@ -451,6 +484,15 @@ impl App {
             });
             if !self.index_on {
                 return;
+            }
+            let mut ntfs = self.ntfs_index;
+            row(ui, tr("NTFS 빠른 색인", "Fast NTFS index"), tr("켤 때, 시작할 때, 다시 색인할 때 Windows 관리자 확인 창이 뜹니다", "Windows asks for administrator approval when turned on, at startup and on reindex"), |ui| {
+                if switch(ui, &mut ntfs).changed() {
+                    self.set_ntfs_index(ntfs);
+                }
+            });
+            if self.ntfs_failed {
+                ui.label(egui::RichText::new(tr("권한이 없어 일반 방식으로 색인했습니다.", "Not approved; indexed the ordinary way.")).weak().small());
             }
             ui.label(egui::RichText::new(tr("추가한 드라이브의 변경은 다시 색인할 때 반영됩니다.", "Changes on extra drives appear after reindexing.")).weak().small());
             ui.separator();
@@ -540,4 +582,32 @@ impl App {
             }
         });
     }
+}
+
+/// 메뉴 항목의 표시 여부와 순서를 바꾸는 목록. 바꿨으면 true.
+fn menu_editor(ui: &mut egui::Ui, id: &str, layout: &mut menu_layout::Layout) -> bool {
+    let mut changed = false;
+    let mut shift = None;
+    ui.label(egui::RichText::new(tr("체크를 끄면 메뉴에서 숨기고, ▲▼로 순서를 바꿉니다", "Untick to hide; use ▲▼ to reorder")).weak().small());
+    ui.push_id(id, |ui| {
+        let last = layout.0.len().saturating_sub(1);
+        for (at, (item, on)) in layout.0.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(at > 0, egui::Button::new("▲").small()).clicked() {
+                    shift = Some((at, true));
+                }
+                if ui.add_enabled(at < last, egui::Button::new("▼").small()).clicked() {
+                    shift = Some((at, false));
+                }
+                // 'Windows 메뉴 더 보기'는 위의 스위치로 켜고 끈다.
+                let fixed = menu_layout::locked(item) || *item == "windows";
+                changed |= ui.add_enabled(!fixed, egui::Checkbox::new(on, menu_label(item))).changed();
+            });
+        }
+    });
+    if let Some((at, up)) = shift {
+        layout.shift(at, up);
+        changed = true;
+    }
+    changed
 }

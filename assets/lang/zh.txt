@@ -1341,3 +1341,117 @@ shortcut
 
 🔍 Search:
 =🔍 搜索:
+
+ newer
+= 较新
+
+Add (1)
+=添加 (1)
+
+All:
+=全部:
+
+Context menu
+=右键菜单
+
+Continue
+=继续
+
+Copy and move
+=复制和移动
+
+Currently running: {}
+=当前运行方式: {}
+
+Default when names conflict
+=重名时的默认处理
+
+Delete permanently, bypassing the Recycle Bin. This cannot be undone.
+=不经过回收站直接永久删除，无法撤销。
+
+Existing: {} · {}
+=已存在: {} · {}
+
+File operations
+=文件操作
+
+Fixed scale for text and buttons
+=固定文字和按钮的缩放比例
+
+Interface scale
+=界面缩放
+
+Items with the same name exist
+=存在同名项目
+
+Keep both
+=保留两者
+
+Open, copy, cut, paste, rename and delete are always shown.
+=打开、复制、剪切、粘贴、重命名和删除始终显示。
+
+Own features first; Windows and other programs below a separator
+=本程序功能在前，Windows 和其他程序的项目放在分隔线下方
+
+Preselected in the conflict dialog; changeable per item
+=在重名对话框中预先选中，可逐项更改
+
+Replace
+=替换
+
+Right-click menu
+=右键菜单
+
+Right-clicking a file or folder
+=右键单击文件或文件夹时
+
+Right-clicking empty space
+=右键单击空白处时
+
+Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.
+=同一驱动器为移动，不同驱动器为复制。按住 Ctrl 拖动为复制，按住 Shift 为移动。
+
+Scale
+=缩放
+
+Show 'More Windows options'
+=显示“更多 Windows 选项”
+
+Skip
+=跳过
+
+The chosen mode applies from the next start.
+=所选方式从下次启动起生效。
+
+This item: {} · {}{}
+=此项目: {} · {}{}
+
+Untick to hide; use ▲▼ to reorder
+=取消勾选可隐藏，用 ▲▼ 调整顺序
+
+{} items already exist in "{}". Folders with the same name are merged.
+={} 个项目在“{}”中已存在。同名文件夹将合并。
+
+── Separator ──
+=── 分隔线 ──
+
+Fast NTFS index
+=NTFS 快速索引
+
+Not approved; indexed the ordinary way.
+=未获授权，已按普通方式建立索引。
+
+Windows asks for administrator approval when turned on, at startup and on reindex
+=开启时、启动时和重建索引时，Windows 会要求管理员确认
+
+ · took {:.1}s{how}
+= · 用时 {:.1}秒{how}
+
+Chosen by the WGPU_BACKEND environment variable.
+=由环境变量 WGPU_BACKEND 指定。
+
+Extract each to a folder named after it
+=分别解压到以文件名命名的文件夹
+
+Extract to folder '{}'
+=解压到“{}”文件夹

@@ -666,6 +666,12 @@ impl App {
                 // 창 높이가 남는 만큼 목록을 늘린다.
                 .max_height(ui.available_height())
                 .auto_shrink([false, false]);
+            // 이름을 고치기 시작하면 그 줄이 보이게 옮긴다.
+            if idx == self.active_panel && self.rename_target.is_some() && self.rename_edit.as_ref().map(|(_, p)| p) != self.rename_target.as_ref() {
+                if let Some(row) = self.panels[idx].entries.iter().position(|e| Some(&e.path) == self.rename_target.as_ref()) {
+                    self.scroll_to[idx] = Some(row);
+                }
+            }
             if let Some(row) = self.scroll_to[idx].take() {
                 // 방향키로 옮긴 행이 화면 밖이면 보이는 곳까지만 스크롤한다.
                 let (top, off, h) = (row as f32 * step, self.scroll_off[idx], self.view_h[idx]);
@@ -696,7 +702,12 @@ impl App {
                         } else {
                             SIZE_COL + DATE_COL
                         };
-                        let resp = entry_row(ui, is_sel, label, reserved);
+                        let editing = self.rename_target.as_ref() == Some(&entry.path)
+                            && match &self.rename_edit {
+                                Some((panel, path)) if *path == entry.path => *panel == idx,
+                                _ => idx == self.active_panel,
+                            };
+                        let resp = entry_row(ui, is_sel, if editing { String::new() } else { label }, reserved);
                         paint_row_columns(ui, &resp, row_no, is_sel, &entry);
                         if thumbs_on && !self.hiding() && !entry.is_dir && is_image_path(&entry.path) && ui.is_rect_visible(resp.rect) {
                             // 화면에 보이는 줄만 썸네일을 만든다.
@@ -722,6 +733,12 @@ impl App {
                                 }
                             }
                         }
+                        if editing {
+                            let left = resp.rect.left() + if thumbs_on { row_h + 6.0 } else { ICON_W * self.row_scale };
+                            let right = (resp.rect.right() - reserved).max(left + 120.0).min(resp.rect.right());
+                            let name_rect = egui::Rect::from_x_y_ranges(left - 4.0..=right, resp.rect.y_range());
+                            self.inline_rename(ui, idx, name_rect, entry.is_dir);
+                        }
                         // 우클릭: 압축 파일 풀기 / 압축 파일 안에서 꺼내기
                         if resp.secondary_clicked() && !self.panels[idx].selection.contains(&entry.path) {
                             self.active_panel = idx;
@@ -739,13 +756,28 @@ impl App {
                             selected: self.panels[idx].selection.len(),
                             can_paste: self.clipboard.is_some(),
                             windows_extra: self.windows_menu_extra,
+                            layout: self.item_menu_layout.shown(),
+                        };
+                        // 선택한 것 위에서 누르면 선택한 압축 파일 전부.
+                        let archives: Vec<PathBuf> = if !is_arc_file {
+                            Vec::new()
+                        } else if self.panels[idx].selection.contains(&entry.path) {
+                            self.panels[idx].selection.iter().filter(|p| p.is_file() && archive::is_archive_file(p)).cloned().collect()
+                        } else {
+                            vec![entry.path.clone()]
                         };
                         resp.context_menu(|ui| {
                             if is_arc_file || inside_arc {
                                 let (here, other, pick) = if is_arc_file {
-                                    (tr("여기에 압축 풀기", "Extract here"), tr("다른 패널에 압축 풀기", "Extract to other panel"), tr("폴더를 골라 압축 풀기…", "Extract to folder…"))
+                                    let here = if archives.len() > 1 {
+                                        tr("각각 파일 이름 폴더에 압축 풀기", "Extract each to a folder named after it").to_string()
+                                    } else {
+                                        let stem = entry.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        tf!("'{}' 폴더에 압축 풀기", "Extract to folder '{}'", stem)
+                                    };
+                                    (here, tr("다른 패널에 압축 풀기", "Extract to other panel"), tr("폴더를 골라 압축 풀기…", "Extract to folder…"))
                                 } else {
-                                    (tr("압축 파일 옆 폴더로 꺼내기", "Take out next to the archive"), tr("다른 패널로 꺼내기", "Take out to other panel"), tr("폴더를 골라 꺼내기…", "Take out to folder…"))
+                                    (tr("압축 파일 옆 폴더로 꺼내기", "Take out next to the archive").to_string(), tr("다른 패널로 꺼내기", "Take out to other panel"), tr("폴더를 골라 꺼내기…", "Take out to folder…"))
                                 };
                                 if ui.button(here).clicked() {
                                     picked = Some(ExtractTo::Here);
@@ -768,7 +800,7 @@ impl App {
                         }
                         if let Some(to) = picked {
                             let srcs: Vec<PathBuf> = if is_arc_file {
-                                vec![archive::join(&entry.path, "")]
+                                archives.iter().map(|p| archive::join(p, "")).collect()
                             } else if self.panels[idx].selection.contains(&entry.path) {
                                 self.panels[idx].selection.clone()
                             } else {
@@ -983,6 +1015,7 @@ impl App {
             selected: 0,
             can_paste: self.clipboard.is_some(),
                             windows_extra: self.windows_menu_extra,
+            layout: self.folder_menu_layout.shown(),
         };
         let mut chosen = None;
         resp.context_menu(|ui| folder_menu(ui, &menu, &mut chosen));

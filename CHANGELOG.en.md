@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.17.0 (2026-12-14)
+
+0.17.0 continues from the 0.16.1 source. These 0.16.2 features are not in it yet: the OpenGL lightweight renderer, the update check at every start, single-instance behaviour, naming a zip when compressing, the extract submenu, and adding files to an archive.
+
+New
+- Fast NTFS index (Settings → Search, off by default): reads the file table (MFT) of the disk directly. Windows asks for administrator approval when it is turned on, at startup and on reindex; the program itself stays unprivileged. Drives that are not NTFS, or a declined approval, use the ordinary method
+- F2 renames right in the list: Enter applies, Esc cancels (the part before the extension is selected)
+- Fixed "Currently running" saying DirectX 12 when the WGPU_BACKEND environment variable had chosen another mode
+- The extract menu shows the folder it will create; several selected archives extract into their own folders
+- Indexing time is shown (Settings → Search)
+- Edit the right-click menu: in Settings → Context menu, hide items or change their order (on files and folders, and on empty space, separately). Reset puts it back
+
 ## 0.15.0 (2026-12-13)
 
 Changed

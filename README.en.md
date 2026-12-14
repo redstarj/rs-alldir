@@ -79,6 +79,9 @@ All three use the same query rules.
 - **Scope:** your user folder (depth 8) is always included, plus the drives you pick in **Settings (Ctrl+,) → Search**
   (depth 12, the top-level Windows folder excluded). Choose a limit of 600,000 (default), 1.5 million or 3 million files.
   Changes on added fixed disks show up right away. For USB and network drives they show up at the next start or after "Reindex now".
+- **Fast NTFS index** (Settings → Search, off by default): reads the file table (MFT) of the disk directly. Windows asks
+  for administrator approval when it is turned on, at startup and on reindex. The program itself stays unprivileged; drives
+  that are not NTFS, or a declined approval, use the ordinary method.
 - If you do not need search, turn the index off in Settings → Search (saves about 50 MB for 600,000 files). The saved index file stays.
   Add folder names or full paths to **Folders excluded from search** on the same page to leave them out.
 
@@ -177,6 +180,7 @@ cargo build --release
 | `src/panel.rs`, `tabs.rs` | Panels (navigation, sorting, selection) and tabs |
 | `src/preview.rs`, `thumbs.rs` | Preview (images, PDF), thumbnails |
 | `src/graphics.rs` | Graphics backend choice and fallback |
+| `src/ntfs.rs`, `mft.rs` | Reading the NTFS file table, and the elevated helper that does it |
 | `src/index_store.rs` | Compact in-memory search index |
 | `src/indexer.rs`, `index_cache.rs`, `search.rs` | Indexing and watching, index storage, query parsing |
 | `src/fileops.rs`, `archive.rs` | File operations, archives |

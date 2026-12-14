@@ -33,6 +33,8 @@ pub(crate) struct ItemMenu {
     pub selected: usize,
     pub can_paste: bool,
     pub windows_extra: bool,
+    /// 보일 항목을 순서대로.
+    pub layout: Vec<&'static str>,
 }
 
 fn item(ui: &mut egui::Ui, enabled: bool, label: &str, cmd: MenuCmd, picked: &mut Option<MenuCmd>) {
@@ -42,72 +44,130 @@ fn item(ui: &mut egui::Ui, enabled: bool, label: &str, cmd: MenuCmd, picked: &mu
     }
 }
 
+/// 설정 화면과 메뉴에서 같이 쓰는 항목 이름 (단축키 표시는 메뉴에서 붙인다).
+pub(crate) fn menu_label(id: &str) -> &'static str {
+    match id {
+        "open" => tr("열기", "Open"),
+        "open_tab" => tr("새 탭에서 열기", "Open in new tab"),
+        "open_with" => tr("연결 프로그램", "Open with"),
+        "reveal" => tr("탐색기에서 보기", "Show in Explorer"),
+        "copy" => tr("복사", "Copy"),
+        "cut" => tr("잘라내기", "Cut"),
+        "paste" => tr("붙여넣기", "Paste"),
+        "copy_path" => tr("경로 복사", "Copy path"),
+        "shortcut" => tr("바로가기 만들기", "Create shortcut"),
+        "zip" => tr("zip으로 압축", "Compress to zip"),
+        "rename" => tr("이름 변경", "Rename"),
+        "delete" => tr("삭제", "Delete"),
+        "select_all" => tr("모두 선택", "Select all"),
+        "properties" => tr("속성", "Properties"),
+        "windows" => tr("Windows 메뉴 더 보기", "More Windows options"),
+        "new_folder" => tr("새 폴더", "New folder"),
+        "new_text" => tr("새 텍스트 파일", "New text file"),
+        "refresh" => tr("새로 고침", "Refresh"),
+        "sort" => tr("정렬", "Sort by"),
+        "terminal" => tr("터미널 열기", "Open terminal"),
+        _ => tr("── 구분선 ──", "── Separator ──"),
+    }
+}
+
+/// 구분선은 앞뒤에 실제로 그려진 항목이 있을 때만 긋는다.
+struct Lines {
+    drawn: bool,
+    pending: bool,
+}
+
+impl Lines {
+    fn before_item(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.pending) && self.drawn {
+            ui.separator();
+        }
+        self.drawn = true;
+    }
+}
+
 /// 파일·폴더 위에서 띄우는 메뉴.
 pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<MenuCmd>) {
     let one = m.selected <= 1;
     let real = !m.inside_archive && !m.my_pc;
-    item(ui, one, tr("열기", "Open"), MenuCmd::Open, picked);
-    if m.is_dir {
-        item(ui, one, tr("새 탭에서 열기", "Open in new tab"), MenuCmd::OpenTab, picked);
-    } else if real {
-        item(ui, one, tr("연결 프로그램", "Open with"), MenuCmd::OpenWith, picked);
-    }
-    if real {
-        item(ui, one, tr("탐색기에서 보기", "Show in Explorer"), MenuCmd::Reveal, picked);
-    }
-    if !m.my_pc {
-        ui.separator();
-        item(ui, true, tr("복사    Ctrl+C", "Copy    Ctrl+C"), MenuCmd::Edit(EditCmd::Copy), picked);
-        item(ui, true, tr("잘라내기    Ctrl+X", "Cut    Ctrl+X"), MenuCmd::Edit(EditCmd::Cut), picked);
-        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
-        ui.separator();
-        item(ui, true, tr("경로 복사", "Copy path"), MenuCmd::CopyPath, picked);
-        if real {
-            item(ui, one, tr("바로가기 만들기", "Create shortcut"), MenuCmd::Shortcut, picked);
-            item(ui, true, tr("zip으로 압축", "Compress to zip"), MenuCmd::Zip, picked);
+    let files = !m.my_pc;
+    let mut lines = Lines { drawn: false, pending: false };
+    for &id in &m.layout {
+        // (보이기, 켜기, 단축키, 명령)
+        let (visible, enabled, key, cmd) = match id {
+            "open" => (true, one, "", MenuCmd::Open),
+            "open_tab" => (m.is_dir, one, "", MenuCmd::OpenTab),
+            "open_with" => (!m.is_dir && real, one, "", MenuCmd::OpenWith),
+            "reveal" => (real, one, "", MenuCmd::Reveal),
+            "copy" => (files, true, "Ctrl+C", MenuCmd::Edit(EditCmd::Copy)),
+            "cut" => (files, true, "Ctrl+X", MenuCmd::Edit(EditCmd::Cut)),
+            "paste" => (files, m.can_paste, "Ctrl+V", MenuCmd::Edit(EditCmd::Paste)),
+            "copy_path" => (files, true, "", MenuCmd::CopyPath),
+            "shortcut" => (real, one, "", MenuCmd::Shortcut),
             // 압축 풀기는 압축 파일일 때만 메뉴 맨 위에 따로 나온다 (panel_ui).
+            "zip" => (real, true, "", MenuCmd::Zip),
+            "rename" => (files, true, "F2", MenuCmd::Edit(EditCmd::Rename)),
+            "delete" => (files, true, "Delete", MenuCmd::Edit(EditCmd::Delete)),
+            "select_all" => (files, true, "Ctrl+A", MenuCmd::Edit(EditCmd::SelectAll)),
+            "properties" => (!m.inside_archive, true, "", MenuCmd::Properties),
+            "windows" => (!m.inside_archive && m.windows_extra, true, "", MenuCmd::WindowsMenu),
+            _ => {
+                lines.pending = true;
+                continue;
+            }
+        };
+        if visible {
+            lines.before_item(ui);
+            item(ui, enabled, &with_key(id, key), cmd, picked);
         }
-        ui.separator();
-        item(ui, true, tr("이름 변경    F2", "Rename    F2"), MenuCmd::Edit(EditCmd::Rename), picked);
-        item(ui, true, tr("삭제    Delete", "Delete    Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
-        item(ui, true, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     }
-    if !m.inside_archive {
-        ui.separator();
-        item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        if m.windows_extra {
-            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
-        }
+}
+
+fn with_key(id: &str, key: &str) -> String {
+    let label = menu_label(id);
+    if key.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label}    {key}")
     }
 }
 
 /// 목록의 빈 곳에서 띄우는 메뉴.
 pub(crate) fn folder_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<MenuCmd>) {
     let real = !m.inside_archive && !m.my_pc;
-    if real {
-        item(ui, true, tr("새 폴더", "New folder"), MenuCmd::NewFolder, picked);
-        item(ui, true, tr("새 텍스트 파일", "New text file"), MenuCmd::NewTextFile, picked);
-        ui.separator();
-        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
-    }
-    item(ui, true, tr("새로 고침", "Refresh"), MenuCmd::Refresh, picked);
-    item(ui, !m.my_pc, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
-    ui.menu_button(tr("정렬", "Sort by"), |ui| {
-        for (key, label) in [
-            (panel::SortKey::Name, tr("이름", "Name")),
-            (panel::SortKey::Size, tr("크기", "Size")),
-            (panel::SortKey::Date, tr("수정일", "Date")),
-            (panel::SortKey::Kind, tr("종류", "Type")),
-        ] {
-            item(ui, true, label, MenuCmd::Sort(key), picked);
-        }
-    });
-    if real {
-        ui.separator();
-        item(ui, true, tr("터미널 열기", "Open terminal"), MenuCmd::Terminal, picked);
-        item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        if m.windows_extra {
-            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+    let mut lines = Lines { drawn: false, pending: false };
+    for &id in &m.layout {
+        let (visible, enabled, key, cmd) = match id {
+            "new_folder" => (real, true, "", MenuCmd::NewFolder),
+            "new_text" => (real, true, "", MenuCmd::NewTextFile),
+            "paste" => (real, m.can_paste, "Ctrl+V", MenuCmd::Edit(EditCmd::Paste)),
+            "refresh" => (true, true, "", MenuCmd::Refresh),
+            "select_all" => (true, !m.my_pc, "Ctrl+A", MenuCmd::Edit(EditCmd::SelectAll)),
+            "terminal" => (real, true, "", MenuCmd::Terminal),
+            "properties" => (real, true, "", MenuCmd::Properties),
+            "windows" => (real && m.windows_extra, true, "", MenuCmd::WindowsMenu),
+            "sort" => {
+                lines.before_item(ui);
+                ui.menu_button(menu_label(id), |ui| {
+                    for (key, label) in [
+                        (panel::SortKey::Name, tr("이름", "Name")),
+                        (panel::SortKey::Size, tr("크기", "Size")),
+                        (panel::SortKey::Date, tr("수정일", "Date")),
+                        (panel::SortKey::Kind, tr("종류", "Type")),
+                    ] {
+                        item(ui, true, label, MenuCmd::Sort(key), picked);
+                    }
+                });
+                continue;
+            }
+            _ => {
+                lines.pending = true;
+                continue;
+            }
+        };
+        if visible {
+            lines.before_item(ui);
+            item(ui, enabled, &with_key(id, key), cmd, picked);
         }
     }
 }

@@ -317,7 +317,7 @@ fn shortcuts_still_work_after_clicking_a_row() {
     };
     frame(&mut app, vec![del], 0.3);
 
-    assert_eq!(app.confirm_delete, vec![home.join("a.txt")]);
+    assert!(app.confirm_delete.is_empty() && !home.join("a.txt").exists(), "Delete 키는 바로 휴지통으로");
 }
 
 #[test]
@@ -1201,8 +1201,11 @@ fn edit_commands_behave_the_same_from_the_menu_and_the_context_menu() {
     assert!(app.clipboard.is_some());
     app.run_edit(&ctx, EditCmd::Rename);
     assert_eq!(app.rename_target, Some(home.join("a.txt")));
+    // 일반 삭제는 묻지 않고 휴지통으로 보낸다.
     app.run_edit(&ctx, EditCmd::Delete);
-    assert_eq!(app.confirm_delete, vec![home.join("a.txt")]);
+    assert!(app.confirm_delete.is_empty() && !home.join("a.txt").exists());
+    fs::write(home.join("a.txt"), "x").unwrap();
+    app.panels[0].refresh();
     app.run_edit(&ctx, EditCmd::SelectAll);
     assert_eq!(app.panels[0].selection.len(), 2);
     assert!(app.edit_enabled(EditCmd::Rename), "둘 이상이면 함께 바꾼다");
@@ -1735,11 +1738,16 @@ fn escape_closes_the_quick_search_and_the_panels_keep_their_height() {
     assert!(!app.search_open);
 }
 
+/// 색인 스레드는 순위를 낮춰 돌아서, 시험이 한꺼번에 돌면 몇 초 이상 밀린다. 끝나면 바로 나간다.
 fn wait_for_index(app: &mut App) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !app.indexing_done && std::time::Instant::now() < end {
+    let started = std::time::Instant::now();
+    while !app.indexing_done && started.elapsed().as_secs() < 60 {
         app.drain_index();
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.indexing_done, "색인이 끝나지 않음: {:?}", started.elapsed());
+    if started.elapsed().as_secs() >= 5 {
+        println!("SLOW_INDEX {:?}", started.elapsed());
     }
 }
 
@@ -2208,13 +2216,7 @@ fn turning_the_index_on_again_searches_again() {
     let (mut app, _ctx) = app(&home);
     app.set_index_on(false);
     app.set_index_on(true);
-    for _ in 0..500 {
-        app.drain_index();
-        if app.indexing_done {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_index(&mut app);
     app.find.query = "needle".into();
     app.refresh_find();
     assert_eq!(app.find.results.len(), 1);
@@ -2903,3 +2905,97 @@ fn opening_from_the_tray_while_hiding_keeps_the_window() {
     app.tray_event(&ctx, tray::Event::Open { was_hidden: false });
     assert!(!app.hiding());
 }
+
+#[test]
+fn the_context_menu_layout_is_saved_loaded_and_reset() {
+    let home = temp_dir("menu_layout");
+    let cache = temp_dir("menu_layout_cache").join("index.txt");
+    let ctx = egui::Context::default();
+    let mut app = App::with_home(&ctx, home.clone(), cache.clone());
+    let at = app.item_menu_layout.0.iter().position(|(id, _)| *id == "zip").unwrap();
+    app.item_menu_layout.0[at].1 = false;
+    app.folder_menu_layout.shift(1, true);
+    app.save_menu_layout();
+    let mut again = App::with_home(&ctx, home, cache);
+    assert!(!again.item_menu_layout.shown().contains(&"zip"));
+    assert_eq!(again.folder_menu_layout.0[0].0, "new_text");
+    again.reset_settings_page(&ctx, SettingsTab::Menu);
+    assert!(again.item_menu_layout.shown().contains(&"zip"));
+    assert_eq!(again.folder_menu_layout.0[0].0, "new_folder");
+}
+
+fn send(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.run_frame(ctx));
+}
+
+fn key_down(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+}
+
+#[test]
+fn f2_renames_in_the_list_without_a_window() {
+    let home = temp_dir("inline_rename");
+    fs::write(home.join("old.txt"), "x").unwrap();
+    let (mut app, ctx) = app(&home);
+    click(&mut app, 0, &home.join("old.txt"));
+    app.run_edit(&ctx, EditCmd::Rename);
+    for _ in 0..3 {
+        send(&mut app, &ctx, vec![]);
+    }
+    assert!(!screen_text(&mut app, &ctx).contains("새 이름을 입력하세요"), "따로 창이 뜨면 안 된다");
+    // 확장자 앞까지만 골라져 있어 바로 치면 이름만 바뀐다.
+    send(&mut app, &ctx, vec![egui::Event::Text("new".into())]);
+    send(&mut app, &ctx, vec![key_down(egui::Key::Enter)]);
+    assert!(home.join("new.txt").is_file() && !home.join("old.txt").exists(), "{:?}", app.fileop_msg);
+    assert!(app.rename_target.is_none());
+}
+
+#[test]
+fn escape_leaves_the_name_alone() {
+    let home = temp_dir("inline_escape");
+    fs::write(home.join("old.txt"), "x").unwrap();
+    let (mut app, ctx) = app(&home);
+    click(&mut app, 0, &home.join("old.txt"));
+    app.run_edit(&ctx, EditCmd::Rename);
+    for _ in 0..3 {
+        send(&mut app, &ctx, vec![]);
+    }
+    send(&mut app, &ctx, vec![egui::Event::Text("new".into())]);
+    send(&mut app, &ctx, vec![key_down(egui::Key::Escape)]);
+    send(&mut app, &ctx, vec![]);
+    assert!(app.rename_target.is_none());
+    assert!(home.join("old.txt").is_file());
+}
+
+#[test]
+fn the_rename_box_stays_one_line_high_on_a_tall_picture_row() {
+    let home = temp_dir("inline_tall");
+    for i in 0..12 {
+        fs::write(home.join(format!("p{i:02}.png")), "x").unwrap();
+    }
+    let (mut app, ctx) = app(&home);
+    app.row_scale = 2.0;
+    click(&mut app, 0, &home.join("p00.png"));
+    app.run_edit(&ctx, EditCmd::Rename);
+    for _ in 0..3 {
+        send(&mut app, &ctx, vec![]);
+    }
+    let edit = ctx.read_response(egui::Id::new(("inline_rename", 0usize))).expect("입력 칸").rect;
+    let row_h = app.row_h_for(0);
+    assert!(row_h > 40.0, "큰 줄에서 봐야 한다: {row_h}");
+    assert!(edit.height() < row_h - 8.0, "칸 높이 {} / 줄 {row_h}", edit.height());
+}
+
+#[test]
+fn a_backend_forced_by_the_environment_is_named_truthfully() {
+    use eframe::egui_wgpu::wgpu::Backends;
+    assert_eq!(env_mode(Backends::GL), graphics::Mode::OpenGl);
+    assert_eq!(env_mode(Backends::VULKAN), graphics::Mode::Vulkan);
+    assert_eq!(env_mode(Backends::DX12), graphics::Mode::Dx12);
+}
+
