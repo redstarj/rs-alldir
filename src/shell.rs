@@ -27,6 +27,9 @@ pub enum Event {
     Rename(PathBuf),
     /// 파일이 바뀌었을 수 있다.
     Changed,
+    /// 통합 메뉴 위쪽의 자체 기능 (zip 압축/풀기).
+    OwnZip(Vec<PathBuf>),
+    OwnUnzip(PathBuf),
     Failed(String),
 }
 
@@ -101,7 +104,7 @@ mod sys {
         CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, CMIC_MASK_PTINVOKE, GCS_VERBW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, RegisterClassExW, SetForegroundWindow, TrackPopupMenuEx,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, RegisterClassExW, SetForegroundWindow, TrackPopupMenuEx,
         TranslateMessage, MSG, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSEXW, WS_POPUP,
     };
     use windows_core::{w, Interface, BOOL, HRESULT, PCSTR, PCWSTR, PSTR};
@@ -356,6 +359,15 @@ mod sys {
             let popup = CreatePopupMenu()?;
             let shown = (|| {
                 menu.QueryContextMenu(popup, 0, 1, 0x7FFF, CMF_NORMAL | CMF_CANRENAME).ok()?;
+                // 통합 메뉴: 자체 기능을 맨 위에, 구분선 아래에 Windows 셸 항목.
+                if !background {
+                    let _ = InsertMenuW(popup, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
+                    // 압축 풀기는 압축 파일 하나를 골랐을 때만 보여준다.
+                    if paths.len() == 1 && crate::archive::is_archive_file(&paths[0]) {
+                        let _ = InsertMenuW(popup, 0, MF_BYPOSITION | MF_STRING, 0x8002, w!("여기에 압축 풀기 (R.S AllDir)"));
+                    }
+                    let _ = InsertMenuW(popup, 0, MF_BYPOSITION | MF_STRING, 0x8001, w!("zip으로 압축 (R.S AllDir)"));
+                }
                 let mut at = POINT::default();
                 GetCursorPos(&mut at)?;
                 OPEN_MENU.with(|m| *m.borrow_mut() = Some(menu.clone()));
@@ -364,6 +376,12 @@ mod sys {
                 let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 if chosen <= 0 {
                     return Ok(None);
+                }
+                if chosen == 0x8001 {
+                    return Ok(Some(Event::OwnZip(paths.to_vec())));
+                }
+                if chosen == 0x8002 {
+                    return Ok(paths.first().cloned().map(Event::OwnUnzip));
                 }
                 let offset = chosen as usize - 1;
                 let mut name = [0u16; 128];

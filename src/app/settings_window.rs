@@ -4,11 +4,13 @@ use crate::lang::tr;
 use crate::*;
 
 /// (페이지, 한국어 이름, 영어 이름)
-const PAGES: [(SettingsTab, &str, &str); 5] = [
+const PAGES: [(SettingsTab, &str, &str); 7] = [
     (SettingsTab::General, "일반", "General"),
     (SettingsTab::Look, "모양", "Appearance"),
     (SettingsTab::Browse, "탐색", "Browsing"),
     (SettingsTab::Search, "검색", "Search"),
+    (SettingsTab::FileOps, "파일 작업", "File operations"),
+    (SettingsTab::Menu, "바로 가기 메뉴", "Context menu"),
     (SettingsTab::Keys, "단축키", "Shortcuts"),
 ];
 
@@ -183,6 +185,8 @@ impl App {
             SettingsTab::Look => self.settings_look(ui),
             SettingsTab::Browse => self.settings_browse(ui),
             SettingsTab::Search => self.settings_search(ui),
+            SettingsTab::FileOps => self.settings_fileops(ui),
+            SettingsTab::Menu => self.settings_menu(ui),
             SettingsTab::Keys => self.settings_keys(ui),
         });
     }
@@ -210,7 +214,7 @@ impl App {
                 self.capturing = None;
                 self.save_keys();
             }
-            SettingsTab::Search => {}
+            SettingsTab::Search | SettingsTab::FileOps | SettingsTab::Menu => {}
         }
     }
 
@@ -300,13 +304,14 @@ impl App {
             });
         });
         card(ui, tr("메모리", "Memory"), |ui| {
-            let mut on = self.vulkan;
-            row(ui, tr("메모리 절약 (Vulkan)", "Save memory (Vulkan)"), tr("화면을 Vulkan으로 그립니다. 프로그램을 완전히 끝냈다 켜면 적용됩니다", "Draws with Vulkan. Takes effect after you quit completely and start again"), |ui| {
-                if switch(ui, &mut on).changed() {
-                    self.set_vulkan(on);
+            row(ui, tr("그래픽 방식", "Graphics"), tr("자동은 Vulkan, 없으면 OpenGL, 원격에서는 DirectX 12를 씁니다. 다시 켜면 적용됩니다", "Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart"), |ui| {
+                for (label, mode) in [(tr("자동", "Auto"), crate::graphics::Mode::Auto), ("Vulkan", crate::graphics::Mode::Vulkan), ("DirectX 12", crate::graphics::Mode::Dx12), ("OpenGL", crate::graphics::Mode::OpenGl)] {
+                    if ui.button(label).clicked() {
+                        self.set_graphics_mode(mode);
+                    }
                 }
             });
-            ui.label(egui::RichText::new(tr("Vulkan으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If Vulkan fails to start, the next start goes back to DirectX 12.")).weak().small());
+            ui.label(egui::RichText::new(tr("고른 방식으로 시작하지 못하면 다음 실행은 DirectX 12로 돌아갑니다.", "If the chosen mode fails to start, the next start goes back to DirectX 12.")).weak().small());
         });
         card(ui, tr("업데이트", "Updates"), |ui| {
             let mut auto = self.auto_check.enabled;
@@ -318,8 +323,46 @@ impl App {
         });
     }
 
+    fn settings_fileops(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("복사 및 이동", "Copy and move"), |ui| {
+            row(ui, tr("이름이 겹칠 때 기본 선택", "Default when names conflict"), tr("충돌 화면에서 처음 골라져 있는 항목입니다. 항목마다 바꿀 수 있습니다", "Preselected in the conflict dialog; changeable per item"), |ui| {
+                for (value, label) in [(0u8, tr("둘 다 유지", "Keep both")), (1, tr("바꾸기", "Replace")), (2, tr("건너뛰기", "Skip")), (3, tr("(1) 붙이기", "Add (1)"))] {
+                    if ui.selectable_label(self.conflict_default == value, label).clicked() {
+                        self.conflict_default = value;
+                        self.save_setting("conflict-default-v1.txt", &value.to_string());
+                    }
+                }
+            });
+            ui.label(egui::RichText::new(tr("같은 드라이브에서는 이동, 다른 드라이브로는 복사가 기본입니다. Ctrl을 누르고 끌면 복사, Shift를 누르면 이동으로 바뀝니다.", "Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.")).weak().small());
+        });
+    }
+
+    fn settings_menu(&mut self, ui: &mut egui::Ui) {
+        card(ui, tr("우클릭 메뉴", "Right-click menu"), |ui| {
+            let mut extra = self.windows_menu_extra;
+            row(ui, tr("'Windows 메뉴 더 보기' 표시", "Show 'More Windows options'"), tr("자체 기능을 먼저 보여 주고, Windows 및 다른 프로그램 항목은 구분선 아래에 둡니다", "Own features first; Windows and other programs below a separator"), |ui| {
+                if switch(ui, &mut extra).changed() {
+                    self.windows_menu_extra = extra;
+                    self.save_setting("windows-menu-extra-v1.txt", if extra { "on" } else { "off" });
+                }
+            });
+            ui.label(egui::RichText::new(tr("열기, 복사, 잘라내기, 붙여넣기, 이름 변경, 삭제는 항상 표시됩니다.", "Open, copy, cut, paste, rename and delete are always shown.")).weak().small());
+        });
+    }
+
     fn settings_look(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        card(ui, tr("인터페이스 배율", "Interface scale"), |ui| {
+            row(ui, tr("배율", "Scale"), tr("글자와 버튼 크기를 고정 배율로 바꿉니다", "Fixed scale for text and buttons"), |ui| {
+                for pct in [80u32, 90, 100, 110, 125, 150] {
+                    let current = (ctx.zoom_factor() * 100.0).round() as u32;
+                    if ui.selectable_label(current == pct, format!("{pct}%")).clicked() {
+                        ctx.set_zoom_factor(pct as f32 / 100.0);
+                        self.save_setting("ui-scale-v1.txt", &pct.to_string());
+                    }
+                }
+            });
+        });
         card(ui, tr("테마", "Theme"), |ui| {
             ui.label(egui::RichText::new(tr("시스템은 Windows 설정을 따릅니다", "System follows the Windows setting")).weak().small());
             let current = ctx.options(|o| o.theme_preference);

@@ -76,6 +76,12 @@ Asks GitHub once a day and tells you. You choose when to install
 Author: {a}
 =作成者: {a}
 
+Auto
+=自動
+
+Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart
+=自動では Vulkan、使えない場合は OpenGL、リモート接続時は DirectX 12 を使います。再起動後に適用されます
+
 Back
 =戻る
 
@@ -213,6 +219,9 @@ Copy into the active panel
 
 Copy path
 =パスをコピー
+
+Copy text
+=テキストをコピー
 
 Copy to folder…
 =フォルダーにコピー…
@@ -370,9 +379,6 @@ Drag {verb}: {ok} done, {} failed — {}
 Drag {verb}: {ok} item(s) → panel {}
 =ドラッグ{verb}: {ok} 件 → パネル {}
 
-Draws with Vulkan. Takes effect after you quit completely and start again
-=Vulkan で描画します。完全に終了して起動し直すと反映されます
-
 Drive
 =ドライブ
 
@@ -381,6 +387,9 @@ Drop from Explorer
 
 Edit
 =編集
+
+Encoding: {}
+=文字コード: {}
 
 Enter a folder name (e.g. backup) or a full path.
 =フォルダー名(例: backup)またはフルパスを入力してください。
@@ -408,6 +417,12 @@ Extract to other panel
 
 Extracted {ok} item(s) → {}
 ={ok} 件を展開しました → {}
+
+Extracted: {}
+=展開しました: {}
+
+Extracting…
+=展開中…
 
 Extraction failed: {e}
 =展開に失敗しました: {e}
@@ -493,6 +508,9 @@ Go to folder
 Go up one folder
 =1つ上のフォルダーへ
 
+Graphics
+=グラフィックス
+
 Help
 =ヘルプ
 
@@ -508,8 +526,8 @@ Hide the window again
 How to use
 =使い方
 
-If Vulkan fails to start, the next start goes back to DirectX 12.
-=Vulkan で起動できない場合、次回は DirectX 12 に戻ります。
+If the chosen mode fails to start, the next start goes back to DirectX 12.
+=選択したモードで起動に失敗すると、次回起動時に DirectX 12 に戻ります。
 
 Image: {w} × {h} px
 =画像: {w} × {h} px
@@ -954,9 +972,6 @@ Right-click
 
 Same folder: {}
 =同じフォルダーです: {}
-
-Save memory (Vulkan)
-=メモリを節約 (Vulkan)
 
 Search
 =検索

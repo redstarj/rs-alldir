@@ -32,6 +32,7 @@ pub(crate) struct ItemMenu {
     pub my_pc: bool,
     pub selected: usize,
     pub can_paste: bool,
+    pub windows_extra: bool,
 }
 
 fn item(ui: &mut egui::Ui, enabled: bool, label: &str, cmd: MenuCmd, picked: &mut Option<MenuCmd>) {
@@ -56,24 +57,27 @@ pub(crate) fn item_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<Men
     }
     if !m.my_pc {
         ui.separator();
-        item(ui, true, tr("복사", "Copy"), MenuCmd::Edit(EditCmd::Copy), picked);
-        item(ui, true, tr("잘라내기", "Cut"), MenuCmd::Edit(EditCmd::Cut), picked);
-        item(ui, m.can_paste, tr("붙여넣기", "Paste"), MenuCmd::Edit(EditCmd::Paste), picked);
+        item(ui, true, tr("복사    Ctrl+C", "Copy    Ctrl+C"), MenuCmd::Edit(EditCmd::Copy), picked);
+        item(ui, true, tr("잘라내기    Ctrl+X", "Cut    Ctrl+X"), MenuCmd::Edit(EditCmd::Cut), picked);
+        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
         ui.separator();
         item(ui, true, tr("경로 복사", "Copy path"), MenuCmd::CopyPath, picked);
         if real {
             item(ui, one, tr("바로가기 만들기", "Create shortcut"), MenuCmd::Shortcut, picked);
             item(ui, true, tr("zip으로 압축", "Compress to zip"), MenuCmd::Zip, picked);
+            // 압축 풀기는 압축 파일일 때만 메뉴 맨 위에 따로 나온다 (panel_ui).
         }
         ui.separator();
-        item(ui, true, tr("이름 변경", "Rename"), MenuCmd::Edit(EditCmd::Rename), picked);
-        item(ui, true, tr("삭제", "Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
-        item(ui, true, tr("모두 선택", "Select all"), MenuCmd::Edit(EditCmd::SelectAll), picked);
+        item(ui, true, tr("이름 변경    F2", "Rename    F2"), MenuCmd::Edit(EditCmd::Rename), picked);
+        item(ui, true, tr("삭제    Delete", "Delete    Delete"), MenuCmd::Edit(EditCmd::Delete), picked);
+        item(ui, true, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     }
     if !m.inside_archive {
         ui.separator();
         item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        if m.windows_extra {
+            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        }
     }
 }
 
@@ -84,10 +88,10 @@ pub(crate) fn folder_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<M
         item(ui, true, tr("새 폴더", "New folder"), MenuCmd::NewFolder, picked);
         item(ui, true, tr("새 텍스트 파일", "New text file"), MenuCmd::NewTextFile, picked);
         ui.separator();
-        item(ui, m.can_paste, tr("붙여넣기", "Paste"), MenuCmd::Edit(EditCmd::Paste), picked);
+        item(ui, m.can_paste, tr("붙여넣기    Ctrl+V", "Paste    Ctrl+V"), MenuCmd::Edit(EditCmd::Paste), picked);
     }
     item(ui, true, tr("새로 고침", "Refresh"), MenuCmd::Refresh, picked);
-    item(ui, !m.my_pc, tr("모두 선택", "Select all"), MenuCmd::Edit(EditCmd::SelectAll), picked);
+    item(ui, !m.my_pc, tr("모두 선택    Ctrl+A", "Select all    Ctrl+A"), MenuCmd::Edit(EditCmd::SelectAll), picked);
     ui.menu_button(tr("정렬", "Sort by"), |ui| {
         for (key, label) in [
             (panel::SortKey::Name, tr("이름", "Name")),
@@ -102,7 +106,9 @@ pub(crate) fn folder_menu(ui: &mut egui::Ui, m: &ItemMenu, picked: &mut Option<M
         ui.separator();
         item(ui, true, tr("터미널 열기", "Open terminal"), MenuCmd::Terminal, picked);
         item(ui, true, tr("속성", "Properties"), MenuCmd::Properties, picked);
-        item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        if m.windows_extra {
+            item(ui, true, tr("Windows 메뉴 더 보기", "More Windows options"), MenuCmd::WindowsMenu, picked);
+        }
     }
 }
 
@@ -217,6 +223,17 @@ impl App {
                 Err(e) => self.fileop_msg = Some(e),
             }
         }
+        if let Some(done) = self.unzip_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.unzip_rx = None;
+            match done {
+                Ok(path) => {
+                    self.update_index_add(&path);
+                    self.refresh_all_panels();
+                    self.fileop_msg = Some(tf!("압축을 풀었습니다: {}", "Extracted: {}", path.display()));
+                }
+                Err(e) => self.fileop_msg = Some(e),
+            }
+        }
         let events: Vec<shell::Event> = self.shell.as_ref().map_or_else(Vec::new, |s| s.events.try_iter().collect());
         for event in events {
             match event {
@@ -226,6 +243,23 @@ impl App {
                     self.rename_target = Some(path);
                 }
                 shell::Event::Changed => self.refresh_all_panels(),
+                shell::Event::OwnZip(paths) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(fileops::compress(&paths));
+                    });
+                    self.zip_rx = Some(rx);
+                }
+                shell::Event::OwnUnzip(path) => {
+                    if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::archive::extract_to(&path, "", &dir));
+                        });
+                        self.unzip_rx = Some(rx);
+                        self.fileop_msg = Some(tr("압축 푸는 중…", "Extracting…").to_string());
+                    }
+                }
                 shell::Event::Failed(e) => self.fileop_msg = Some(tf!("Windows 작업에 실패했습니다: {e}", "The Windows action failed: {e}"; e)),
             }
         }

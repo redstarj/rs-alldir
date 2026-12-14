@@ -5,6 +5,9 @@
 # Keep {} {name} {:.0} as they are, {} in the same order. \n is a new line. / 자리 표시는 그대로 둡니다.
 @name=
 
+ newer
+=
+
  → panel {}
 =
 
@@ -50,6 +53,12 @@ Active panel
 Add
 =
 
+Add (1)
+=
+
+All:
+=
+
 Always excluded (folders that programs write constantly)
 =
 
@@ -78,6 +87,12 @@ Asks GitHub once a day and tells you. You choose when to install
 =
 
 Author: {a}
+=
+
+Auto
+=
+
+Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart
 =
 
 Back
@@ -194,6 +209,12 @@ Compressing…
 Confirm delete
 =
 
+Context menu
+=
+
+Continue
+=
+
 Copied {} item(s)
 =
 
@@ -209,6 +230,12 @@ Copied {}, failed {} — {}
 Copy
 =
 
+Copy    Ctrl+C
+=
+
+Copy and move
+=
+
 Copy failed: {e}
 =
 
@@ -216,6 +243,9 @@ Copy into the active panel
 =
 
 Copy path
+=
+
+Copy text
 =
 
 Copy to folder…
@@ -308,6 +338,9 @@ Ctrl+wheel
 Cut
 =
 
+Cut    Ctrl+X
+=
+
 Cut {} item(s)
 =
 
@@ -320,7 +353,13 @@ Date
 Decompression failed: {e}
 =
 
+Default when names conflict
+=
+
 Delete
+=
+
+Delete    Delete
 =
 
 Delete permanently
@@ -374,9 +413,6 @@ Drag {verb}: {ok} done, {} failed — {}
 Drag {verb}: {ok} item(s) → panel {}
 =
 
-Draws with Vulkan. Takes effect after you quit completely and start again
-=
-
 Drive
 =
 
@@ -386,10 +422,16 @@ Drop from Explorer
 Edit
 =
 
+Encoding: {}
+=
+
 Enter a folder name (e.g. backup) or a full path.
 =
 
 Enter a new name. / and \\ are not allowed.
+=
+
+Existing: {} · {}
 =
 
 Exit
@@ -413,6 +455,12 @@ Extract to other panel
 Extracted {ok} item(s) → {}
 =
 
+Extracted: {}
+=
+
+Extracting…
+=
+
 Extraction failed: {e}
 =
 
@@ -429,6 +477,9 @@ File
 =
 
 File information below the preview
+=
+
+File operations
 =
 
 File to delete:\n{}
@@ -459,6 +510,9 @@ Fit to window
 =
 
 Fixed keys
+=
+
+Fixed scale for text and buttons
 =
 
 Folder
@@ -497,6 +551,9 @@ Go to folder
 Go up one folder
 =
 
+Graphics
+=
+
 Help
 =
 
@@ -512,7 +569,7 @@ Hide the window again
 How to use
 =
 
-If Vulkan fails to start, the next start goes back to DirectX 12.
+If the chosen mode fails to start, the next start goes back to DirectX 12.
 =
 
 Image: {w} × {h} px
@@ -557,6 +614,9 @@ Installed version
 Installed. It takes effect after a restart.
 =
 
+Interface scale
+=
+
 Items inside an archive are read-only. Copy them out first.
 =
 
@@ -566,7 +626,13 @@ Items that Windows marks as hidden
 Items to show
 =
 
+Items with the same name exist
+=
+
 Jump through the list
+=
+
+Keep both
 =
 
 Keep in the tray
@@ -812,10 +878,16 @@ Open with default app
 Open zip, cbz and 7z files like folders.
 =
 
+Open, copy, cut, paste, rename and delete are always shown.
+=
+
 Opens search from anywhere while in the tray
 =
 
 Optical Drive
+=
+
+Own features first; Windows and other programs below a separator
 =
 
 PDF: PDFium  ·  UI: egui/eframe  ·  Archives: zip, 7z
@@ -834,6 +906,9 @@ Password
 =
 
 Paste
+=
+
+Paste    Ctrl+V
 =
 
 Pasted (copy) {} item(s)
@@ -858,6 +933,9 @@ Pictures
 =
 
 Pin
+=
+
+Preselected in the conflict dialog; changeable per item
 =
 
 Press a key…
@@ -914,6 +992,9 @@ Remove from favorites
 Rename
 =
 
+Rename    F2
+=
+
 Rename failed: {e}
 =
 
@@ -933,6 +1014,9 @@ Renamed: {} → {}
 =
 
 Rendering the PDF page…
+=
+
+Replace
 =
 
 Replace with
@@ -956,10 +1040,16 @@ Right
 Right-click
 =
 
+Right-click menu
+=
+
+Same drive moves, other drives copy. Ctrl-drag copies, Shift-drag moves.
+=
+
 Same folder: {}
 =
 
-Save memory (Vulkan)
+Scale
 =
 
 Search
@@ -995,6 +1085,9 @@ Select a file to preview it here.
 Select all
 =
 
+Select all    Ctrl+A
+=
+
 Select and move files as in Explorer. Right-click a file or empty space; 'More Windows options' opens the Explorer menu. Copy and paste work with Explorer too.
 =
 
@@ -1022,6 +1115,9 @@ Shortcuts
 Shortcuts you can change
 =
 
+Show 'More Windows options'
+=
+
 Show details
 =
 
@@ -1041,6 +1137,9 @@ Size
 =
 
 Size: {}
+=
+
+Skip
 =
 
 Slideshow
@@ -1158,6 +1257,9 @@ These files are still being processed.
 =
 
 This PC
+=
+
+This item: {} · {}{}
 =
 
 Thumbnail view
@@ -1311,6 +1413,9 @@ shortcut
 =
 
 {} item(s): {}…{}
+=
+
+{} items already exist in "{}". Folders with the same name are merged.
 =
 
 {} pages

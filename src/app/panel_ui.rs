@@ -252,8 +252,37 @@ pub(crate) fn paint_row_columns(
 }
 
 /// 주소창·드라이브 선택 목록에 보여줄 곳: 내 PC, 기본 폴더, 드라이브.
+/// 클라우드 동기화 폴더 감지 (OneDrive/Dropbox/Google Drive 데스크톱 앱 폴더).
+pub(crate) fn cloud_places() -> Vec<(String, PathBuf)> {
+    let mut v = Vec::new();
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(p) = std::env::var_os("OneDrive") {
+        candidates.push(("OneDrive".into(), PathBuf::from(p)));
+    }
+    candidates.push(("OneDrive".into(), home.join("OneDrive")));
+    candidates.push(("Dropbox".into(), home.join("Dropbox")));
+    candidates.push(("Google Drive".into(), home.join("Google Drive")));
+    // Google Drive는 드라이브 문자(G:)로 붙는 경우가 많다.
+    for letter in ['G', 'H', 'I'] {
+        candidates.push(("Google Drive".into(), PathBuf::from(format!("{letter}:\\"))));
+    }
+    for (name, path) in candidates {
+        if path.is_dir() && !v.iter().any(|(n, _)| n == &name) {
+            // Google Drive 드라이브 문자는 내 드라이브 폴더가 있을 때만 인정한다.
+            if name == "Google Drive" && path.to_string_lossy().len() <= 3
+                && !path.join("내 드라이브").is_dir() && !path.join("My Drive").is_dir() {
+                continue;
+            }
+            v.push((name, path));
+        }
+    }
+    v
+}
+
 pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
     let mut v = vec![(tr("내 PC", "This PC").to_string(), my_pc())];
+    v.extend(cloud_places());
     v.extend(mypc::known_folders());
     v.extend(mypc::drives().into_iter().map(|d| (d.display_name(), d.root)));
     v
@@ -709,6 +738,7 @@ impl App {
                             my_pc: self.panels[idx].is_my_pc(),
                             selected: self.panels[idx].selection.len(),
                             can_paste: self.clipboard.is_some(),
+                            windows_extra: self.windows_menu_extra,
                         };
                         resp.context_menu(|ui| {
                             if is_arc_file || inside_arc {
@@ -878,10 +908,23 @@ impl App {
     /// 끌기를 Windows에 넘긴다. 압축 파일 안의 항목은 진짜 파일이 아니라 넘길 수 없다.
     fn start_drag_out(&mut self, ctx: &egui::Context) {
         let Some(drag) = &self.drag else { return };
-        if drag.paths.iter().any(|p| archive::split(p).is_some()) {
-            return;
+        // 압축 파일 안 항목은 임시 폴더에 먼저 풀어서 그 실제 파일을 끌어낸다.
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for p in &drag.paths {
+            if let Some((zip, inner)) = archive::split(p) {
+                let tmp = std::env::temp_dir().join(format!("rs-alldir-drag-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&tmp);
+                match archive::extract_to(&zip, &inner, &tmp) {
+                    Ok(out) => paths.push(out),
+                    Err(e) => {
+                        self.fileop_msg = Some(e);
+                        return;
+                    }
+                }
+            } else {
+                paths.push(p.clone());
+            }
         }
-        let paths = drag.paths.clone();
         #[cfg(test)]
         {
             self.shell_log.push(shell::Request::DragOut(paths));
@@ -939,6 +982,7 @@ impl App {
             my_pc: self.panels[idx].is_my_pc(),
             selected: 0,
             can_paste: self.clipboard.is_some(),
+                            windows_extra: self.windows_menu_extra,
         };
         let mut chosen = None;
         resp.context_menu(|ui| folder_menu(ui, &menu, &mut chosen));

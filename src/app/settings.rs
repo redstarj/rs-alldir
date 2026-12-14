@@ -431,6 +431,11 @@ impl App {
         self.save_setting(crate::graphics::SETTING, if on { "vulkan" } else { "dx12" });
     }
 
+    pub(crate) fn set_graphics_mode(&mut self, mode: crate::graphics::Mode) {
+        self.vulkan = matches!(mode, crate::graphics::Mode::Auto | crate::graphics::Mode::Vulkan);
+        self.save_setting(crate::graphics::SETTING, mode.as_str());
+    }
+
     /// 색인을 켜고 끈다. 끄면 색인이 쓰던 메모리를 놓고, 저장해 둔 캐시 파일은 남긴다.
     pub(crate) fn set_index_on(&mut self, on: bool) {
         self.index_on = on;

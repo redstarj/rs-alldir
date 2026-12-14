@@ -334,6 +334,18 @@ impl App {
             ui.colored_label(ui.visuals().error_fg_color, err.clone());
         }
 
+        if let Some(text) = self.preview.text.clone() {
+            if let Some(enc) = &self.preview.text_encoding {
+                ui.label(tf!("인코딩: {}", "Encoding: {}", enc));
+            }
+            if ui.button(tr("내용 복사", "Copy text")).clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+            egui::ScrollArea::both().show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+            });
+            return;
+        }
         if !(self.preview.is_image || self.preview.is_pdf) {
             // 일반 파일은 정보가 곧 미리보기라서 접지 않는다.
             if let Ok(md) = std::fs::metadata(&sel) {

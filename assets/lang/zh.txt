@@ -76,6 +76,12 @@ Asks GitHub once a day and tells you. You choose when to install
 Author: {a}
 =作者:{a}
 
+Auto
+=自动
+
+Auto uses Vulkan, else OpenGL, DirectX 12 when remote. Applies on restart
+=自动模式优先使用 Vulkan，否则使用 OpenGL，远程会话时使用 DirectX 12。重启后生效
+
 Back
 =后退
 
@@ -213,6 +219,9 @@ Copy into the active panel
 
 Copy path
 =复制路径
+
+Copy text
+=复制文本
 
 Copy to folder…
 =复制到文件夹…
@@ -370,9 +379,6 @@ Drag {verb}: {ok} done, {} failed — {}
 Drag {verb}: {ok} item(s) → panel {}
 =拖放{verb}:{ok} 项 → 面板 {}
 
-Draws with Vulkan. Takes effect after you quit completely and start again
-=使用 Vulkan 绘制。完全退出并重新启动后生效
-
 Drive
 =驱动器
 
@@ -381,6 +387,9 @@ Drop from Explorer
 
 Edit
 =编辑
+
+Encoding: {}
+=编码：{}
 
 Enter a folder name (e.g. backup) or a full path.
 =请输入文件夹名称(如 backup)或完整路径。
@@ -408,6 +417,12 @@ Extract to other panel
 
 Extracted {ok} item(s) → {}
 =已解压 {ok} 项 → {}
+
+Extracted: {}
+=已解压：{}
+
+Extracting…
+=正在解压…
 
 Extraction failed: {e}
 =解压失败:{e}
@@ -493,6 +508,9 @@ Go to folder
 Go up one folder
 =上一级文件夹
 
+Graphics
+=图形
+
 Help
 =帮助
 
@@ -508,8 +526,8 @@ Hide the window again
 How to use
 =使用方法
 
-If Vulkan fails to start, the next start goes back to DirectX 12.
-=如果 Vulkan 启动失败,下次将改回 DirectX 12。
+If the chosen mode fails to start, the next start goes back to DirectX 12.
+=如果所选模式启动失败，下次启动将恢复为 DirectX 12。
 
 Image: {w} × {h} px
 =图像:{w} × {h} px
@@ -954,9 +972,6 @@ Right-click
 
 Same folder: {}
 =同一文件夹:{}
-
-Save memory (Vulkan)
-=节省内存(Vulkan)
 
 Search
 =搜索

@@ -472,10 +472,10 @@ fn a_broken_theme_file_falls_back_to_system() {
 fn windows_defaults_to_dx12_but_respects_the_env_choice() {
     use eframe::egui_wgpu::wgpu::Backends;
     if cfg!(windows) {
-        assert_eq!(pick_backends(None, false), Backends::DX12);
-        assert_eq!(pick_backends(None, true), Backends::VULKAN);
+        assert_eq!(pick_backends(None, graphics::Mode::Dx12), Backends::DX12);
+        assert_eq!(pick_backends(None, graphics::Mode::Vulkan), Backends::VULKAN);
     }
-    assert_eq!(pick_backends(Some(Backends::DX12), true), Backends::DX12, "환경 변수가 먼저");
+    assert_eq!(pick_backends(Some(Backends::DX12), graphics::Mode::Vulkan), Backends::DX12, "환경 변수가 먼저");
 }
 
 #[test]
@@ -2353,7 +2353,7 @@ fn right_click_on_a_file_offers_the_explorer_basics() {
     let home = kb_home("menu_file");
     let (mut app, ctx) = app(&home);
     let menu = right_click(&mut app, &ctx, Some("b.txt"));
-    for label in ["열기", "연결 프로그램", "탐색기에서 보기", "복사", "잘라내기", "붙여넣기", "경로 복사", "바로가기 만들기", "zip으로 압축", "이름 변경", "삭제", "속성", "Windows 메뉴 더 보기"] {
+    for label in ["열기", "연결 프로그램", "탐색기에서 보기", "복사    Ctrl+C", "잘라내기    Ctrl+X", "붙여넣기    Ctrl+V", "경로 복사", "바로가기 만들기", "zip으로 압축", "이름 변경    F2", "삭제    Delete", "속성", "Windows 메뉴 더 보기"] {
         assert!(has(&menu, label), "{label}: {menu:?}");
     }
     assert!(!has(&menu, "새 탭에서 열기"), "파일은 탭으로 열지 않는다");
@@ -2375,7 +2375,7 @@ fn right_click_on_empty_space_offers_folder_commands() {
     let (mut app, ctx) = app(&home);
     app.panels[0].click_select(&home.join("b.txt"), false, false);
     let menu = right_click(&mut app, &ctx, None);
-    for label in ["새 폴더", "새 텍스트 파일", "붙여넣기", "새로 고침", "모두 선택", "터미널 열기", "속성", "Windows 메뉴 더 보기"] {
+    for label in ["새 폴더", "새 텍스트 파일", "붙여넣기    Ctrl+V", "새로 고침", "모두 선택    Ctrl+A", "터미널 열기", "속성", "Windows 메뉴 더 보기"] {
         assert!(has(&menu, label), "{label}: {menu:?}");
     }
     assert!(!has(&menu, "이름 변경"), "{menu:?}");

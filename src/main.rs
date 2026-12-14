@@ -262,6 +262,8 @@ enum SettingsTab {
     Look,
     Browse,
     Search,
+    FileOps,
+    Menu,
     Keys,
 }
 
@@ -322,6 +324,7 @@ struct App {
     #[cfg(test)]
     shell_log: Vec<shell::Request>,
     zip_rx: Option<Receiver<Result<PathBuf, String>>>,
+    unzip_rx: Option<Receiver<Result<PathBuf, String>>>,
     help_page: usize,
     help_images: std::collections::HashMap<&'static str, egui::TextureHandle>,
     /// 프로그램 정보 창에서 버전 기록을 펼쳤는지.
@@ -355,6 +358,7 @@ struct App {
     vulkan: bool,
     /// Vulkan으로 시작하는 중이면 남은 확인 횟수. 화면이 한 번 그려지면 표시를 지운다.
     vulkan_check: u8,
+    scale_loaded: bool,
     index_rx: Receiver<IndexMsg>,
     indexing_done: bool,
     indexed_count: usize,
@@ -399,6 +403,8 @@ struct App {
     clip_seq: u32,
     /// 삭제 확인 중인 경로들.
     confirm_delete: Vec<PathBuf>,
+    conflict_job: Option<app::transfer::ConflictJob>,
+    conflict_resolved: std::collections::HashMap<PathBuf, Option<Option<String>>>,
     pw_prompt: Option<PwPrompt>,
     /// 미리보기를 백그라운드에서 불러온다 (실제 앱). 테스트는 바로 불러온다.
     async_preview: bool,
@@ -460,6 +466,8 @@ struct App {
     find_box_id: Option<egui::Id>,
     /// 미리보기 위치 (설정에서 바꾼다).
     preview_pos: PreviewPos,
+    conflict_default: u8,
+    windows_menu_extra: bool,
     /// 미리보기를 끄기 전의 위치 (다시 켤 때 돌아간다).
     preview_prev: PreviewPos,
     /// 마지막으로 알려진 보통(최대화 아님) 창 위치·크기와 마지막으로 저장한 글.
@@ -526,6 +534,8 @@ impl App {
         let packs = lang::available(&lang_dir);
         apply_style(ctx);
         ctx.set_theme(theme);
+        let conflict_default = std::fs::read_to_string(cache_file.with_file_name("conflict-default-v1.txt")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        let windows_menu_extra = std::fs::read_to_string(cache_file.with_file_name("windows-menu-extra-v1.txt")).map(|t| t.trim() != "off").unwrap_or(true);
         let tray_enabled = std::fs::read_to_string(cache_file.with_file_name(TRAY_FILE_NAME)).is_ok_and(|t| t.trim() == "on");
         let hotkey = tray::Hotkey::parse(&std::fs::read_to_string(cache_file.with_file_name(HOTKEY_FILE_NAME)).unwrap_or_default());
         let preview_pos = match std::fs::read_to_string(cache_file.with_file_name(PREVIEW_FILE_NAME))
@@ -668,6 +678,7 @@ impl App {
             #[cfg(test)]
             shell_log: Vec::new(),
             zip_rx: None,
+            unzip_rx: None,
             help_page: 0,
             help_images: Default::default(),
             show_history: false,
@@ -720,6 +731,8 @@ impl App {
             clipboard: None,
             clip_seq: 0,
             confirm_delete: Vec::new(),
+            conflict_job: None,
+            conflict_resolved: Default::default(),
             pw_prompt: None,
             async_preview: start_at_my_pc,
             preview_job: None,
@@ -758,6 +771,8 @@ impl App {
             exclude_box_id: None,
             find_box_id: None,
             preview_pos,
+            conflict_default,
+            windows_menu_extra,
             win_normal,
             win_saved: String::new(),
             win_last_write: Instant::now(),
@@ -771,6 +786,7 @@ impl App {
             hide_after: None,
             hide_in: None,
             vulkan_check: 0,
+            scale_loaded: false,
             preview_prev: if preview_pos == PreviewPos::Off { PreviewPos::Right } else { preview_pos },
         };
         app.sync_drive_watches();
@@ -1079,6 +1095,14 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
+        if !self.scale_loaded {
+            self.scale_loaded = true;
+            if let Ok(text) = std::fs::read_to_string(settings_dir().join("ui-scale-v1.txt")) {
+                if let Ok(pct) = text.trim().parse::<f32>() {
+                    ctx.set_zoom_factor((pct / 100.0).clamp(0.8, 1.5));
+                }
+            }
+        }
         self.run_frame(ctx);
     }
 }
@@ -1341,6 +1365,7 @@ impl App {
 
         });
 
+        self.conflict_window(ctx);
         // --- 3단계: 삭제 확인 창 (4단계: 여러 개 삭제) ---
         if !self.confirm_delete.is_empty() {
             let targets = self.confirm_delete.clone();
@@ -1581,14 +1606,15 @@ fn window_icon() -> Option<egui::IconData> {
 /// 그래픽 백엔드를 고른다. 사용자가 `WGPU_BACKEND`로 정했으면 그대로 따르고,
 /// 아니면 설정에서 메모리 절약(`vulkan`)을 켠 경우 Vulkan, 그 밖에 Windows에서는 DirectX12만 쓴다. Vulkan은 원격 가상 디스플레이(StarDesk 등)에서
 /// 흰 화면 뒤 종료되고, OpenGL은 일부 AMD 드라이버에서 충돌하기 때문이다.
-fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, vulkan: bool) -> eframe::egui_wgpu::wgpu::Backends {
+fn pick_backends(from_env: Option<eframe::egui_wgpu::wgpu::Backends>, mode: graphics::Mode) -> eframe::egui_wgpu::wgpu::Backends {
     use eframe::egui_wgpu::wgpu::Backends;
-    from_env.unwrap_or(if vulkan {
-        Backends::VULKAN
-    } else if cfg!(windows) {
-        Backends::DX12
-    } else {
-        Backends::PRIMARY | Backends::GL
+    from_env.unwrap_or(match mode {
+        graphics::Mode::Vulkan => Backends::VULKAN,
+        graphics::Mode::OpenGl => Backends::GL,
+        graphics::Mode::Dx12 => Backends::DX12,
+        graphics::Mode::Auto => {
+            if cfg!(windows) { Backends::DX12 } else { Backends::PRIMARY | Backends::GL }
+        }
     })
 }
 
@@ -1635,10 +1661,10 @@ fn main() -> eframe::Result<()> {
     let from_env = eframe::egui_wgpu::wgpu::Backends::from_env();
     // 환경 변수로 직접 고른 때는 저장한 선택과 복귀 표시를 건드리지 않는다.
     let graphics = match from_env {
-        Some(_) => graphics::Choice { vulkan: false, fell_back: false },
+        Some(_) => graphics::Choice { vulkan: false, mode: graphics::Mode::Dx12, fell_back: false },
         None => graphics::choose(&settings_dir(), graphics::available()),
     };
-    setup.instance_descriptor.backends = pick_backends(from_env, graphics.vulkan);
+    setup.instance_descriptor.backends = pick_backends(from_env, graphics.mode);
     let saved_window = std::fs::read_to_string(cache_path().with_file_name(WINDOW_FILE_NAME))
         .ok()
         .and_then(|t| winstate::WindowState::parse(&t));
