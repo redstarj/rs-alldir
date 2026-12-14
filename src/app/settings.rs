@@ -432,6 +432,7 @@ impl App {
     }
 
     pub(crate) fn set_graphics_mode(&mut self, mode: crate::graphics::Mode) {
+        self.wanted_mode = mode;
         self.vulkan = matches!(mode, crate::graphics::Mode::Auto | crate::graphics::Mode::Vulkan);
         self.save_setting(crate::graphics::SETTING, mode.as_str());
     }

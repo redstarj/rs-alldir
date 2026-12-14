@@ -356,6 +356,8 @@ struct App {
     index_on: bool,
     /// 다음에 켤 때 Vulkan으로 그릴지 (메모리 절약).
     vulkan: bool,
+    running_mode: graphics::Mode,
+    wanted_mode: graphics::Mode,
     /// Vulkan으로 시작하는 중이면 남은 확인 횟수. 화면이 한 번 그려지면 표시를 지운다.
     vulkan_check: u8,
     scale_loaded: bool,
@@ -706,6 +708,8 @@ impl App {
             index,
             index_on,
             vulkan: graphics::wanted(cache_file.parent().unwrap_or_else(|| std::path::Path::new("."))),
+            running_mode: graphics::Mode::Auto,
+            wanted_mode: graphics::wanted_mode(cache_file.parent().unwrap_or_else(|| std::path::Path::new("."))),
             index_rx,
             indexing_done: !index_on,
             indexed_count: 0,
@@ -1701,7 +1705,8 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let mut app = App::new(cc);
-            app.vulkan_check = if graphics.vulkan { 2 } else { 0 };
+            app.running_mode = graphics.mode;
+            app.vulkan_check = if graphics.mode == graphics::Mode::Dx12 { 0 } else { 2 };
             if graphics.fell_back {
                 app.fileop_msg = Some(lang::tr("지난번 Vulkan 시작이 끝나지 않아 DirectX 12로 되돌렸습니다.", "Vulkan did not finish starting last time, so DirectX 12 is used again.").to_string());
             }

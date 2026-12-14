@@ -335,6 +335,9 @@ Ctrl+click · Shift+click
 Ctrl+wheel
 =
 
+Currently running: {}
+=
+
 Cut
 =
 
@@ -1227,6 +1230,9 @@ The Recycle Bin is recommended. Permanent delete cannot be undone.
 =
 
 The Windows action failed: {e}
+=
+
+The chosen mode applies from the next start.
 =
 
 The file is too large
