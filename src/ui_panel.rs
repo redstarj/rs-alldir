@@ -734,7 +734,13 @@ impl App {
                         cx.notify();
                     }),
                 )
-                .on_drag(drag, |info: &DragPaths, _position, _, cx| cx.new(|_| info.clone()))
+                .on_drag(drag, {
+                    let app = cx.entity().downgrade();
+                    move |info: &DragPaths, _position, _, cx| {
+                        crate::watch_drag_out(app.clone(), info.paths.clone(), cx);
+                        cx.new(|_| info.clone())
+                    }
+                })
                 .when_some(thumb, |d, tp| d.child(img(tp).w(px(96.)).h(px(72.))))
                 .when(!has_thumb, |d| d.child(icon(icon_kind.clone(), if grid { 32. } else { 18. })))
                 .child(name)

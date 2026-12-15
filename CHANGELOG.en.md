@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.0 (in development)
+
+New
+- You can drag files with the mouse out of the window onto Explorer or another program. Hold a file in the list and move out of the window to switch to a Windows drag and drop (Esc cancels)
+- The search box on top now searches only the current tab's folder (subfolders included) and lists results below. One click previews on the right without moving; a double click or "Go to location" goes to the folder holding that file. There is an "Open" button too
+- Full search opens from the accent-colored "Full search window" button at the start of the search row and from the Edit menu
+
 ## 0.20.0 (2026-12-16)
 
 New

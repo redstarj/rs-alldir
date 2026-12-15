@@ -140,6 +140,16 @@ pub fn cursor_over_window(_window: isize) -> bool {
     true
 }
 
+/// 마우스 왼쪽 단추가 지금 눌려 있는지.
+#[cfg(windows)]
+pub fn left_button_down() -> bool {
+    sys::left_button_down()
+}
+#[cfg(not(windows))]
+pub fn left_button_down() -> bool {
+    false
+}
+
 /// 마우스를 누른 채 창 밖으로 나갔을 때 Windows의 끌어 놓기를 한다.
 /// 화면 스레드에서 부르고, 놓거나 돌아올 때까지 돌아오지 않는다.
 ///
@@ -369,6 +379,12 @@ mod sys {
 
     pub fn cursor_over_window(main: isize) -> bool {
         window_under_cursor_is(HWND(main as *mut _))
+    }
+
+    pub fn left_button_down() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        // SAFETY: 키 상태를 읽기만 한다. 최상위 비트가 눌림이다.
+        unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
     }
 
     // `implement` 매크로가 `windows_core::` 경로로 펼치므로 windows-core가

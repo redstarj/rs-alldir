@@ -2,6 +2,18 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("'{query}' 이 폴더 검색 결과 {}개", "'{query}': {} results in this folder", "「{query}」このフォルダーの検索結果 {}件", "“{query}”在此文件夹的搜索结果 {} 个"),
+    ("이 위치에서는 찾을 수 없습니다. 전체 검색 창을 쓰세요", "Cannot search here. Use the full search window", "この場所では検索できません。全体検索ウィンドウを使ってください", "无法在此处搜索。请使用全局搜索窗口"),
+    ("'{text}' 이 폴더에서 찾는 중…", "Searching this folder for '{text}'…", "このフォルダーで「{text}」を検索中…", "正在此文件夹中搜索“{text}”…"),
+    ("🔎 전체 검색 창", "🔎 Full search window", "🔎 全体検索ウィンドウ", "🔎 全局搜索窗口"),
+    ("이 폴더에서 찾기:", "Find in this folder:", "このフォルダーで検索:", "在此文件夹中查找:"),
+    ("이 폴더 안에서: 이름, *.pdf, ext:jpg;png", "In this folder: name, *.pdf, ext:jpg;png", "このフォルダー内: 名前, *.pdf, ext:jpg;png", "此文件夹内: 名称, *.pdf, ext:jpg;png"),
+    ("이 폴더 검색 결과 {}개 · 한 번 누르면 미리보기, 두 번 누르면 그 위치로", "{} results in this folder · click to preview, double-click to go there", "このフォルダーの検索結果 {}件 · クリックでプレビュー、ダブルクリックでその場所へ", "此文件夹的搜索结果 {} 个 · 单击预览,双击转到该位置"),
+    ("위치로 이동", "Go to location", "場所へ移動", "转到位置"),
+    ("닫기", "Close", "閉じる", "关闭"),
+    ("폴더입니다", "This is a folder", "フォルダーです", "这是文件夹"),
+    ("이 폴더에서 찾기 (Ctrl+F)", "Find in this folder (Ctrl+F)", "このフォルダーで検索 (Ctrl+F)", "在此文件夹中查找 (Ctrl+F)"),
+    ("전체 검색 창 (Ctrl+Shift+F)", "Full search window (Ctrl+Shift+F)", "全体検索ウィンドウ (Ctrl+Shift+F)", "全局搜索窗口 (Ctrl+Shift+F)"),
     ("옛 형식 문서의 구조를 읽지 못했습니다", "Could not read the structure of this old-format document", "旧形式ドキュメントの構造を読めませんでした", "无法读取此旧格式文档的结构"),
     ("옛 형식 문서가 아닙니다", "Not an old-format document", "旧形式のドキュメントではありません", "不是旧格式文档"),
     ("암호가 걸린 문서는 미리볼 수 없습니다", "Password-protected documents cannot be previewed", "パスワード付きドキュメントはプレビューできません", "无法预览有密码的文档"),

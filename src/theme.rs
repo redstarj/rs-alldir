@@ -196,6 +196,9 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "편집",
         items: &[
+            ("이 폴더에서 찾기 (Ctrl+F)", "find_here"),
+            ("전체 검색 창 (Ctrl+Shift+F)", "search_window"),
+            ("", ""),
             ("복사 (Ctrl+C)", "copy"),
             ("잘라내기 (Ctrl+X)", "cut"),
             ("붙여넣기 (Ctrl+V)", "paste"),

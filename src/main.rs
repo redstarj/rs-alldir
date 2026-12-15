@@ -322,6 +322,44 @@ enum InputMode {
     SettingsFind,
 }
 
+/// 앱 안 끌기가 시작되면 지켜본다. 마우스를 누른 채 커서가 창 밖으로 나가면
+/// Windows 끌어 놓기로 바꿔, 탐색기나 다른 프로그램에 파일을 놓을 수 있게 한다.
+/// 끌기는 자체 메시지 반복을 돌리므로 앱 상태를 빌리지 않은 비동기 작업에서 부른다.
+pub(crate) fn watch_drag_out(app: WeakEntity<App>, paths: Vec<PathBuf>, cx: &mut gpui::App) {
+    let Some(hwnd) = tray::main_window() else { return };
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+            // 놓았거나 취소돼 끌기가 끝났다.
+            if !shell::left_button_down() || !cx.update(|cx| cx.has_active_drag()) {
+                return;
+            }
+            if !shell::cursor_over_window(hwnd) {
+                break;
+            }
+        }
+        let end = shell::drag_out(hwnd, &paths, shell::DragEffect::Any);
+        // OS가 마우스 뗌을 가져가서 GPUI는 끌기가 끝난 줄 모른다. 직접 끝낸다.
+        cx.update(|cx| {
+            if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, cx| cx.stop_active_drag(window));
+            }
+        });
+        let _ = app.update(cx, |this: &mut App, cx| {
+            match end {
+                shell::DragEnd::Dropped(_) => {
+                    this.status = tx("탐색기로 끌어내기 완료").into();
+                    this.refresh_all();
+                }
+                shell::DragEnd::Cancelled => this.status = tx("끌어내기 취소").into(),
+                shell::DragEnd::Returned => this.status = tx("창 안으로 돌아옴").into(),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 #[derive(Clone)]
 struct DragPaths {
     paths: Vec<PathBuf>,
@@ -368,6 +406,10 @@ struct App {
     watch: Option<watch::Watch>,
     places: Vec<(String, PathBuf)>,
     search_hits: Vec<search::SearchHit>,
+    /// 위 검색 결과에서 고른 줄과 그 미리보기. 고르기만 하고 이동하지 않는다.
+    search_sel: Option<usize>,
+    hit_preview: Option<(PathBuf, preview::Preview)>,
+    hit_ticket: u64,
     indexing: indexing::Indexing,
     /// 지우기 전에 물을 때의 (대상, 영구 삭제인지).
     update: update::Flow,
@@ -624,7 +666,7 @@ impl App {
         if let Some(rx) = &self.search_rx {
             if let Ok((query, hits)) = rx.try_recv() {
                 self.search_rx = None;
-                self.status = tf!("'{query}' 검색 결과 {}개", hits.len(); query);
+                self.status = tf!("'{query}' 이 폴더 검색 결과 {}개", hits.len(); query);
                 self.search_hits = hits;
                 cx.notify();
             }
@@ -730,6 +772,52 @@ impl App {
     }
 
     /// 검색 창을 연다. 빠른 검색 칸에 적어 둔 말이 있으면 그대로 넘겨 준다.
+    /// 위 검색 결과 한 줄을 고른다. 이동하지 않고 미리보기만 바꾼다.
+    fn select_hit(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.search_sel = Some(i);
+        self.hit_ticket += 1;
+        self.hit_preview = None;
+        let Some(hit) = self.search_hits.get(i).filter(|h| !h.is_dir) else { return };
+        let path = hit.path.clone();
+        if thumbs::is_image(&path) {
+            self.hit_preview = Some((path, preview::Preview::Image));
+            return;
+        }
+        let ticket = self.hit_ticket;
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, 0) }).await;
+            let _ = this.update(cx, |this: &mut App, cx| {
+                if this.hit_ticket == ticket {
+                    this.hit_preview = Some((path, loaded));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 고른 결과의 폴더로 가서 그 파일을 고른다.
+    fn go_to_hit(&mut self, i: usize) {
+        let Some(hit) = self.search_hits.get(i) else { return };
+        let (path, is_dir) = (hit.path.clone(), hit.is_dir);
+        let a = self.active;
+        let (h, s) = (self.show_hidden(), self.sort());
+        let target = if is_dir { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) };
+        self.panels[a].go(target, None, h, &s);
+        if !is_dir {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(pos) = self.panels[a].entries.iter().position(|e| e.name == name) {
+                self.panels[a].selected.clear();
+                self.panels[a].selected.insert(pos);
+                self.panels[a].cursor = Some(pos);
+            }
+        }
+        self.search_hits.clear();
+        self.search_sel = None;
+        self.hit_preview = None;
+    }
+
     fn open_search_window(&mut self, cx: &mut Context<Self>) {
         let typed = if self.input_mode == InputMode::Search { self.input.text.trim().to_string() } else { String::new() };
         search_window::open(cx.entity().downgrade(), self.theme.clone(), &typed, cx);
@@ -874,6 +962,8 @@ impl App {
                 self.apply_theme();
             }
             "ntfs_index" => self.indexing.reindex(),
+            "find_here" => self.start_input(InputMode::Search, ""),
+            "search_window" => self.open_search_window(cx),
             "zip_create" => {
                 let names = self.panels[a].selected_names();
                 if names.is_empty() || self.panels[a].archive_inner().is_some() {
@@ -1085,20 +1175,23 @@ impl App {
                 }
             }
             InputMode::Search => {
+                // 위 검색 칸은 지금 탭의 폴더 안(하위 폴더 포함)만 찾는다. 전체 검색은 검색 창에서 한다.
                 if !text.is_empty() {
-                    if self.indexing.len() > 0 {
-                        self.search_hits = self.indexing.search(&text, 200);
-                        self.status = tf!("'{text}' 색인 검색 결과 {}개", self.search_hits.len(); text);
+                    let here = self.panels[a].path().clone();
+                    if self.panels[a].is_mypc() || self.panels[a].archive_inner().is_some() || !here.is_dir() {
+                        self.status = tx("이 위치에서는 찾을 수 없습니다. 전체 검색 창을 쓰세요").into();
                     } else {
-                        let roots = vec![self.panels[a].path().clone()];
+                        self.search_hits.clear();
+                        self.search_sel = None;
+                        self.hit_preview = None;
                         let (tx, rx) = std::sync::mpsc::channel();
                         let query = text.clone();
                         std::thread::spawn(move || {
-                            let hits = search::search_walk(&roots, &query, 200);
+                            let hits = search::search_walk(&[here], &query, 500);
                             let _ = tx.send((query, hits));
                         });
                         self.search_rx = Some(rx);
-                        self.status = tf!("'{text}' 찾는 중…"; text);
+                        self.status = tf!("'{text}' 이 폴더에서 찾는 중…"; text);
                     }
                 }
             }
@@ -1600,7 +1693,14 @@ impl Render for App {
             .gap_2()
             .px_2()
             .pt_1()
-            .child(tx("🔍 검색:"))
+            .child(
+                ui_panel::small_button(&t, "searchwindow")
+                    .bg(t.selected_bg)
+                    .text_color(t.selected_text)
+                    .child(tx("🔎 전체 검색 창"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_search_window(cx))),
+            )
+            .child(tx("이 폴더에서 찾기:"))
             .child(
                 div()
                     .id("searchbox")
@@ -1624,7 +1724,7 @@ impl Render for App {
                     .child(if searching {
                         input_line(&self.input, &t)
                     } else {
-                        div().whitespace_nowrap().text_color(t.muted).child(tx("이름, *.pdf, ext:jpg;png")).into_any_element()
+                        div().whitespace_nowrap().text_color(t.muted).child(tx("이 폴더 안에서: 이름, *.pdf, ext:jpg;png")).into_any_element()
                     }),
             )
             .child(ui_panel::small_button(&t, "searchclear").child(tx("지우기")).on_click(cx.listener(|this, _, _, cx| {
@@ -1634,7 +1734,6 @@ impl Render for App {
                 this.search_hits.clear();
                 cx.notify();
             })))
-            .child(ui_panel::small_button(&t, "searchwindow").child(tx("검색 창")).on_click(cx.listener(|this, _, _, cx| this.open_search_window(cx))))
             .child(div().text_size(px(12.5)).text_color(t.muted).child(self.keymap.label(keymap::Action::QuickSearch)))
             .child(
                 ui_panel::small_button(&t, "previewtoggle")
@@ -1758,43 +1857,114 @@ impl Render for App {
                 .search_hits
                 .iter()
                 .enumerate()
-                .take(100)
+                .take(500)
                 .map(|(i, hit)| {
-                    let path = hit.path.clone();
                     let is_dir = hit.is_dir;
+                    let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let folder = hit.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                     div()
                         .id(("hit", i))
                         .px_3()
                         .py_1()
                         .cursor_pointer()
+                        .when(self.search_sel == Some(i), |d| d.bg(t.selected_bg).text_color(t.selected_text))
                         .hover(|s| s.bg(t.hover_bg))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let a = this.active;
-                            let (h, s) = (this.show_hidden(), this.sort());
-                            let target = if is_dir {
-                                path.clone()
-                            } else {
-                                path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone())
-                            };
-                            this.panels[a].go(target, None, h, &s);
-                            this.search_hits.clear();
-                            cx.notify();
-                        }))
-                        .child(format!("{}  {}", if is_dir { "📁" } else { "📄" }, hit.path.display()))
+                        // 한 번 누르면 고르기(미리보기), 두 번 누르면 그 위치로 간다.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                if event.click_count >= 2 {
+                                    this.go_to_hit(i);
+                                } else {
+                                    this.select_hit(i, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(if is_dir { "📁" } else { "📄" })
+                                .child(div().flex_none().child(name))
+                                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).opacity(0.7).child(folder)),
+                        )
                         .into_any_element()
                 })
                 .collect();
+            let sel = self.search_sel;
+            let action_button = |id: &'static str, label: &'static str, cx: &mut Context<Self>, run: fn(&mut App, usize)| {
+                ui_panel::small_button(&t, id).child(tx(label)).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(i) = this.search_sel {
+                        run(this, i);
+                        cx.notify();
+                    }
+                }))
+            };
+            let header = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(t.header_bg)
+                .child(div().flex_1().text_color(t.muted).child(tf!("이 폴더 검색 결과 {}개 · 한 번 누르면 미리보기, 두 번 누르면 그 위치로", self.search_hits.len())))
+                .when(sel.is_some(), |d| {
+                    d.child(action_button("hit_goto", "위치로 이동", cx, |this, i| this.go_to_hit(i)))
+                        .child(action_button("hit_open", "열기", cx, |this, i| {
+                            if let Some(hit) = this.search_hits.get(i) {
+                                if hit.is_dir {
+                                    this.go_to_hit(i);
+                                } else if let Err(e) = fs_ops::open_path(&hit.path) {
+                                    this.status = e;
+                                }
+                            }
+                        }))
+                })
+                .child(ui_panel::small_button(&t, "hit_close").child(tx("닫기")).on_click(cx.listener(|this, _, _, cx| {
+                    this.search_hits.clear();
+                    this.search_sel = None;
+                    this.hit_preview = None;
+                    cx.notify();
+                })));
+            let pane: Option<AnyElement> = sel.and_then(|i| self.search_hits.get(i)).map(|hit| {
+                let body: AnyElement = match &self.hit_preview {
+                    None if hit.is_dir => div().text_color(t.muted).child(tx("폴더입니다")).into_any_element(),
+                    None => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+                    Some((path, preview::Preview::Image)) => img(path.clone()).max_w(px(320.)).max_h(px(230.)).into_any_element(),
+                    Some((_, preview::Preview::Pdf(png, _, _))) => img(png.clone()).max_w(px(320.)).max_h(px(230.)).into_any_element(),
+                    Some((_, preview::Preview::Text(text))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
+                    Some((_, preview::Preview::None(msg))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
+                };
+                div()
+                    .w(px(340.))
+                    .flex_none()
+                    .h_full()
+                    .p_2()
+                    .overflow_hidden()
+                    .border_l_1()
+                    .border_color(t.border)
+                    .child(body)
+                    .into_any_element()
+            });
             Some(
                 div()
-                    .id("searchresults")
-                    .max_h(px(260.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .bg(t.menu_bg)
                     .border_1()
                     .border_color(t.border)
-                    .children(hits)
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .h(px(260.))
+                            .child(div().id("searchresults").flex_1().min_w(px(0.)).h_full().overflow_y_scroll().flex().flex_col().children(hits))
+                            .children(pane),
+                    )
                     .into_any_element(),
             )
         };
@@ -2201,6 +2371,9 @@ fn main() {
                         watch: watch::Watch::new(),
                         places: quick_places(),
                         search_hits: vec![],
+                        search_sel: None,
+                        hit_preview: None,
+                        hit_ticket: 0,
                         indexing: indexing::Indexing::new(
                             home.clone(),
                             settings::settings_path().with_file_name(index_cache::CACHE_FILE_NAME),
