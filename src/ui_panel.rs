@@ -417,7 +417,8 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .bg(t.panel_bg)
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
             // 탐색기처럼: 같은 드라이브면 이동, 다른 드라이브면 복사. Ctrl은 복사, Shift는 이동.
-            if drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() {
+            // 두 번 눌러 연 그 누름에서 시작한 끌기는 놓아도 옮기지 않는다.
+            if this.opened_by_press || drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() {
                 return;
             }
             let dest = this.panels[idx].path().clone();
@@ -532,6 +533,7 @@ impl App {
             let date_text = if shown.date { fmt_date(entry.modified) } else { String::new() };
             let kind_text = if shown.kind { winicons::type_name(&winicons::Kind::of(&entry.name, entry.is_dir)) } else { String::new() };
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
+            let pressed = full.clone();
             let drag = DragPaths {
                 paths: if panel.archive_inner().is_some() {
                     vec![]
@@ -576,8 +578,24 @@ impl App {
                         ClickEvent::Mouse(m) => (m.up.click_count, m.up.modifiers),
                         _ => (1, Modifiers::default()),
                     };
+                    // 그냥 두 번 누르기는 누를 때 이미 처리했다.
+                    if this.opened_by_press || (count >= 2 && !mods.control && !mods.shift) {
+                        return;
+                    }
                     this.click(idx, i, count, mods, cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let same = this.last_press.as_ref() == Some(&pressed);
+                        this.last_press = Some(pressed.clone());
+                        this.opened_by_press = press_opens(event.click_count, event.modifiers, same);
+                        if this.opened_by_press {
+                            this.click(idx, i, event.click_count, event.modifiers, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {

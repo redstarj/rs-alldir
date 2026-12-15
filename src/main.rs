@@ -315,6 +315,10 @@ struct App {
     path_popup: Option<(usize, Point<Pixels>)>,
     /// 바깥 누름으로 닫은 ▼ 목록: (패널, 누른 자리).
     popup_closed: Option<(usize, Point<Pixels>)>,
+    /// 마지막으로 왼쪽 버튼을 누른 항목. 두 번 누르기가 같은 항목인지 본다.
+    last_press: Option<PathBuf>,
+    /// 이번 누름으로 이미 열었다. 뗄 때의 클릭과 그 누름에서 시작한 끌기는 무시한다.
+    opened_by_press: bool,
     clipboard: Vec<PathBuf>,
     clipboard_cut: bool,
     preview_cache: Option<(String, preview::Preview)>,
@@ -2009,6 +2013,12 @@ impl Render for App {
     }
 }
 
+/// 왼쪽 버튼을 누르는 순간 열지. 떼는 순간까지 기다리면 그 사이에 손이 2px만 움직여도
+/// GPUI가 끌기로 보고 클릭을 버려, 터치나 원격 접속에서는 폴더가 잘 열리지 않는다.
+fn press_opens(count: usize, mods: Modifiers, same_item: bool) -> bool {
+    count == 2 && same_item && !mods.control && !mods.shift
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // NTFS 색인 도우미 모드 (관리자 권한으로 다시 실행됨)
@@ -2089,6 +2099,8 @@ fn main() {
                         context_blank: false,
                         path_popup: None,
                         popup_closed: None,
+                        last_press: None,
+                        opened_by_press: false,
                         clipboard: vec![],
                         clipboard_cut: false,
                         preview_cache: None,
@@ -2258,5 +2270,24 @@ mod column_tests {
         // 2026-12-14 20:00 UTC에 9시간을 더하면 다음 날 05:00이다.
         assert_eq!(fmt_local(1_797_278_400 + 9 * 3600), "2026-12-15 05:00");
         assert_eq!(fmt_local(0), "1970-01-01 00:00");
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::press_opens;
+    use gpui::Modifiers;
+
+    #[test]
+    fn second_press_on_the_same_item_opens_it() {
+        let plain = Modifiers::default();
+        assert!(press_opens(2, plain, true));
+        assert!(!press_opens(1, plain, true));
+        // 손가락을 여러 번 두드려 3, 4가 되어도 안쪽 폴더로 연달아 들어가지 않는다.
+        assert!(!press_opens(3, plain, true));
+        // 첫 번째 누름이 다른 항목이었으면 (".."를 두 번 두드린 뒤 등) 열지 않는다.
+        assert!(!press_opens(2, plain, false));
+        assert!(!press_opens(2, Modifiers { control: true, ..plain }, true));
+        assert!(!press_opens(2, Modifiers { shift: true, ..plain }, true));
     }
 }
