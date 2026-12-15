@@ -41,6 +41,8 @@ Keep `pdfium.dll` in the same folder as the program. The program is not code-sig
 Press **Ctrl+F** and type a name. Your user folder is always indexed; Settings → Search adds drives and excluded folders.
 The index limit is set there too (1.5 million by default).
 
+**Ctrl+Shift+F** (or "Search window" on the search row) opens a separate search window. Combine kinds such as images, documents and archives with drives, sort by name, path, size or date, and preview pictures, PDFs, text and Word, Excel, PowerPoint and Hangul documents (old formats too) on the right.
+
 | Input | Meaning |
 |---|---|
 | `invoice` | Names containing "invoice" (not case-sensitive) |
@@ -75,7 +77,7 @@ Shortcuts can be changed in Settings.
 ## Coming from 0.17.1
 
 The normal build uses the same settings folder and takes over your settings on the first run.
-Not there yet: graphics mode choice (OpenGL, Vulkan), the "This PC" view, the separate search window, "follow system" theme, adding translation files, a program icon.
+Not there yet: graphics mode choice (OpenGL, Vulkan), dragging files out to Explorer, adding translation files, a program icon.
 The earlier source is on the [`dev-0.17` branch](https://github.com/redstarj/rs-alldir/tree/dev-0.17).
 
 ## Build

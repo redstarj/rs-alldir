@@ -2,7 +2,7 @@
 
 [한국어](CHANGELOG.md) | **English**
 
-## 0.20.0 (in development)
+## 0.20.0 (2026-12-16)
 
 New
 - Search window: opens apart from the main window (Ctrl+Shift+F or the "Search window" button on the search row). Stack type filters (images, documents, archives, video, music, programs, folders) and drive filters on top of the name query; several types can be on at once. Click the Name, Path, Size and Date modified columns to sort; buttons open the item, show it in the main window, or show it in Explorer. The index must be on
@@ -11,7 +11,7 @@ New
 - Menu cleanup: the top menus are split into groups with separators. "About" is removed from Help because Settings already has "About and updates"; "Shortcuts" opens the shortcut page in Settings. "Drag out to Explorer", which did nothing, is removed. "Windows menu" became "More Windows menu items" and sits at the bottom. "Add files to zip" became "Add selected files to an existing zip"
 - The context-menu preview in Settings now looks like the real right-click menu (with separators) and can switch between file and archive
 
-## 0.19.1 (in development)
+## 0.19.1 (2026-12-15)
 
 New
 - "This PC" view: shown at startup and when going up from a drive root. Known folders and drives with free and total size at a glance
