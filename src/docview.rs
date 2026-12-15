@@ -45,13 +45,42 @@ fn kind_of(path: &Path) -> Option<Kind> {
 /// 문서 형식이면 글을 뽑아 돌려준다. 문서 형식이 아니면 None.
 pub fn extract(path: &Path) -> Option<Result<String, String>> {
     let kind = kind_of(path)?;
-    if kind == Kind::Legacy {
-        return Some(Err(tx("옛 형식(doc, xls, ppt, hwp)은 아직 미리볼 수 없습니다. 열기로 여세요.").into()));
-    }
     if std::fs::metadata(path).map(|m| m.len() > MAX_FILE).unwrap_or(false) {
         return Some(Err(tx("문서가 커서 미리볼 수 없습니다").into()));
     }
+    if kind == Kind::Legacy {
+        // 확장자는 옛것인데 속은 zip(새 형식)인 파일이 흔하다. 속을 보고 읽는다.
+        if let Some(kind) = sniff_zip(path) {
+            return Some(read(path, kind).map_err(|e| tf!("문서를 읽지 못했습니다: {e}"; e)));
+        }
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        return Some(crate::legacy::read(path, &ext).map(finish));
+    }
     Some(read(path, kind).map_err(|e| tf!("문서를 읽지 못했습니다: {e}"; e)))
+}
+
+/// 파일이 zip이면 안에 든 부분으로 문서 종류를 알아낸다.
+fn sniff_zip(path: &Path) -> Option<Kind> {
+    let mut head = [0u8; 2];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head != b"PK" {
+        return None;
+    }
+    let zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let has = |name: &str| zip.file_names().any(|n| n == name);
+    if has("word/document.xml") {
+        Some(Kind::Word)
+    } else if has("xl/workbook.xml") {
+        Some(Kind::Sheet)
+    } else if zip.file_names().any(|n| n.starts_with("ppt/slides/")) {
+        Some(Kind::Slides)
+    } else if zip.file_names().any(|n| n.starts_with("Contents/section")) {
+        Some(Kind::Hwpx)
+    } else if has("content.xml") {
+        Some(Kind::Odf)
+    } else {
+        None
+    }
 }
 
 fn read(path: &Path, kind: Kind) -> Result<String, String> {

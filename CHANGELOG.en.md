@@ -7,7 +7,9 @@
 New
 - Search window: opens apart from the main window (Ctrl+Shift+F or the "Search window" button on the search row). Stack type filters (images, documents, archives, video, music, programs, folders) and drive filters on top of the name query; several types can be on at once. Click the Name, Path, Size and Date modified columns to sort; buttons open the item, show it in the main window, or show it in Explorer. The index must be on
 - Preview pane in the search window: images, PDFs (with page turning) and text files show as you select them; the "Preview" button toggles it. Word, Excel and Hangul documents are read too (below)
-- Document viewing: text and tables of Word (docx), Excel (xlsx), PowerPoint (pptx), Hangul (hwpx) and OpenDocument (odt, ods, odp) files show in the preview, also in the main window preview. Old formats (doc, xls, ppt, hwp) are not readable yet, and formatting, pictures and Excel date formats are not shown
+- Document viewing: text and tables of Word (docx), Excel (xlsx), PowerPoint (pptx), Hangul (hwpx) and OpenDocument (odt, ods, odp) files show in the preview, also in the main window preview. Old formats are read too: Word (doc), Excel (xls), PowerPoint (ppt) and Hangul 5.x (hwp), including files with an old extension that really hold a new format. Password-protected documents and Hangul distribution documents cannot be read, and formatting, pictures and Excel date formats are not shown
+- Menu cleanup: the top menus are split into groups with separators. "About" is removed from Help because Settings already has "About and updates"; "Shortcuts" opens the shortcut page in Settings. "Drag out to Explorer", which did nothing, is removed. "Windows menu" became "More Windows menu items" and sits at the bottom. "Add files to zip" became "Add selected files to an existing zip"
+- The context-menu preview in Settings now looks like the real right-click menu (with separators) and can switch between file and archive
 
 ## 0.19.1 (in development)
 

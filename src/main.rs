@@ -44,6 +44,7 @@ mod usn;
 mod ui_settings;
 mod winicons;
 mod docview;
+mod legacy;
 mod editor;
 mod editor_window;
 mod textfile;
@@ -341,6 +342,8 @@ struct App {
     focus: FocusHandle,
     weak: Option<WeakEntity<App>>,
     open_menu: Option<usize>,
+    /// 설정의 바로 가기 메뉴 미리보기가 보여 줄 상황: 0 파일, 1 압축 파일.
+    ctx_scene: usize,
     context_menu: Option<(f32, f32)>,
     /// 우클릭 메뉴가 빈 곳에서 열렸는지.
     context_blank: bool,
@@ -929,10 +932,11 @@ impl App {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.status = tx("경로 복사 완료").into();
             }
+            // 단축키 안내는 설정의 단축키 쪽에 있다.
             "help" => {
-                self.status = tx("방향키 이동 · Enter 열기 · Tab 패널 · F2 이름변경 · F5/F6 복사/이동 · Ctrl+C/X/V · Delete 휴지통 · Shift+Delete 영구삭제 · Ctrl+F 검색 · Ctrl+L 경로").into()
+                self.show_settings = true;
+                self.settings_page = 7;
             }
-            "about" => self.status = format!("R.S AllDir {}", updating::VERSION),
             "undo" => self.undo_last(),
             "batch_rename" => {
                 if self.panels[a].selected_paths().len() < 1 { self.status = tx("이름을 바꿀 파일을 선택하세요").into(); }
@@ -946,24 +950,6 @@ impl App {
             }
             "properties" => { if let Some(sh) = &self.shell { sh.properties(self.panels[a].selected_paths()); } }
             "open_with" => { if let (Some(sh), Some(path)) = (&self.shell, self.panels[a].selected_paths().into_iter().next()) { sh.open_with(path); } }
-            "drag_out" => {
-                let paths = self.panels[a].selected_paths();
-                let hwnd = tray::main_window().unwrap_or(0);
-                // 끌기는 자체 메시지 반복을 돌린다. 앱 상태를 빌린 채 부르면 꺼지므로
-                // 이 처리가 끝난 뒤 화면 스레드에서 부른다.
-                cx.spawn(async move |this, cx| {
-                    let end = shell::drag_out(hwnd, &paths, shell::DragEffect::Any);
-                    let _ = this.update(cx, |this: &mut App, cx| {
-                        match end {
-                            shell::DragEnd::Dropped(_) => { this.status = tx("탐색기로 끌어내기 완료").into(); this.refresh_all(); }
-                            shell::DragEnd::Cancelled => this.status = tx("끌어내기 취소").into(),
-                            shell::DragEnd::Returned => this.status = tx("창 안으로 돌아옴").into(),
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
             "compare_preview" => { self.settings.compare_preview = !self.settings.compare_preview; self.save_settings(); }
             // 빈 곳의 우클릭 메뉴: 대상은 패널의 폴더다.
             "new_text" => {
@@ -1575,27 +1561,12 @@ fn columns(panel_width: f32, wanted: Columns) -> Columns {
 
 impl App {
     fn context_items(&self) -> Vec<(&'static str, &'static str)> {
-        let mut items: Vec<(&'static str, &'static str)> = theme::CONTEXT_ITEMS
-            .iter()
-            .copied()
-            .filter(|(_, id)| !self.settings.context_hidden.iter().any(|h| h == id))
-            .collect();
         let panel = &self.panels[self.active];
         let selected = panel.selected_paths();
-        let has_archive = panel.archive_inner().is_some() || selected.iter().any(|p| archive::is_archive(p));
+        let in_archive = panel.archive_inner().is_some();
+        let has_archive = in_archive || selected.iter().any(|p| archive::is_archive(p));
         let has_file = selected.iter().any(|p| !p.is_dir());
-        items.retain(|(_, id)| match *id {
-            "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
-            "zip_add" => has_file,
-            "edit" => has_file && panel.archive_inner().is_none(),
-            _ => true,
-        });
-        if !self.settings.context_order.is_empty() {
-            items.sort_by_key(|(_, id)| {
-                self.settings.context_order.iter().position(|x| x == id).unwrap_or(usize::MAX)
-            });
-        }
-        items
+        self.context_entries(has_file, has_archive, in_archive)
     }
 }
 
@@ -1679,6 +1650,9 @@ impl Render for App {
                 .enumerate()
                 .map(|(ii, (label, id))| {
                     let id = *id;
+                    if id.is_empty() {
+                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                    }
                     div()
                         .id(("menuitem", mi * 100 + ii))
                         .px_3()
@@ -1724,7 +1698,7 @@ impl Render for App {
                 list.extend([("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", "")]);
                 list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
                 if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴", "folder_shell_menu")]);
+                    list.extend([("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
                 }
                 list
             } else {
@@ -2208,6 +2182,7 @@ fn main() {
                         focus,
                         weak: None,
                         open_menu: None,
+                        ctx_scene: 0,
                         context_menu: None,
                         context_blank: false,
                         path_popup: None,

@@ -265,7 +265,7 @@ impl App {
                     .flex_row()
                     .gap_4()
                     .child(self.settings_scroll(cards))
-                    .child(self.context_preview())
+                    .child(self.context_preview(cx))
                     .into_any_element()
             } else {
                 self.settings_scroll(cards)
@@ -347,41 +347,54 @@ impl App {
             .into_any_element()
     }
 
-    /// 바로 가기 메뉴 설정의 오른쪽: 지금 설정대로 파일을 우클릭하면 나올 메뉴.
-    fn context_preview(&self) -> AnyElement {
+    /// 바로 가기 메뉴 설정의 오른쪽: 지금 설정대로 우클릭하면 나올 메뉴를 실제와 같은 모양으로 보여 준다.
+    fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
+        let archive = self.ctx_scene == 1;
         let items: Vec<AnyElement> = self
-            .ordered_context_items()
+            .context_entries(true, archive, false)
             .into_iter()
-            // 압축 파일에서만 나오는 항목은 파일을 골랐을 때의 모양에서 뺀다.
-            .filter(|(_, id)| !self.settings.context_hidden.iter().any(|h| h == id) && !id.starts_with("zip_extract"))
-            .map(|(label, _)| div().px_3().py(px(3.)).child(tx(label)).into_any_element())
+            .map(|(label, id)| {
+                if id.is_empty() {
+                    return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                }
+                div().px_3().py(px(3.)).rounded(px(6.)).child(tx(label)).into_any_element()
+            })
             .collect();
+        let tabs = choices(
+            t,
+            [(0, tx("파일")), (1, tx("압축 파일"))].map(|(n, label)| (label.to_string(), self.ctx_scene == n, format!("ctx_scene:{n}"))).to_vec(),
+            cx,
+        );
         div()
-            .w(px(290.))
+            .w(px(300.))
             .flex_shrink_0()
             .min_h(px(0.))
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(div().px_1().text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 파일을 우클릭했을 때")))
+            .child(div().px_1().text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("우클릭하면 이렇게 나옵니다")))
+            .child(tabs)
             .child(
                 div()
                     .id("ctxpreview")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .p_1()
-                    .rounded(px(10.))
-                    .bg(t.menu_bg)
-                    .border_1()
-                    .border_color(t.border)
-                    .shadow_lg()
-                    .children(items),
+                    .child(
+                        div()
+                            .min_w(px(220.))
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .rounded(px(10.))
+                            .bg(t.menu_bg)
+                            .border_1()
+                            .border_color(t.border)
+                            .shadow_lg()
+                            .children(items),
+                    ),
             )
-            .child(div().px_1().text_size(px(12.)).text_color(t.muted).child(tx("압축 파일을 골랐을 때만 나오는 항목은 여기서 뺐습니다")))
             .into_any_element()
     }
 
@@ -569,7 +582,7 @@ impl App {
                 vec![card(&t, tx("검색할 곳"), places), card(&t, tx("색인"), index), card(&t, tx("검색에서 뺄 폴더"), excluded)]
             }
             MENU_PAGE => {
-                let mut items: Vec<Item> = vec![note(&t, tx("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽에서 실제 모양을 바로 볼 수 있습니다."))];
+                let mut items: Vec<Item> = vec![note(&t, tx("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다. Windows 메뉴 더 보기는 항상 맨 아래입니다."))];
                 for (label, id) in self.ordered_context_items() {
                     let shown = !s.context_hidden.iter().any(|h| h == id);
                     items.push(row(
@@ -581,8 +594,7 @@ impl App {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(button(&t, "▲", &format!("ctx_up:{id}"), cx))
-                            .child(button(&t, "▼", &format!("ctx_down:{id}"), cx))
+                            .when(id != "shell_menu", |d| d.child(button(&t, "▲", &format!("ctx_up:{id}"), cx)).child(button(&t, "▼", &format!("ctx_down:{id}"), cx)))
                             .child(switch(&t, format!("ctx_hide:{id}"), shown, cx))
                             .into_any_element(),
                     ));
@@ -690,13 +702,42 @@ impl App {
         }
     }
 
-    /// 우클릭 메뉴 항목을 저장한 순서대로.
+    /// 우클릭 메뉴 항목을 저장한 순서대로. Windows 기본 메뉴는 늘 맨 아래다.
     pub(crate) fn ordered_context_items(&self) -> Vec<(&'static str, &'static str)> {
         let mut items = theme::CONTEXT_ITEMS.to_vec();
         if !self.settings.context_order.is_empty() {
             items.sort_by_key(|(_, id)| self.settings.context_order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         }
+        items.sort_by_key(|(_, id)| *id == "shell_menu");
         items
+    }
+
+    /// 파일을 우클릭했을 때 실제로 나오는 줄. 감춘 항목과 상황에 맞지 않는 항목을 빼고,
+    /// 묶음이 바뀌는 곳에 구분선(빈 글)을 넣는다. 설정의 미리보기도 같은 함수를 쓴다.
+    pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
+        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut last: Option<u8> = None;
+        for (label, id) in self.ordered_context_items() {
+            if self.settings.context_hidden.iter().any(|h| h == id) {
+                continue;
+            }
+            let fits = match id {
+                "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
+                "zip_add" => has_file,
+                "edit" => has_file && !in_archive,
+                _ => true,
+            };
+            if !fits {
+                continue;
+            }
+            let group = theme::context_group(id);
+            if last.is_some_and(|g| g != group) {
+                out.push(("", ""));
+            }
+            last = Some(group);
+            out.push((label, id));
+        }
+        out
     }
 
     pub(crate) fn setting_action(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -825,6 +866,8 @@ impl App {
                         self.indexing.toggle_drive(PathBuf::from(drive));
                     } else if let Some(rule) = id.strip_prefix("unexclude:") {
                         self.indexing.toggle_excluded(rule.to_string());
+                    } else if let Some(n) = id.strip_prefix("ctx_scene:") {
+                        self.ctx_scene = n.parse().unwrap_or(0);
                     } else if let Some(item) = id.strip_prefix("ctx_hide:") {
                         if let Some(pos) = self.settings.context_hidden.iter().position(|x| x == item) {
                             self.settings.context_hidden.remove(pos);

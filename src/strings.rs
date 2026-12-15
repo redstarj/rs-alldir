@@ -2,6 +2,15 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("옛 형식 문서의 구조를 읽지 못했습니다", "Could not read the structure of this old-format document", "旧形式ドキュメントの構造を読めませんでした", "无法读取此旧格式文档的结构"),
+    ("옛 형식 문서가 아닙니다", "Not an old-format document", "旧形式のドキュメントではありません", "不是旧格式文档"),
+    ("암호가 걸린 문서는 미리볼 수 없습니다", "Password-protected documents cannot be previewed", "パスワード付きドキュメントはプレビューできません", "无法预览有密码的文档"),
+    ("(배포용 문서라 앞부분만 보입니다)", "(Distribution document: only the beginning is shown)", "(配布用ドキュメントのため冒頭のみ表示)", "(分发用文档,仅显示开头部分)"),
+    ("배포용 문서는 미리볼 수 없습니다", "Distribution documents cannot be previewed", "配布用ドキュメントはプレビューできません", "无法预览分发用文档"),
+    ("Windows 메뉴 더 보기", "More Windows menu items", "Windows のメニューをもっと見る", "更多 Windows 菜单项"),
+    ("선택한 파일을 기존 zip에 넣기…", "Add selected files to an existing zip…", "選択したファイルを既存の zip に追加…", "将所选文件添加到现有 zip…"),
+    ("우클릭하면 이렇게 나옵니다", "This is what a right-click shows", "右クリックするとこう表示されます", "右键单击时显示如下"),
+    ("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다. Windows 메뉴 더 보기는 항상 맨 아래입니다.", "Use the up/down buttons to reorder and the switch to hide. The right side is what a right-click really shows. More Windows menu items is always last.", "上下ボタンで順序を変え、スイッチで隠します。右側が右クリック時の実際の表示です。「Windows のメニューをもっと見る」は常に最下部です。", "用上下按钮调整顺序,用开关隐藏。右侧是右键单击时的实际样子。“更多 Windows 菜单项”始终在最下面。"),
     ("옛 형식(doc, xls, ppt, hwp)은 아직 미리볼 수 없습니다. 열기로 여세요.", "Old formats (doc, xls, ppt, hwp) cannot be previewed yet. Use Open.", "旧形式(doc, xls, ppt, hwp)はまだプレビューできません。「開く」で開いてください。", "旧格式(doc、xls、ppt、hwp)暂不支持预览。请使用“打开”。"),
     ("문서가 커서 미리볼 수 없습니다", "The document is too large to preview", "ドキュメントが大きすぎてプレビューできません", "文档太大,无法预览"),
     ("문서를 읽지 못했습니다: {e}", "Could not read the document: {e}", "ドキュメントを読めませんでした: {e}", "无法读取文档: {e}"),

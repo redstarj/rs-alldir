@@ -161,6 +161,7 @@ impl Theme {
 }
 
 /// 메뉴 구성도 데이터로 분리 — 나중에 설정 파일/테마에서 바꿀 수 있게.
+/// 라벨이 빈 항목은 구분선이다.
 pub struct MenuDef {
     pub title: &'static str,
     pub items: &'static [(&'static str, &'static str)], // (라벨, 액션 id)
@@ -174,17 +175,21 @@ pub const MENUS: &[MenuDef] = &[
             ("새 폴더 (Ctrl+N)", "new_folder"),
             ("새 탭 (Ctrl+T)", "new_tab"),
             ("탭 닫기 (Ctrl+W)", "close_tab"),
+            ("", ""),
             ("이름 변경 (F2)", "rename"),
             ("일괄 이름 변경 (Ctrl+F2)", "batch_rename"),
+            ("삭제 (Delete)", "delete"),
             ("되돌리기 (Ctrl+Z)", "undo"),
+            ("", ""),
             ("zip으로 압축", "zip_create"),
             ("여기에 압축 풀기", "zip_extract"),
             ("이름 폴더에 압축 풀기", "zip_extract_folder"),
             ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
-            ("zip에 파일 넣기…", "zip_add"),
+            ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+            ("", ""),
             ("즐겨찾기에 추가", "fav_add"),
             ("탐색기에서 위치 열기", "reveal"),
-            ("삭제 (Delete)", "delete"),
+            ("", ""),
             ("종료", "quit"),
         ],
     },
@@ -195,50 +200,59 @@ pub const MENUS: &[MenuDef] = &[
             ("잘라내기 (Ctrl+X)", "cut"),
             ("붙여넣기 (Ctrl+V)", "paste"),
             ("모두 선택 (Ctrl+A)", "select_all"),
+            ("", ""),
             ("반대 패널로 복사 (F5)", "copy_other"),
             ("반대 패널로 이동 (F6)", "move_other"),
+            ("", ""),
             ("경로 복사", "copy_path"),
-            ("Windows 메뉴", "shell_menu"),
-            ("속성", "properties"),
             ("연결 프로그램", "open_with"),
-            ("탐색기로 끌어내기", "drag_out"),
+            ("속성", "properties"),
+            ("", ""),
+            ("Windows 메뉴 더 보기", "shell_menu"),
         ],
     },
     MenuDef {
         title: "보기",
         items: &[
             ("새로 고침 (Ctrl+R)", "refresh"),
+            ("", ""),
             ("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview"),
             ("미리보기 위치 바꾸기", "preview_side"),
             ("비교 미리보기", "compare_preview"),
+            ("", ""),
             ("숨김 파일 표시", "toggle_hidden"),
+            ("보기: 목록/격자", "toggle_view"),
+            ("", ""),
             ("패널 수 1", "panels_1"),
             ("패널 수 2", "panels_2"),
             ("패널 수 3", "panels_3"),
             ("패널 수 4", "panels_4"),
+            ("패널 전환 (Tab)", "switch_panel"),
+            ("", ""),
             ("정렬: 이름", "sort_name"),
             ("정렬: 크기", "sort_size"),
             ("정렬: 수정일", "sort_date"),
             ("정렬: 종류", "sort_ext"),
-            ("보기: 목록/격자", "toggle_view"),
-            ("패널 전환 (Tab)", "switch_panel"),
         ],
     },
     MenuDef {
         title: "설정",
         items: &[
             ("설정 열기", "settings"),
+            ("", ""),
             ("테마: 어둡게", "theme_dark"),
             ("테마: 밝게", "theme_light"),
+            ("", ""),
             ("NTFS 빠른 색인 다시 만들기", "ntfs_index"),
         ],
     },
     MenuDef {
         title: "도움말",
-        items: &[("단축키 안내", "help"), ("정보", "about")],
+        items: &[("단축키 안내", "help")],
     },
 ];
 
+/// 바로 가기 메뉴의 기본 항목과 순서. 묶음이 바뀌는 곳마다 구분선이 들어간다.
 pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("열기 (Enter)", "open"),
     ("편집 (F4)", "edit"),
@@ -251,17 +265,28 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("여기에 압축 풀기", "zip_extract"),
     ("이름 폴더에 압축 풀기", "zip_extract_folder"),
     ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
-    ("zip에 파일 넣기…", "zip_add"),
+    ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
     ("즐겨찾기에 추가", "fav_add"),
     ("탐색기에서 위치 열기", "reveal"),
     ("경로 복사", "copy_path"),
-    ("이름 변경 (F2)", "rename"),
     ("새 폴더 (Ctrl+N)", "new_folder"),
-    ("삭제 (Delete)", "delete"),
+    ("이름 변경 (F2)", "rename"),
     ("일괄 이름 변경", "batch_rename"),
     ("되돌리기", "undo"),
-    ("Windows 메뉴", "shell_menu"),
-    ("속성", "properties"),
+    ("삭제 (Delete)", "delete"),
     ("연결 프로그램", "open_with"),
-    ("탐색기로 끌어내기", "drag_out"),
+    ("속성", "properties"),
+    ("Windows 메뉴 더 보기", "shell_menu"),
 ];
+
+/// 바로 가기 메뉴 항목이 속한 묶음. 이웃한 두 항목의 묶음이 다르면 사이에 구분선을 긋는다.
+pub fn context_group(id: &str) -> u8 {
+    match id {
+        "open" | "edit" => 0,
+        "copy" | "cut" | "paste" | "copy_other" | "move_other" => 1,
+        "zip_create" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => 2,
+        "fav_add" | "reveal" | "copy_path" => 3,
+        "new_folder" | "rename" | "batch_rename" | "undo" | "delete" => 4,
+        _ => 5,
+    }
+}

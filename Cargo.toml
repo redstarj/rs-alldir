@@ -18,6 +18,8 @@ zip = { version = "2", default-features = false, features = ["deflate", "aes-cry
 encoding_rs = "0.8"
 # 문서 열람(docview.rs): 워드·엑셀·파워포인트·한글(hwpx)의 XML을 읽는다.
 roxmltree = "0.21"
+# 한글(hwp) 본문의 압축을 푼다 (zip이 이미 쓰는 라이브러리).
+flate2 = "1"
 # 7z/cb7 읽기 (순수 Rust, AES-256 암호·헤더 암호화 지원).
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256"] }
 trash = "5"

@@ -4761,6 +4761,7 @@ version = "0.20.0"
 dependencies = [
  "dirs",
  "encoding_rs",
+ "flate2",
  "gpui",
  "gpui-component",
  "gpui_platform",
