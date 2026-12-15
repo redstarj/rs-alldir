@@ -2,7 +2,7 @@
 
 [한국어](CHANGELOG.md) | **English**
 
-## 0.21.1 (in development)
+## 0.21.1 (2026-12-16)
 
 New
 - Search is now a centered overlay that does not push the screen. Scope (this folder / all), kind chips, results and a preview pane are in one place. Ctrl+F searches this folder, Ctrl+Shift+F searches all (index); Tab switches scope and Esc closes. "Open in big window" still opens the separate search window
