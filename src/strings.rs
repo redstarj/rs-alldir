@@ -2,6 +2,16 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("이 폴더", "This folder", "このフォルダー", "此文件夹"),
+    ("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요", "The index is off or empty, so full search is unavailable. Turn it on in Settings → Search", "インデックスがオフか空のため、全体検索は使えません。設定 → 検索でオンにしてください", "索引已关闭或为空,无法使用全局搜索。请在设置 → 搜索中开启"),
+    ("찾는 중…", "Searching…", "検索中…", "搜索中…"),
+    ("결과를 고르면 여기에 미리보기가 보입니다", "Pick a result to preview it here", "結果を選ぶとここにプレビューが表示されます", "选择结果后在此预览"),
+    ("범위", "Scope", "範囲", "范围"),
+    ("큰 창으로 열기", "Open in big window", "大きなウィンドウで開く", "在大窗口中打开"),
+    ("전체(색인)", "All (index)", "全体(インデックス)", "全部(索引)"),
+    ("↑↓ 고르기 · Enter 위치로 이동 · 두 번 누르기 같음 · Tab 범위 바꾸기 · Esc 닫기", "↑↓ choose · Enter go to location (double-click too) · Tab switch scope · Esc close", "↑↓ 選択 · Enter でその場所へ(ダブルクリックも同じ) · Tab 範囲切替 · Esc 閉じる", "↑↓ 选择 · Enter 转到位置(双击相同) · Tab 切换范围 · Esc 关闭"),
+    ("🔍 이 폴더에서 찾기…", "🔍 Find in this folder…", "🔍 このフォルダーで検索…", "🔍 在此文件夹中查找…"),
+    ("🔎 전체 검색", "🔎 Full search", "🔎 全体検索", "🔎 全局搜索"),
     ("'{query}' 이 폴더 검색 결과 {}개", "'{query}': {} results in this folder", "「{query}」このフォルダーの検索結果 {}件", "“{query}”在此文件夹的搜索结果 {} 个"),
     ("이 위치에서는 찾을 수 없습니다. 전체 검색 창을 쓰세요", "Cannot search here. Use the full search window", "この場所では検索できません。全体検索ウィンドウを使ってください", "无法在此处搜索。请使用全局搜索窗口"),
     ("'{text}' 이 폴더에서 찾는 중…", "Searching this folder for '{text}'…", "このフォルダーで「{text}」を検索中…", "正在此文件夹中搜索“{text}”…"),

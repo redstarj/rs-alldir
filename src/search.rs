@@ -44,3 +44,38 @@ pub fn search_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHi
     }
     hits
 }
+
+/// `search_walk`에 종류 조건을 더한 것. 이름 조건이 비어 있어도 종류만으로 찾는다 (둘 다 비면 아무것도 찾지 않는다).
+pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize) -> Vec<SearchHit> {
+    let q = crate::query::Query::new(query);
+    if q.is_empty() && kinds == 0 {
+        return Vec::new();
+    }
+    let want_folders = kinds & crate::kinds::Kind::Folder.bit() != 0;
+    let mut hits = Vec::new();
+    let mut stack: Vec<PathBuf> = roots.to_vec();
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if hits.len() >= limit || visited > 300_000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.filter_map(|e| e.ok()) {
+            visited += 1;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let is_dir = path.is_dir();
+            let kind_ok = kinds == 0 || (is_dir && want_folders) || (!is_dir && crate::kinds::name_in(kinds, &name));
+            if kind_ok && (q.is_empty() || q.matches(&name)) {
+                hits.push(SearchHit { path: path.clone(), is_dir });
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+            if is_dir {
+                stack.push(path);
+            }
+        }
+    }
+    hits
+}
