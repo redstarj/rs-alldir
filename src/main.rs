@@ -314,6 +314,8 @@ enum InputMode {
     ZipName,
     Password,
     BatchRename,
+    /// 설정창의 "설정 찾기".
+    SettingsFind,
 }
 
 #[derive(Clone)]
@@ -373,6 +375,7 @@ struct App {
     confirm_delete: Option<(Vec<PathBuf>, bool)>,
     show_settings: bool,
     settings_page: usize,
+    theme_checked: std::time::Instant,
     tray_rx: Option<Receiver<tray::Event>>,
     quit_requested: bool,
     keymap: keymap::Keymap,
@@ -447,11 +450,25 @@ impl App {
         self.settings.save();
     }
     fn apply_theme(&mut self) {
-        self.theme = if self.settings.theme == "light" {
-            Theme::light()
-        } else {
-            Theme::load()
+        let light = match self.settings.theme.as_str() {
+            "light" => true,
+            "system" => theme::system_prefers_light(),
+            _ => false,
         };
+        let base = if light { Theme::light() } else { Theme::load() };
+        self.theme = match theme::parse_hex(&self.settings.accent) {
+            Some(color) => base.with_accent(color),
+            None => base,
+        };
+    }
+
+    /// 시작할 때와 새 패널이 처음 열 곳.
+    fn start_path(&self) -> PathBuf {
+        if self.settings.start_in == "home" {
+            std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| mypc::path())
+        } else {
+            mypc::path()
+        }
     }
 
     fn open_entry(&mut self, panel: usize, index: usize) {
@@ -540,7 +557,8 @@ impl App {
             p.anchor = Some(index);
         }
         p.cursor = Some(index);
-        if count >= 2 {
+        let single = self.settings.single_click && count == 1 && !mods.shift && !mods.control;
+        if count >= 2 || single {
             self.open_entry(panel, index);
         } else if let Some(e) = self.panels[panel].entries.get(index) {
             self.status = tf!(
@@ -669,6 +687,15 @@ impl App {
                 winmemory::save(state);
             }
             self.window_saved = self.window_now;
+        }
+        // 테마가 "시스템"이면 Windows 설정이 바뀐 것을 몇 초 안에 따라간다.
+        if self.settings.theme == "system" && self.theme_checked.elapsed() >= std::time::Duration::from_secs(3) {
+            self.theme_checked = std::time::Instant::now();
+            let light = theme::system_prefers_light();
+            if light != (self.theme.name == "light") {
+                self.apply_theme();
+                cx.notify();
+            }
         }
         if self.poll_update(cx) {
             cx.notify();
@@ -975,7 +1002,7 @@ impl App {
         self.settings.panel_count = n;
         self.save_settings();
         while self.panels.len() < n {
-            let mut p = Panel::new(mypc::path());
+            let mut p = Panel::new(self.start_path());
             let (h, s) = (self.show_hidden(), self.sort());
             p.reload(h, &s);
             self.panels.push(p);
@@ -1095,7 +1122,7 @@ impl App {
                 }
                 self.refresh_all();
             }
-            InputMode::None => {}
+            InputMode::None | InputMode::SettingsFind => {}
         }
         self.cancel_input();
         cx.notify();
@@ -1118,6 +1145,8 @@ impl App {
         if self.input_mode != InputMode::None {
             // 글자는 IME·WM_CHAR 경로(EntityInputHandler)로만 들어온다. 여기서 또 넣으면 두 번 들어간다.
             match key {
+                // 설정 찾기는 글자를 칠 때마다 바로 걸러 보이므로 Enter가 할 일이 없다.
+                "enter" if self.input_mode == InputMode::SettingsFind => {}
                 "enter" => self.confirm_input(cx),
                 "escape" => {
                     self.cancel_input();
@@ -1940,7 +1969,7 @@ impl Render for App {
                 .into_any_element()
         });
 
-        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path) {
+        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path | InputMode::SettingsFind) {
             let label = match self.input_mode {
                 InputMode::Search => tx("검색"),
                 InputMode::Rename => tx("이름 변경"),
@@ -1949,7 +1978,7 @@ impl Render for App {
                 InputMode::ZipName => tx("압축 파일 이름"),
                 InputMode::Password => tx("압축 암호"),
                 InputMode::BatchRename => tx("일괄 이름 패턴 {name}_{n}"),
-                InputMode::None => "",
+                InputMode::None | InputMode::SettingsFind => "",
             };
             div()
                 .px_3()
@@ -2030,7 +2059,7 @@ impl Render for App {
             (preview_panel, None)
         };
         let settings_overlay = if self.show_settings {
-            Some(self.render_settings(f32::from(window.viewport_size().height), cx))
+            Some(self.render_settings(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height), cx))
         } else {
             None
         };
@@ -2145,7 +2174,8 @@ fn main() {
                     let home = std::env::var("USERPROFILE")
                         .map(PathBuf::from)
                         .unwrap_or_else(|_| PathBuf::from("."));
-                    let mut panels = vec![Panel::new(mypc::path()), Panel::new(mypc::path())];
+                    let first = if settings.start_in == "home" { home.clone() } else { mypc::path() };
+                    let mut panels = vec![Panel::new(first.clone()), Panel::new(first)];
                     for p in &mut panels {
                         p.reload(settings.show_hidden, &settings.sort);
                     }
@@ -2189,6 +2219,7 @@ fn main() {
                         confirm_delete: None,
                         show_settings: false,
                         settings_page: 0,
+                        theme_checked: std::time::Instant::now(),
                         tray_rx: None,
                         quit_requested: false,
                         keymap: keymap::Keymap::from_pairs(&shortcuts0).0,

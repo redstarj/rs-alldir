@@ -48,6 +48,14 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub global_hotkey: String,
     pub compare_preview: bool,
+    /// 파일 이름 뒤의 확장명을 보일지.
+    pub show_ext: bool,
+    /// 한 번 눌러서 열지(끄면 두 번).
+    pub single_click: bool,
+    /// 처음 열 곳: "pc"(내 PC) 또는 "home"(사용자 폴더).
+    pub start_in: String,
+    /// 강조 색 `RRGGBB`. 비면 테마 기본.
+    pub accent: String,
 }
 
 impl Default for Settings {
@@ -82,6 +90,10 @@ impl Default for Settings {
             close_to_tray: true,
             global_hotkey: "Ctrl+Alt+Space".into(),
             compare_preview: false,
+            show_ext: true,
+            single_click: false,
+            start_in: "pc".into(),
+            accent: String::new(),
         }
     }
 }
@@ -205,6 +217,10 @@ impl Settings {
         line("close_to_tray", bool_text(self.close_to_tray));
         line("global_hotkey", &self.global_hotkey);
         line("compare_preview", bool_text(self.compare_preview));
+        line("show_ext", bool_text(self.show_ext));
+        line("single_click", bool_text(self.single_click));
+        line("start_in", &self.start_in);
+        line("accent", &self.accent);
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
         }
@@ -316,6 +332,10 @@ impl Settings {
                 "close_to_tray" => set_bool(&mut s.close_to_tray, value),
                 "global_hotkey" => s.global_hotkey = value.into(),
                 "compare_preview" => set_bool(&mut s.compare_preview, value),
+                "show_ext" => set_bool(&mut s.show_ext, value),
+                "single_click" => set_bool(&mut s.single_click, value),
+                "start_in" if matches!(value, "pc" | "home") => s.start_in = value.into(),
+                "accent" if value.is_empty() || crate::theme::parse_hex(value).is_some() => s.accent = value.into(),
                 _ => {}
             }
         }
@@ -369,6 +389,10 @@ mod tests {
             close_to_tray: false,
             global_hotkey: "Ctrl+Alt+F".into(),
             compare_preview: true,
+            show_ext: false,
+            single_click: true,
+            start_in: "home".into(),
+            accent: "1f6fcb".into(),
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
     }

@@ -8,6 +8,9 @@ New
 - "This PC" view: shown at startup and when going up from a drive root. Known folders and drives with free and total size at a glance
 - The address bar is now clickable path segments. Click a segment to go there, click the empty part to copy or edit the address, click elsewhere to go back. Right-click shows favorites and drives
 - Ctrl+A, C and X in the address input
+- Settings window rebuilt: icon categories on the left (General, Appearance, Browsing, Tabs and panes, File operations, Search, Context menu, Shortcuts, Integration, About and updates) plus a "Find a setting" box that filters live over every category's names and descriptions
+- The Context menu page now previews the real right-click menu beside the list, so hiding and reordering show at once
+- New settings: theme "Follow system", 8 accent colors, show file extensions, open with a single click, start location (This PC / user folder), open settings folder
 
 Fixed
 - A disconnected network drive made the Search settings page and the address list stall on every redraw

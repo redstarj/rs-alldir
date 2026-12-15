@@ -644,7 +644,15 @@ impl App {
             } else {
                 winicons::Kind::of(&entry.name, entry.is_dir)
             };
-            let shown_name = pc.as_ref().map(|item| item.label.clone()).unwrap_or_else(|| entry.name.clone());
+            let shown_name = match &pc {
+                Some(item) => item.label.clone(),
+                // 확장명을 숨겨도 점으로 시작하는 이름(.gitignore)은 그대로 둔다.
+                None if !self.settings.show_ext && !entry.is_dir => match entry.name.rfind('.') {
+                    Some(dot) if dot > 0 => entry.name[..dot].to_string(),
+                    _ => entry.name.clone(),
+                },
+                None => entry.name.clone(),
+            };
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let pressed = full.clone();
             let drag = DragPaths {

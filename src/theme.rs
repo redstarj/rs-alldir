@@ -24,7 +24,52 @@ pub struct Theme {
     pub danger: Rgba,
 }
 
+/// `RRGGBB`(앞의 #은 있어도 된다)를 색으로.
+pub fn parse_hex(text: &str) -> Option<Rgba> {
+    let hex = text.trim().trim_start_matches('#');
+    (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok()).flatten().map(rgb)
+}
+
+/// Windows 앱 색상 설정이 밝은 쪽인지. 읽지 못하면 어두운 쪽으로 본다.
+pub fn system_prefers_light() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: 출력 자리는 u32 하나이고 크기를 함께 넘긴다.
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut value as *mut u32 as *mut _),
+                Some(&mut size),
+            )
+        };
+        result.is_ok() && value != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 impl Theme {
+    /// 강조 색을 고른 값으로 바꾼다. 어두운 테마의 강조 글자는 조금 밝게 쓴다.
+    pub fn with_accent(mut self, color: Rgba) -> Self {
+        self.selected_bg = color;
+        self.accent = if self.name == "dark" {
+            Rgba { r: color.r + (1.0 - color.r) * 0.3, g: color.g + (1.0 - color.g) * 0.3, b: color.b + (1.0 - color.b) * 0.3, a: 1.0 }
+        } else {
+            color
+        };
+        self
+    }
+
     // 색은 egui판(0.17)의 `apply_style`과 같은 값이다.
     pub fn dark() -> Self {
         Theme {
