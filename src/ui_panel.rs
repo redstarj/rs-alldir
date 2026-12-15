@@ -1,0 +1,607 @@
+//! 패널: 탭, 도구줄, 주소창, 열 머리글, 목록. egui판(0.17)의 panel_ui와 같은 배치.
+
+use super::*;
+
+/// 아이콘 그림. 셸에서 못 가져오면 빈 자리만 둔다.
+pub(crate) fn icon(kind: winicons::Kind, size: f32) -> AnyElement {
+    match winicons::image(kind) {
+        Some(image) => img(image).w(px(size)).h(px(size)).flex_shrink_0().into_any_element(),
+        None => div().w(px(size)).h(px(size)).flex_shrink_0().into_any_element(),
+    }
+}
+
+/// 작은 단추 (×, +, ▼ 등).
+pub(crate) fn small_button(t: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    let hover = t.hover_bg;
+    div()
+        .id(id)
+        .h(px(22.))
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(6.))
+        .bg(t.button_bg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+}
+
+/// 도구줄의 아이콘 글꼴 단추. 꺼져 있으면 흐리게 보이고 눌리지 않는다.
+fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool) -> Stateful<Div> {
+    let hover = t.hover_bg;
+    div()
+        .id(id)
+        .w(px(28.))
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .font_family(winicons::FONT)
+        .text_size(px(15.))
+        .text_color(if enabled { t.text } else { t.border })
+        .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+        .child(glyph)
+}
+
+/// 주소창 ▼ 목록과 시작에 쓰는 곳: 기본 폴더, 클라우드, 드라이브.
+pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
+    let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    let mut places: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(onedrive) = std::env::var("OneDrive") {
+        places.push(("OneDrive".into(), PathBuf::from(onedrive)));
+    }
+    for name in ["Dropbox", "Google Drive"] {
+        places.push((name.into(), home.join(name)));
+    }
+    places.push((tx("홈").into(), home.clone()));
+    for (label, name) in [(tx("바탕 화면"), "Desktop"), (tx("문서"), "Documents"), (tx("다운로드"), "Downloads"), (tx("사진"), "Pictures")] {
+        places.push((label.into(), home.join(name)));
+    }
+    places.retain(|(_, p)| p.is_dir());
+    for c in 'C'..='Z' {
+        let p = PathBuf::from(format!("{c}:\\"));
+        if p.exists() {
+            places.push((format!("{c}:"), p));
+        }
+    }
+    places
+}
+
+fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
+    let t = &app.theme;
+    let panel = &app.panels[idx];
+    let is_active = app.active == idx;
+    let badge = div()
+        .w(px(24.))
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(if is_active { t.selected_bg } else { t.border })
+        .when(is_active, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+        .when(!is_active, |d| d.text_color(t.muted))
+        .child(format!("{}", idx + 1));
+    let mut row = div().flex().flex_row().items_center().gap_1().overflow_hidden().child(badge);
+    for (ti, tab) in panel.tabs.iter().enumerate() {
+        let selected = ti == panel.tab;
+        let hover = t.hover_bg;
+        let closable = panel.tabs.len() > 1;
+        let close_hover = if selected { rgba(0xffffff40) } else { rgba(0x00000020) };
+        row = row.child(
+            div()
+                .id(("tab", idx * 1000 + ti))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active = idx;
+                    this.panels[idx].tab = ti;
+                    let (h, s) = (this.show_hidden(), this.sort());
+                    this.panels[idx].reload(h, &s);
+                    cx.notify();
+                }))
+                .child(icon(winicons::Kind::Folder, 16.))
+                .child(tab_label(tab).chars().take(14).collect::<String>())
+                // 닫기 단추는 탭 안 오른쪽. 마지막 탭은 닫을 수 없어 두지 않는다.
+                .when(closable, |d| {
+                    d.pr_1().child(
+                        div()
+                            .id(("tabx", idx * 1000 + ti))
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(close_hover))
+                            .child("×")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // 탭 누름으로 넘어가지 않게 한다.
+                                cx.stop_propagation();
+                                this.active = idx;
+                                this.panels[idx].tab = ti;
+                                this.action("close_tab", cx);
+                            })),
+                    )
+                }),
+        );
+    }
+    row.child(small_button(t, ("newtab", idx)).child("+").on_click(cx.listener(move |this, _, _, cx| {
+        this.active = idx;
+        this.action("new_tab", cx);
+    })))
+}
+
+fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
+    let t = &app.theme;
+    let panel = &app.panels[idx];
+    let tab = &panel.tabs[panel.tab];
+    let grid = app.settings.view == "grid";
+    let go = |id: &'static str, glyph: &'static str, enabled: bool, cx: &mut Context<App>| {
+        tool(t, (id, idx), glyph, enabled).when(enabled, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.active = idx;
+                let (h, s) = (this.show_hidden(), this.sort());
+                match id {
+                    "back" => this.panels[idx].go_back(h, &s),
+                    "fwd" => this.panels[idx].go_fwd(h, &s),
+                    "up" => this.panels[idx].go_up(h, &s),
+                    "newfolder" => this.action("new_folder", cx),
+                    "view" => this.action("toggle_view", cx),
+                    _ => this.panels[idx].refresh(h, &s),
+                }
+                cx.notify();
+            }))
+        })
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.))
+        .child(go("back", winicons::BACK, !tab.back.is_empty(), cx))
+        .child(go("fwd", winicons::FORWARD, !tab.fwd.is_empty(), cx))
+        .child(go("up", winicons::UP, panel.has_parent(), cx))
+        .child(div().w(px(1.)).h(px(18.)).mx_1().bg(t.border))
+        .child(go("newfolder", winicons::NEW_FOLDER, panel.archive_inner().is_none(), cx))
+        .child(go("view", if grid { winicons::LIST } else { winicons::PICTURES }, true, cx))
+        .child(go("refresh", winicons::REFRESH, true, cx))
+}
+
+/// 한 줄: 폴더 아이콘, 주소창, ▼(즐겨찾기·폴더·드라이브).
+fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
+    let t = &app.theme;
+    let panel = &app.panels[idx];
+    let editing = app.input_mode == InputMode::Path && app.active == idx;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(icon(winicons::Kind::Folder, 18.))
+        .child(
+            div()
+                .id(("path", idx))
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(26.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .bg(t.input_bg)
+                .border_1()
+                .border_color(if editing { t.selected_bg } else { t.border })
+                .cursor_text()
+                .overflow_hidden()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.input_mode == InputMode::Path && this.active == idx {
+                        return;
+                    }
+                    this.active = idx;
+                    let path = this.panels[idx].display_path();
+                    this.start_input(InputMode::Path, path);
+                    cx.notify();
+                }))
+                .child(if editing {
+                    input_line(&app.input, t)
+                } else {
+                    div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(panel.display_path()).into_any_element()
+                }),
+        )
+        .child(
+            small_button(t, ("drop", idx))
+                .font_family(winicons::FONT)
+                .text_size(px(11.))
+                .child(winicons::DOWN)
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let at = event.position();
+                    let down = match event {
+                        ClickEvent::Mouse(m) => m.down.position,
+                        _ => at,
+                    };
+                    // 같은 누름이 바깥 누름으로 이미 닫았으면 다시 열지 않는다.
+                    // 앞서 다른 곳을 눌러 닫은 기록은 자리가 달라 상관없다.
+                    let closed_now = this.popup_closed.take() == Some((idx, down));
+                    this.active = idx;
+                    this.path_popup = match this.path_popup {
+                        Some((open, _)) if open == idx => None,
+                        _ if closed_now => None,
+                        _ => {
+                            this.places = quick_places();
+                            Some((idx, at))
+                        }
+                    };
+                    cx.notify();
+                })),
+        )
+}
+
+/// ▼ 목록: 즐겨찾기, 그다음 폴더와 드라이브.
+pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement> {
+    let (idx, at) = app.path_popup?;
+    let t = &app.theme;
+    let here = app.panels.get(idx)?.path().clone();
+    let hover = t.hover_bg;
+    let entry = |id: (&'static str, usize), label: String, path: PathBuf, cx: &mut Context<App>| {
+        let selected = path == here;
+        let kind = if path.parent().is_none() { winicons::Kind::Drive } else { winicons::Kind::Folder };
+        div()
+            .id(id)
+            .flex_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py(px(3.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.path_popup = None;
+                this.go_to_place(idx, path.clone());
+                cx.notify();
+            }))
+            .child(icon(kind, 16.))
+            .child(label)
+    };
+    let mut list: Vec<AnyElement> = vec![div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("즐겨찾기")).into_any_element()];
+    for (i, path) in app.settings.favorites.iter().enumerate() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let gone = path.clone();
+        list.push(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(small_button(t, ("favdel", i)).child("×").on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.favorites.retain(|p| p != &gone);
+                    this.save_settings();
+                    cx.notify();
+                })))
+                .child(entry(("fav", i), name, path.clone(), cx))
+                .into_any_element(),
+        );
+    }
+    if !app.settings.favorites.contains(&here) {
+        let add = here.clone();
+        list.push(
+            small_button(t, "favadd")
+                .child(tx("★ 현재 폴더를 즐겨찾기에 추가"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.favorites.push(add.clone());
+                    this.save_settings();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+    }
+    list.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
+    for (i, (name, path)) in app.places.iter().enumerate() {
+        list.push(div().flex().child(entry(("place", i), name.clone(), path.clone(), cx)).into_any_element());
+    }
+    Some(
+        deferred(
+            anchored().position(point(at.x - px(240.), at.y + px(14.))).snap_to_window().child(
+                div()
+                    .id("pathpopup")
+                    .occlude()
+                    .w(px(280.))
+                    .max_h(px(520.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p_2()
+                    .bg(t.menu_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .rounded(px(10.))
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.path_popup = None;
+                        this.popup_closed = Some((idx, event.position));
+                        cx.notify();
+                    }))
+                    .children(list),
+            ),
+        )
+        .into_any_element(),
+    )
+}
+
+/// 열 머리글: 누르면 그 기준으로 정렬, 다시 누르면 반대 순서.
+fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
+    let t = &app.theme;
+    let sort = app.panels[idx].effective_sort(&app.settings.sort).to_string();
+    let (show_size, show_date) = columns(app.panel_width);
+    let head = |key: &'static str, id: &'static str, label: &'static str, cx: &mut Context<App>| {
+        let mark = sort_mark(&sort, key);
+        div()
+            .id((id, idx))
+            .cursor_pointer()
+            .text_color(if mark.is_some() { t.text } else { t.muted })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.active = idx;
+                this.sort_by(key);
+                cx.notify();
+            }))
+            .child(match mark {
+                Some(true) => format!("{label} ▲"),
+                Some(false) => format!("{label} ▼"),
+                None => label.to_string(),
+            })
+    };
+    div()
+        .flex()
+        .flex_row()
+        .h(px(20.))
+        .px(px(7.))
+        .text_size(px(12.5))
+        .child(div().flex_1().flex().child(head("name", "colname", tx("이름"), cx)))
+        .when(show_size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(head("size", "colsize", tx("크기"), cx))))
+        .when(show_date, |d| d.child(div().w(px(DATE_WIDTH)).flex().justify_end().child(head("date", "coldate", tx("수정일"), cx))))
+}
+
+pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
+    let is_active = app.active == idx;
+    let grid = app.settings.view == "grid";
+    let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
+    let scroll = app.panels[idx].scroll.clone();
+    let list: AnyElement = if grid {
+        let rows = app.rows(idx, 0..count, cx);
+        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_row().flex_wrap().content_start().children(rows).into_any_element()
+    } else {
+        // 보이는 줄만 만든다.
+        uniform_list(("list", idx), count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.rows(idx, range, cx)))
+            .track_scroll(&scroll)
+            .flex_1()
+            .into_any_element()
+    };
+    let tabs = tab_bar(app, idx, cx);
+    let tools = tool_bar(app, idx, cx);
+    let address = address_row(app, idx, cx);
+    let header = (!grid).then(|| column_headers(app, idx, cx));
+    let t = &app.theme;
+
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p_2()
+        .overflow_hidden()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if is_active { t.selected_bg } else { t.border })
+        .bg(t.panel_bg)
+        .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
+            // 탐색기처럼: 같은 드라이브면 이동, 다른 드라이브면 복사. Ctrl은 복사, Shift는 이동.
+            if drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() {
+                return;
+            }
+            let dest = this.panels[idx].path().clone();
+            if drag.paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
+                return;
+            }
+            let mods = window.modifiers();
+            let same_drive = drag.paths[0].components().next() == dest.components().next();
+            this.transfer(drag.paths.clone(), dest, !mods.control && (mods.shift || same_drive));
+            cx.notify();
+        }))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            // 탐색기 등 외부에서 끌어온 파일 복사
+            if this.panels[idx].archive_inner().is_some() {
+                return;
+            }
+            let dest = this.panels[idx].path().clone();
+            this.transfer(paths.paths().to_vec(), dest, false);
+            cx.notify();
+        }))
+        .child(tabs)
+        .child(tools)
+        .child(address)
+        .child(div().h(px(1.)).bg(t.border).flex_shrink_0())
+        .children(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                // 빈 곳의 우클릭. 줄의 우클릭은 여기까지 오지 않는다.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.active = idx;
+                        this.cancel_input();
+                        this.open_menu = None;
+                        this.context_blank = true;
+                        this.context_menu = Some((f32::from(event.position.x), f32::from(event.position.y)));
+                        cx.notify();
+                    }),
+                )
+                .child(list),
+        )
+}
+
+impl App {
+    pub(crate) fn go_to_place(&mut self, idx: usize, path: PathBuf) {
+        self.active = idx;
+        self.cancel_input();
+        let (h, s) = (self.show_hidden(), self.sort());
+        if path.is_dir() {
+            self.panels[idx].go(path, None, h, &s);
+        } else if archive::is_archive(&path) {
+            self.panels[idx].go(path, Some(String::new()), h, &s);
+        } else if let Some(parent) = path.parent() {
+            self.panels[idx].go(parent.to_path_buf(), None, h, &s);
+        }
+    }
+
+    /// 목록의 줄들. 상위 폴더가 있으면 0번이 ".." 줄이다.
+    pub(crate) fn rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let grid = self.settings.view == "grid";
+        let is_active = self.active == idx;
+        let t = self.theme.clone();
+        let (show_size, show_date) = columns(self.panel_width);
+        let offset = usize::from(self.panels[idx].has_parent());
+        // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
+        let hover_line = Rgba { a: 0.6, ..t.selected_bg };
+        let stripe = if t.name == "dark" { rgba(0xffffff09) } else { rgba(0x0000000a) };
+        let mut rows = Vec::with_capacity(range.len());
+        for item in range {
+            if item < offset {
+                rows.push(
+                    div()
+                        .id(("parent", idx))
+                        .when(!grid, |d| d.h(px(ROW_H)).w_full().flex().flex_row().items_center().gap_2().px(px(6.)))
+                        .when(grid, |d| d.w(px(110.)).p_2().flex().flex_col().items_center())
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgba(0))
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(hover_line))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.active = idx;
+                            this.cancel_input();
+                            let (h, s) = (this.show_hidden(), this.sort());
+                            this.panels[idx].go_up(h, &s);
+                            cx.notify();
+                        }))
+                        .child(icon(winicons::Kind::Folder, 18.))
+                        .child("..")
+                        .into_any_element(),
+                );
+                continue;
+            }
+            let i = item - offset;
+            let Some(entry) = self.panels[idx].entries.get(i).cloned() else { continue };
+            let thumb = if grid && self.panels[idx].archive_inner().is_none() {
+                let path = self.panels[idx].path().join(&entry.name);
+                thumbs::is_image(&path).then(|| self.thumbs.path_for(&path, thumbs::THUMB_SIZE))
+            } else {
+                None
+            };
+            let panel = &self.panels[idx];
+            let full = panel.path().join(&entry.name);
+            let renaming = is_active && self.input_mode == InputMode::Rename && self.input_targets.first() == Some(&full);
+            let selected = panel.selected.contains(&i);
+            let cursor = panel.cursor == Some(i) && is_active;
+            let size_text = if entry.is_dir { String::new() } else { fmt_size(entry.size) };
+            let date_text = fmt_date(entry.modified);
+            // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
+            let drag = DragPaths {
+                paths: if panel.archive_inner().is_some() {
+                    vec![]
+                } else if selected {
+                    panel.selected_paths()
+                } else {
+                    vec![full]
+                },
+                label: tf!("{} {}개", entry.name, if selected { panel.selected.len() } else { 1 }),
+            };
+            let faded = if selected { t.selected_text } else { t.muted };
+            let name: AnyElement = if renaming {
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(t.input_bg)
+                    .text_color(t.text)
+                    .border_1()
+                    .border_color(t.accent)
+                    .child(input_line(&self.input, &t))
+                    .into_any_element()
+            } else {
+                div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(entry.name.clone()).into_any_element()
+            };
+            let has_thumb = thumb.is_some();
+            let row = div()
+                .id(("entry", idx * 10_000_000 + i))
+                .flex()
+                .when(grid, |d| d.flex_col().w(px(110.)).items_center().p_2().gap_1())
+                .when(!grid, |d| d.flex_row().items_center().gap_2().w_full().h(px(ROW_H)).px(px(6.)))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if cursor && !selected { t.selected_bg } else { rgba(0) })
+                .cursor_pointer()
+                .when(!grid && item % 2 == 1 && !selected, |d| d.bg(stripe))
+                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(!selected, |d| d.hover(move |s| s.border_color(hover_line)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let (count, mods) = match event {
+                        ClickEvent::Mouse(m) => (m.up.click_count, m.up.modifiers),
+                        _ => (1, Modifiers::default()),
+                    };
+                    this.click(idx, i, count, mods, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.active = idx;
+                        this.cancel_input();
+                        this.open_menu = None;
+                        if !this.panels[idx].selected.contains(&i) {
+                            this.panels[idx].selected.clear();
+                            this.panels[idx].selected.insert(i);
+                        }
+                        this.panels[idx].cursor = Some(i);
+                        this.context_blank = false;
+                        this.context_menu = Some((f32::from(event.position.x), f32::from(event.position.y)));
+                        cx.notify();
+                    }),
+                )
+                .on_drag(drag, |info: &DragPaths, _position, _, cx| cx.new(|_| info.clone()))
+                .when_some(thumb, |d, tp| d.child(img(tp).w(px(96.)).h(px(72.))))
+                .when(!has_thumb, |d| d.child(icon(winicons::Kind::of(&entry.name, entry.is_dir), if grid { 32. } else { 18. })))
+                .child(name)
+                .when(!grid, |d| {
+                    d.when(show_size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().text_size(px(12.5)).text_color(faded).child(size_text)))
+                        .when(show_date, |d| d.child(div().w(px(DATE_WIDTH)).flex().justify_end().text_size(px(12.5)).text_color(faded).child(date_text)))
+                });
+            rows.push(row.into_any_element());
+        }
+        rows
+    }
+}

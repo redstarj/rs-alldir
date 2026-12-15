@@ -1,0 +1,260 @@
+//! 오래 걸리는 파일 작업은 화면 스레드 밖에서 한 번에 하나씩 돌린다.
+use super::*;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
+
+/// 작업 중에는 창을 닫거나 끝내지 않는다 (중간에 끊기면 파일이 반만 옮겨진다).
+pub static BUSY: AtomicBool = AtomicBool::new(false);
+
+pub struct JobDone {
+    pub status: String,
+    pub undo: Option<undo::UndoEntry>,
+}
+
+impl JobDone {
+    fn status(status: impl Into<String>) -> Self {
+        JobDone { status: status.into(), undo: None }
+    }
+}
+
+fn password() -> Option<String> {
+    ARCHIVE_PW.lock().ok().and_then(|g| g.clone())
+}
+
+/// Windows 파일 작업을 돌리고, 되돌릴 수 있는 것만 기록한다.
+fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str) -> JobDone {
+    let report = ops::run(kind, items, true);
+    let count = report.done.len();
+    // 덮어쓰거나 합친 것은 되돌리면 원래 있던 것까지 잃으므로 기록하지 않는다.
+    let kept = report.done.iter().filter(|d| !d.replaced);
+    let undo = match kind {
+        ops::Kind::Copy => Some(undo::UndoEntry::Copy(kept.filter_map(|d| d.to.clone()).collect())),
+        ops::Kind::Move => Some(undo::UndoEntry::Move(kept.filter_map(|d| Some((d.from.clone(), d.to.clone()?))).collect())),
+        ops::Kind::Trash => Some(undo::UndoEntry::Trash(kept.map(|d| d.from.clone()).collect())),
+        ops::Kind::Delete => None,
+    }
+    .filter(|entry| !entry.is_empty());
+    let mut status = tf!("{count}개 {verb} 완료"; count, verb);
+    if report.aborted {
+        status.push_str(crate::lang::tx(" · 취소했거나 건너뛴 것이 있습니다"));
+    }
+    if let Some(error) = report.error {
+        status.push_str(&tf!(" · 오류: {error}"; error));
+    }
+    JobDone { status, undo }
+}
+
+fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result<(), String> {
+    if !flat {
+        return archive::extract_to_pw(path, "", dest, pw).map(|_| ());
+    }
+    // 먼저 빈 임시 폴더에 풀고 옮긴다. 이름이 겹치면 Windows가 묻는다.
+    let temp = fs_ops::unique_dest(dest, ".rsalldir-extract");
+    let result = archive::extract_to_pw(path, "", &temp, pw).and_then(|made| {
+        let items: Vec<ops::Item> = std::fs::read_dir(&made)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| ops::Item { from: e.path(), to_dir: dest.to_path_buf(), name: None })
+            .collect();
+        if items.is_empty() {
+            return Ok(());
+        }
+        ops::run(ops::Kind::Move, &items, true).error.map_or(Ok(()), Err)
+    });
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
+
+impl App {
+    pub(crate) fn run_job(&mut self, label: &str, work: impl FnOnce() -> JobDone + Send + 'static) -> bool {
+        if BUSY.swap(true, Ordering::SeqCst) {
+            self.status = crate::lang::tx("다른 작업이 끝난 뒤에 다시 하세요").into();
+            return false;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        self.job_rx = Some(rx);
+        self.status = label.into();
+        true
+    }
+
+    pub(crate) fn poll_job(&mut self) -> bool {
+        let Some(rx) = &self.job_rx else { return false };
+        match rx.try_recv() {
+            Ok(done) => {
+                self.status = done.status;
+                if let Some(entry) = done.undo {
+                    self.undo.push(entry);
+                }
+            }
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => self.status = crate::lang::tx("작업이 중단되었습니다").into(),
+        }
+        self.job_rx = None;
+        BUSY.store(false, Ordering::SeqCst);
+        self.refresh_all();
+        true
+    }
+
+    /// 복사 또는 이동. 붙여넣기·반대 패널·끌어다 놓기가 모두 여기로 온다.
+    pub(crate) fn transfer(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, moving: bool) -> bool {
+        let conflict = fs_ops::Conflict::parse(&self.settings.conflict);
+        let items = match fs_ops::plan_transfer(&srcs, &dest, conflict, moving) {
+            Ok(items) => items,
+            Err(e) => {
+                self.status = e;
+                return false;
+            }
+        };
+        if items.is_empty() {
+            self.status = crate::lang::tx("복사하거나 옮길 것이 없습니다").into();
+            return false;
+        }
+        let (kind, verb) = if moving { (ops::Kind::Move, crate::lang::tx("이동")) } else { (ops::Kind::Copy, crate::lang::tx("복사")) };
+        self.run_job(&tf!("{verb}하는 중…"; verb), move || run_ops(kind, &items, verb))
+    }
+
+    pub(crate) fn delete(&mut self, paths: Vec<PathBuf>, permanent: bool) {
+        let items: Vec<ops::Item> = paths.into_iter().map(|from| ops::Item { from: fs_ops::native(&from), to_dir: PathBuf::new(), name: None }).collect();
+        if items.is_empty() {
+            return;
+        }
+        let (kind, verb) = if permanent { (ops::Kind::Delete, crate::lang::tx("영구 삭제")) } else { (ops::Kind::Trash, crate::lang::tx("휴지통 이동")) };
+        self.run_job(&tf!("{verb} 중…"; verb), move || run_ops(kind, &items, verb));
+    }
+
+    pub(crate) fn undo_last(&mut self) {
+        if BUSY.load(Ordering::SeqCst) {
+            self.status = crate::lang::tx("다른 작업이 끝난 뒤에 다시 하세요").into();
+            return;
+        }
+        let Some(entry) = self.undo.pop() else {
+            self.status = crate::lang::tx("되돌릴 것이 없습니다").into();
+            return;
+        };
+        self.run_job(crate::lang::tx("되돌리는 중…"), move || match entry {
+            undo::UndoEntry::Trash(originals) => {
+                let report = ops::restore(&originals);
+                JobDone::status(match report.error {
+                    Some(e) => tf!("되돌리기: {}개 복원, 실패: {e}", report.done.len(); e),
+                    None => tf!("되돌리기: {}개 복원", report.done.len()),
+                })
+            }
+            entry => {
+                let mut one = undo::UndoStack::new(1);
+                one.push(entry);
+                let report = one.undo_with(|p| {
+                    let item = ops::Item { from: p.to_path_buf(), to_dir: PathBuf::new(), name: None };
+                    ops::run(ops::Kind::Trash, &[item], true).error.map_or(Ok(()), Err)
+                });
+                JobDone::status(match report.failed.first() {
+                    Some(e) => tf!("되돌리기: {}개 완료, {}개 실패 · {e}", report.done, report.failed.len(); e),
+                    None => tf!("되돌리기: {}개 완료", report.done),
+                })
+            }
+        });
+    }
+
+    /// 고른 압축 파일들을 푼다. `flat`이면 폴더 없이 바로, 아니면 압축 파일 이름 폴더에.
+    pub(crate) fn extract_selected(&mut self, dest: PathBuf, flat: bool) {
+        let a = self.active;
+        let archives: Vec<PathBuf> = self.panels[a].selected_paths().into_iter().filter(|p| p.is_file() && archive::is_archive(p)).collect();
+        if archives.is_empty() {
+            self.status = crate::lang::tx("압축 파일을 선택하세요").into();
+            return;
+        }
+        let pw = password();
+        if pw.is_none() {
+            if let Some(locked) = archives.iter().find(|p| archive::needs_password(p)) {
+                self.pending_archive = Some(locked.clone());
+                self.input.clear();
+                self.input_mode = InputMode::Password;
+                self.status = crate::lang::tx("암호를 넣은 뒤 압축 풀기를 다시 하세요").into();
+                return;
+            }
+        }
+        self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
+            let mut done = 0;
+            let mut error = None;
+            for path in &archives {
+                match extract_one(path, &dest, flat, pw.as_deref()) {
+                    Ok(()) => done += 1,
+                    Err(e) => error = error.or(Some(e)),
+                }
+            }
+            JobDone::status(match error {
+                Some(e) => tf!("{done}개 압축 풀기 완료 · 오류: {e}"; done, e),
+                None => tf!("{done}개 압축 풀기 완료"; done),
+            })
+        });
+    }
+
+    /// 압축 안에서 고른 항목을 `dest`에 푼다.
+    pub(crate) fn extract_entries(&mut self, dest: PathBuf) {
+        let a = self.active;
+        let zip = self.panels[a].path().clone();
+        let inner = self.panels[a].archive_inner().unwrap_or("").to_string();
+        let names = self.panels[a].selected_names();
+        let pw = password();
+        self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
+            let mut done = 0;
+            let mut error = None;
+            for name in names {
+                let inner_path = if inner.is_empty() { name } else { format!("{inner}/{name}") };
+                match archive::extract_to_pw(&zip, &inner_path, &dest, pw.as_deref()) {
+                    Ok(_) => done += 1,
+                    Err(e) => error = error.or(Some(e)),
+                }
+            }
+            JobDone::status(match error {
+                Some(e) => tf!("{done}개 압축 풀기 완료 · 오류: {e}"; done, e),
+                None => tf!("{done}개 압축 풀기 완료"; done),
+            })
+        });
+    }
+
+    pub(crate) fn zip_create(&mut self, sources: Vec<PathBuf>, dest: PathBuf) {
+        self.run_job(crate::lang::tx("압축하는 중…"), move || match archive::create_zip(&sources, &dest) {
+            Ok(_) => JobDone::status(tf!("압축 완료: {}", dest.display())),
+            Err(e) => JobDone::status(tf!("압축 실패: {e}"; e)),
+        });
+    }
+
+    /// 파일 고르기 창을 띄우고, 고른 뒤에 `then`을 부른다.
+    pub(crate) fn pick(&mut self, directories: bool, prompt: &'static str, cx: &mut Context<Self>, then: impl FnOnce(&mut App, PathBuf) + 'static) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |this, cx| {
+                        then(this, path);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn add_selected_to_zip(&mut self, cx: &mut Context<Self>) {
+        let files = self.panels[self.active].selected_paths();
+        if files.iter().all(|p| p.is_dir()) {
+            self.status = crate::lang::tx("압축 파일에 넣을 파일을 선택하세요 (폴더는 넣을 수 없습니다)").into();
+            return;
+        }
+        self.pick(false, crate::lang::tx("파일을 넣을 zip 고르기"), cx, move |this, zip| {
+            this.run_job(crate::lang::tx("압축 파일에 넣는 중…"), move || match archive::add_to_zip(&zip, &files) {
+                Ok(n) => JobDone::status(tf!("{n}개를 {}에 넣었습니다", zip.display(); n)),
+                Err(e) => JobDone::status(e),
+            });
+        });
+    }
+}

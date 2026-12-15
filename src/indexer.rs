@@ -28,7 +28,174 @@ pub enum IndexMsg {
     ScanStarted,
     /// NTFS 빠른 색인을 못 써서 일반 방식으로 읽는다.
     NtfsFailed,
+    /// 색인할 곳을 모두 NTFS 빠른 색인으로 읽었다 (일반 방식으로 돈 곳이 없다).
+    FastRead,
+    /// 변경 기록으로 다시 읽은 폴더들. 이어 읽을 수 없으면 None (처음부터 읽어야 한다).
+    Changes(Option<Box<Delta>>),
     Done(usize),
+}
+
+/// 폴더 목록의 항목 하나.
+pub struct Listed {
+    pub name: std::ffi::OsString,
+    pub is_dir: bool,
+    pub meta: (u64, u64, u32),
+}
+
+/// 꺼져 있던 동안 바뀐 곳의 지금 모습.
+pub struct Delta {
+    pub listings: Vec<(PathBuf, Vec<Listed>)>,
+    /// 새 이름·새 자리를 얻은 폴더 (안을 통째로 다시 읽는다).
+    pub moved: Vec<PathBuf>,
+    pub cursors: Vec<crate::usn::Cursor>,
+}
+
+/// 색인 범위: 홈과 고른 드라이브, 제외 목록.
+#[derive(Clone)]
+pub struct Scope {
+    pub home: PathBuf,
+    pub drives: Vec<PathBuf>,
+    pub rules: Vec<String>,
+    /// 전체 읽기가 권한과 상관없이 모든 폴더를 보는지 (NTFS 빠른 색인).
+    pub all_readable: bool,
+}
+
+/// `root`에서 `dir`까지 목록을 읽으며 내려갈 수 있는지. 일반 방식의 전체 읽기는 목록을 못 읽는
+/// 폴더 아래로는 들어가지 못한다 (예: `WindowsApps`는 거부되지만 그 안의 패키지는 열린다).
+fn reachable(dir: &Path, root: &Path, mut listable: impl FnMut(&Path) -> bool) -> bool {
+    dir.ancestors().take_while(|a| *a != root).all(&mut listable)
+}
+
+impl Scope {
+    fn root_of<'a>(&'a self, path: &Path) -> &'a Path {
+        self.drives.iter().find(|r| path.starts_with(r) && !path.starts_with(&self.home)).map_or(&self.home, |r| r)
+    }
+
+    /// 색인에 들어 있어야 하는 항목인지. 전체 읽기와 같은 규칙이다.
+    fn wants(&self, path: &Path, is_dir: bool) -> bool {
+        // 드라이브를 읽을 때 홈은 건너뛰지만, 홈 자체는 색인에 있다.
+        if path == self.home {
+            return true;
+        }
+        // 건너뛰는 이름은 폴더에만 해당한다. 파일은 깊이만 본다.
+        let ranged = if is_dir { path.to_path_buf() } else { path.with_file_name("_") };
+        is_watched(&self.home, &self.drives, &ranged) && !excluded(&self.rules, self.root_of(path), path)
+    }
+
+    /// 안의 항목이 색인되는 폴더인지.
+    fn lists(&self, dir: &Path) -> bool {
+        dir == self.home || self.drives.iter().any(|d| d == dir) || self.wants(dir, true)
+    }
+
+    /// 파일 번호에서 얻은 경로의 맨 앞을 설정에 적힌 글자 그대로로 바꾼다 (대소문자가 다르면 다른 항목이 된다).
+    fn respell(&self, path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        for root in std::iter::once(&self.home).chain(&self.drives) {
+            let root_text = root.to_string_lossy();
+            let n = root_text.len();
+            if text.len() >= n && text.is_char_boundary(n) && text[..n].eq_ignore_ascii_case(&root_text) && (root_text.ends_with('\\') || text[n..].is_empty() || text[n..].starts_with('\\')) {
+                return PathBuf::from(format!("{root_text}{}", &text[n..]));
+            }
+        }
+        path.to_path_buf()
+    }
+
+    /// 폴더의 지금 목록. 다 읽지 못하면 None: 그 폴더는 건드리지 않는다.
+    fn list(&self, dir: &Path) -> Option<Vec<Listed>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let is_dir = entry.file_type().ok()?.is_dir();
+            if self.wants(&dir.join(entry.file_name()), is_dir) {
+                let meta = entry.metadata().ok().and_then(|m| meta_from(&m)).unwrap_or((0, 0, 0));
+                found.push(Listed { name: entry.file_name(), is_dir, meta });
+            }
+        }
+        Some(found)
+    }
+}
+
+/// 변경 기록을 읽어 바뀐 폴더의 지금 목록을 보낸다. 관리자 권한은 쓰지 않는다.
+pub fn start_catch_up(scope: Scope, from: Vec<crate::usn::Cursor>) -> Receiver<IndexMsg> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        lower_priority();
+        let delta = crate::usn::changes(&from).map(|changes| {
+            let listings = changes
+                .listings
+                .iter()
+                .map(|dir| scope.respell(dir))
+                .filter(|dir| scope.lists(dir))
+                .filter(|dir| scope.all_readable || reachable(dir, scope.root_of(dir), |a| std::fs::read_dir(a).is_ok()))
+                .filter_map(|dir| scope.list(&dir).map(|items| (dir, items)))
+                .collect();
+            let moved = changes.moved.iter().map(|dir| scope.respell(dir)).collect();
+            Box::new(Delta { listings, moved, cursors: changes.cursors })
+        });
+        let _ = tx.send(IndexMsg::Changes(delta));
+    });
+    rx
+}
+
+/// 새로 생긴(옮겨 온) 폴더들 안을 읽는다.
+pub fn start_walk(scope: Scope, dirs: Vec<PathBuf>) -> Receiver<IndexMsg> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        lower_priority();
+        let mut batch = Vec::with_capacity(512);
+        let mut total = 0;
+        for dir in dirs {
+            let walker = walkdir::WalkDir::new(&dir)
+                .follow_links(false)
+                .min_depth(1)
+                .into_iter()
+                .filter_entry(|e| scope.wants(e.path(), e.file_type().is_dir()));
+            for entry in walker.flatten() {
+                let meta = entry.metadata().ok().and_then(|m| meta_from(&m)).unwrap_or((0, 0, 0));
+                batch.push((Arc::from(entry.path()), meta));
+                total += 1;
+                if batch.len() >= 512 && tx.send(IndexMsg::Batch(std::mem::take(&mut batch))).is_err() {
+                    return;
+                }
+            }
+        }
+        if !batch.is_empty() {
+            let _ = tx.send(IndexMsg::Batch(batch));
+        }
+        let _ = tx.send(IndexMsg::Done(total));
+    });
+    rx
+}
+
+/// 다시 읽은 목록에 색인을 맞춘다. (안을 더 읽어야 하는 새 폴더, 색인이 달라졌는지)를 돌려준다.
+pub fn reconcile(index: &mut Index, delta: &Delta) -> (Vec<PathBuf>, bool) {
+    let dirs: HashSet<PathBuf> = delta.listings.iter().map(|(dir, _)| dir.clone()).collect();
+    // 옮겨 온 폴더는 먼저 비워서 새 폴더로 다시 읽게 한다. 부모를 못 읽었으면 그대로 둔다.
+    let moved: HashSet<PathBuf> = delta.moved.iter().filter(|p| p.parent().is_some_and(|d| dirs.contains(d))).cloned().collect();
+    let mut changed = index.remove_under(&moved);
+    let mut current = index.children(&dirs);
+    let mut gone = HashSet::new();
+    for (dir, items) in &delta.listings {
+        let now: HashSet<&std::ffi::OsStr> = items.iter().map(|i| i.name.as_os_str()).collect();
+        for name in current.get(dir).into_iter().flatten() {
+            if !now.contains(name.as_os_str()) {
+                gone.insert(dir.join(name));
+            }
+        }
+    }
+    changed |= index.remove_under(&gone);
+    let mut fresh = Vec::new();
+    for (dir, items) in &delta.listings {
+        let had: HashSet<std::ffi::OsString> = current.remove(dir).unwrap_or_default().into_iter().collect();
+        for item in items.iter().filter(|i| !had.contains(&i.name)) {
+            let path = dir.join(&item.name);
+            changed |= index.insert(&path, item.meta.0, item.meta.1);
+            if item.is_dir {
+                fresh.push(path);
+            }
+        }
+    }
+    (fresh, changed)
 }
 
 pub const SKIP_DIRS: &[&str] = &[
@@ -172,6 +339,9 @@ pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, l
             let request = crate::mft::Request { home: home.clone(), extras: extras.clone(), rules: rules.clone(), limit };
             match crate::mft::scan(&request, &tx) {
                 Ok((sent, skipped)) => {
+                    if skipped.is_empty() {
+                        let _ = tx.send(IndexMsg::FastRead);
+                    }
                     total = sent;
                     only = Some(skipped);
                 }
@@ -355,35 +525,13 @@ pub fn add_tree(index: &mut Index, path: &Path) -> bool {
     added
 }
 
-/// 홈 디렉터리에 대한 파일 감시를 시작한다.
-/// 감시자를 반환한다(살아 있는 동안만 이벤트가 온다. App이 들고 있어야 한다).
-/// 실패하면 에러를 반환한다 — 호출자는 감시 없이 계속 실행하면 된다.
-///
-/// `ctx`를 받아 이벤트가 올 때마다 `request_repaint()`를 호출한다.
-/// 인덱싱이 끝난 뒤에는 앱이 저절로 다시 그려지지 않으므로, 감시 이벤트가
-/// 와도 깨우지 않으면 `drain_watch()`가 돌지 않기 때문이다.
-///
-/// (Windows 이외) 홈 전체를 재귀로 감시하면 읽을 수 없는 하위 폴더 하나 때문에
-/// 감시 자체가 실패한다(예: 권한 없는 폴더). 그래서 읽을 수 있는
-/// 폴더마다 비재귀 감시를 건다. 새로 생긴 폴더는 감지되는 대로
-/// `watch_dir()`로 감시를 추가한다.
-/// 반환값은 (감시자, 수신 채널, 감시 중인 폴더 수, 건너뛴 폴더 수)이다.
+/// 홈(과 고른 드라이브)의 변화를 알려 주는 감시자를 만든다.
 pub fn start_watcher(
     home: &Path,
     drives: Arc<Mutex<Vec<PathBuf>>>,
-    ctx: &eframe::egui::Context,
-) -> Result<
-    (
-        notify::RecommendedWatcher,
-        Receiver<Result<notify::Event, notify::Error>>,
-        usize,
-        usize,
-    ),
-    String,
-> {
+) -> Result<(notify::RecommendedWatcher, Receiver<Result<notify::Event, notify::Error>>), String> {
     use notify::{Config, RecursiveMode, Watcher};
     let (tx, rx) = channel::<Result<notify::Event, notify::Error>>();
-    let repaint_ctx = ctx.clone();
     let filter_home = home.to_path_buf();
     let mut watcher = notify::RecommendedWatcher::new(
         move |res| {
@@ -391,51 +539,16 @@ pub fn start_watcher(
                 return;
             }
             let _ = tx.send(res);
-            repaint_ctx.request_repaint();
         },
         Config::default(),
     )
-    .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"; e))?;
+    .map_err(|e| tf!("파일 감시 시작 실패: {e}"; e))?;
     // Windows는 폴더마다 감시를 걸면 핸들이 상위 폴더의 이름 변경을 막는다.
     // 홈에 재귀 감시 하나만 건다 (범위 밖 이벤트는 `event_to_ops`가 버린다).
-    if cfg!(windows) {
-        watcher
-            .watch(home, RecursiveMode::Recursive)
-            .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"; e))?;
-        return Ok((watcher, rx, 1, 0));
-    }
     watcher
-        .watch(home, RecursiveMode::NonRecursive)
-        .map_err(|e| tf!("파일 감시 시작 실패: {e}", "Could not start file watching: {e}"; e))?;
-    let mut watched = 1usize; // 홈 자체
-    let mut skipped = 0usize;
-    let walker = walkdir::WalkDir::new(home)
-        .follow_links(false)
-        .max_depth(8)
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            if e.file_type().is_dir() {
-                if let Some(name) = e.file_name().to_str() {
-                    if should_skip(name) {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
-    for entry in walker.flatten() {
-        if entry.depth() == 0 || !entry.file_type().is_dir() {
-            continue;
-        }
-        match watcher.watch(entry.path(), RecursiveMode::NonRecursive) {
-            Ok(()) => watched += 1,
-            Err(_) => skipped += 1,
-        }
-    }
-    Ok((watcher, rx, watched, skipped))
+        .watch(home, RecursiveMode::Recursive)
+        .map_err(|e| tf!("파일 감시 시작 실패: {e}"; e))?;
+    Ok((watcher, rx))
 }
 
 #[cfg(test)]
@@ -548,7 +661,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("qh_watch_lock_{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(home.join("parent").join("child")).unwrap();
-        let (_w, rx, _, _) = start_watcher(&home, Default::default(), &eframe::egui::Context::default()).unwrap();
+        let (_w, rx) = start_watcher(&home, Default::default()).unwrap();
 
         fs::rename(home.join("parent"), home.join("parent2"))
             .expect("감시 중에도 폴더 이름을 바꿀 수 있어야 한다");
@@ -636,5 +749,51 @@ mod tests {
         }
         assert!(watchable(&std::env::temp_dir()));
         assert!(!watchable(Path::new(r"\\server\share\")));
+    }
+
+    #[test]
+    fn a_reread_folder_adds_and_drops_entries_and_reports_new_folders() {
+        let p = |t: &str| PathBuf::from(t);
+        let listed = |name: &str, is_dir: bool| Listed { name: name.into(), is_dir, meta: (1, 2, 0) };
+        let mut index: Index = [p(r"C:\a\kept"), p(r"C:\a\deleted"), p(r"C:\a\old"), p(r"C:\a\old\deep"), p(r"C:\a\moved"), p(r"C:\a\moved\stale"), p(r"C:\b\other")]
+            .into_iter()
+            .collect();
+        let delta = Delta {
+            listings: vec![(p(r"C:\a"), vec![listed("kept", false), listed("new", false), listed("folder", true), listed("moved", true)])],
+            moved: vec![p(r"C:\a\moved"), p(r"C:\b\other")],
+            cursors: vec![],
+        };
+        let (fresh, changed) = reconcile(&mut index, &delta);
+        assert!(changed);
+        assert_eq!(fresh, [p(r"C:\a\folder"), p(r"C:\a\moved")]);
+        let mut got = index.paths();
+        got.sort();
+        assert_eq!(got, [p(r"C:\a\folder"), p(r"C:\a\kept"), p(r"C:\a\moved"), p(r"C:\a\new"), p(r"C:\b\other")]);
+        assert!(reconcile(&mut index, &delta).0.iter().all(|d| d.ends_with("moved")), "다시 맞춰도 같다");
+        assert_eq!(index.len(), 5);
+    }
+
+    #[test]
+    fn the_reread_uses_the_same_rules_as_the_full_scan() {
+        let scope = Scope { home: r"C:\Users\Me".into(), drives: vec![r"C:\".into()], rules: vec!["secret".into()], all_readable: false };
+        let wants = |t: &str, dir| scope.wants(Path::new(t), dir);
+        assert!(wants(r"C:\Users\Me", true), "드라이브를 읽을 때 건너뛰는 홈도 색인에는 있다");
+        assert!(wants(r"C:\Users\Me\a.txt", false) && wants(r"C:\data\x", false));
+        assert!(!wants(r"C:\Windows", true) && !wants(r"C:\Users\Me\AppData", true));
+        assert!(wants(r"C:\Users\Me\AppData", false), "같은 이름의 파일은 남긴다");
+        assert!(!wants(r"C:\data\secret\x", false) && !wants(r"D:\x", false));
+        assert!(scope.lists(Path::new(r"C:\")) && scope.lists(Path::new(r"C:\Users")) && !scope.lists(Path::new(r"C:\Windows")));
+        assert_eq!(scope.respell(Path::new(r"c:\users\me\Doc")), PathBuf::from(r"C:\Users\Me\Doc"));
+        assert_eq!(scope.respell(Path::new(r"c:\data")), PathBuf::from(r"C:\data"));
+    }
+
+    #[test]
+    fn a_folder_behind_an_unlistable_one_is_out_of_reach() {
+        let root = Path::new(r"C:\");
+        let listable = |dir: &Path| dir != Path::new(r"C:\apps");
+        assert!(reachable(Path::new(r"C:\data\x"), root, listable));
+        assert!(!reachable(Path::new(r"C:\apps\package"), root, listable));
+        assert!(!reachable(Path::new(r"C:\apps\package\deep"), root, listable));
+        assert!(reachable(root, root, |_| false), "시작점은 따지지 않는다");
     }
 }

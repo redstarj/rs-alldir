@@ -1,0 +1,7 @@
+# R.S AllDir GPUI 테마 설정 — 실행 파일 옆에 두면 적용됩니다.
+# preset = dark   (또는 light)
+# 색상은 RRGGBB 형식. 필요한 줄만 주석 해제해서 바꾸세요.
+# bg = 1e1e2e
+# text = cdd6f4
+# accent = 89b4fa
+# selected_bg = 45475a

@@ -1,45 +1,74 @@
 //! 검색 색인을 작게 담는 저장소.
 //!
-//! 항목마다 전체 경로를 두지 않는다. 폴더 경로는 한 번만 저장하고, 항목은 폴더 번호와
-//! 이름만 가진다. 이름은 큰 덩어리 하나에 이어 붙여 항목마다 메모리를 따로 잡지 않는다.
+//! 항목마다 전체 경로를 두지 않는다. 폴더는 (부모 폴더 번호, 폴더 이름)으로 한 번만
+//! 저장하고, 항목은 폴더 번호와 이름만 가진다. 이름은 큰 덩어리 하나에 이어 붙여
+//! 항목마다 메모리를 따로 잡지 않는다. 찾기용 표에는 번호만 둔다.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::hash::BuildHasher;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+
+use hashbrown::HashTable;
 
 /// 지운 항목. 자리는 남기고 모았다가 한 번에 정리한다.
-const DEAD: u16 = 1;
+const DEAD: u8 = 1;
 /// 다시 읽기를 시작한 뒤 아직 디스크에서 못 본 항목.
-const STALE: u16 = 2;
+const STALE: u8 = 2;
 /// 지운 자리가 이만큼 넘고 전체의 1/4을 넘으면 정리한다.
 const COMPACT_MIN: usize = 1024;
 
+/// 부모가 없는 폴더(`C:\` 같은 맨 위, 상대 경로의 빈 폴더)의 부모 번호.
+const NO_PARENT: u32 = u32::MAX;
+/// 담을 수 있는 가장 큰 크기 (40비트, 약 1TB). 넘으면 이 값으로 적는다.
+const MAX_SIZE: u64 = (1 << 40) - 1;
+
+/// 항목 하나 (20바이트). 크기는 40비트로 나눠 담는다.
 #[derive(Clone, Copy)]
 struct Entry {
-    size: u64,
+    size_low: u32,
     /// 수정 시간 (1970년부터의 초).
     secs: u32,
     dir: u32,
     name_off: u32,
     name_len: u16,
-    flags: u16,
+    size_high: u8,
+    flags: u8,
+}
+
+/// 폴더 하나. 부모는 언제나 자기보다 앞 번호다.
+#[derive(Clone, Copy)]
+struct Dir {
+    parent: u32,
+    name_off: u32,
+    name_len: u16,
 }
 
 #[derive(Clone, Default)]
 pub struct Index {
     names: Vec<u8>,
     entries: Vec<Entry>,
-    dirs: Vec<Arc<Path>>,
-    dir_ids: HashMap<Arc<Path>, u32>,
-    /// (폴더, 이름)의 해시 → 항목 번호. 표를 작게 두려고 해시는 32비트만 쓴다.
-    lookup: HashMap<u32, u32>,
-    /// 해시가 겹친 항목 (사실상 비어 있다).
-    collided: Vec<u32>,
+    dirs: Vec<Dir>,
+    /// (부모, 이름)으로 폴더 번호를 찾는다.
+    dir_table: HashTable<u32>,
+    /// (폴더, 이름)으로 살아 있는 항목 번호를 찾는다.
+    lookup: HashTable<u32>,
+    /// 방금 쓴 폴더. 목록은 폴더별로 몰려 오므로 대부분 여기서 끝난다.
+    last_dir: Option<(PathBuf, u32)>,
     dead: usize,
     hasher: RandomState,
+}
+
+fn slice(names: &[u8], off: u32, len: u16) -> &OsStr {
+    let bytes = &names[off as usize..off as usize + usize::from(len)];
+    // SAFETY: `OsStr::as_encoded_bytes`의 결과를 잘라내지 않고 그대로 넣은 구간만 읽는다.
+    unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }
+}
+
+fn key_hash(hasher: &RandomState, owner: u32, name: &OsStr) -> u64 {
+    hasher.hash_one((owner, name.as_encoded_bytes()))
 }
 
 /// 색인의 항목 하나.
@@ -56,14 +85,11 @@ impl<'a> Item<'a> {
 
     /// 검색에 쓰는 이름. 드라이브처럼 이름이 없는 경로는 None.
     pub fn name(&self) -> Option<&'a str> {
-        if self.index.dirs[self.entry().dir as usize].as_os_str().is_empty() {
+        let dir = &self.index.dirs[self.entry().dir as usize];
+        if dir.parent == NO_PARENT && dir.name_len == 0 {
             return Path::new(self.index.name_of(self.id)).file_name().and_then(OsStr::to_str);
         }
         self.index.name_of(self.id).to_str()
-    }
-
-    pub fn dir(&self) -> &'a Path {
-        &self.index.dirs[self.entry().dir as usize]
     }
 
     pub fn raw_name(&self) -> &'a OsStr {
@@ -71,16 +97,13 @@ impl<'a> Item<'a> {
     }
 
     pub fn path(&self) -> PathBuf {
-        let dir = self.dir();
-        if dir.as_os_str().is_empty() {
-            PathBuf::from(self.raw_name())
-        } else {
-            dir.join(self.raw_name())
-        }
+        let mut path = self.index.dir_path(self.entry().dir);
+        path.push(self.raw_name());
+        path
     }
 
     pub fn size(&self) -> u64 {
-        self.entry().size
+        u64::from(self.entry().size_high) << 32 | u64::from(self.entry().size_low)
     }
 
     pub fn secs(&self) -> u64 {
@@ -103,62 +126,123 @@ impl Index {
 
     fn name_of(&self, id: u32) -> &OsStr {
         let e = &self.entries[id as usize];
-        let bytes = &self.names[e.name_off as usize..e.name_off as usize + usize::from(e.name_len)];
-        // SAFETY: `push`가 `OsStr::as_encoded_bytes`의 결과를 잘라내지 않고 그대로 넣었다.
-        unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }
-    }
-
-    fn hash(&self, dir: u32, name: &OsStr) -> u32 {
-        self.hasher.hash_one((dir, name.as_encoded_bytes())) as u32
-    }
-
-    fn is(&self, id: u32, dir: u32, name: &OsStr) -> bool {
-        let e = &self.entries[id as usize];
-        e.flags & DEAD == 0 && e.dir == dir && self.name_of(id) == name
+        slice(&self.names, e.name_off, e.name_len)
     }
 
     fn find(&self, dir: u32, name: &OsStr) -> Option<u32> {
-        let id = *self.lookup.get(&self.hash(dir, name))?;
-        if self.is(id, dir, name) {
-            return Some(id);
+        self.lookup
+            .find(key_hash(&self.hasher, dir, name), |&id| self.entries[id as usize].dir == dir && self.name_of(id) == name)
+            .copied()
+    }
+
+    fn find_dir_part(&self, parent: u32, name: &OsStr) -> Option<u32> {
+        self.dir_table
+            .find(key_hash(&self.hasher, parent, name), |&id| {
+                let d = &self.dirs[id as usize];
+                d.parent == parent && slice(&self.names, d.name_off, d.name_len) == name
+            })
+            .copied()
+    }
+
+    fn find_dir(&self, path: &Path) -> Option<u32> {
+        if let Some((last, id)) = &self.last_dir {
+            if last.as_os_str() == path.as_os_str() {
+                return Some(*id);
+            }
         }
-        self.collided.iter().copied().find(|&id| self.is(id, dir, name))
+        match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => self.find_dir_part(self.find_dir(parent)?, name),
+            _ => self.find_dir_part(NO_PARENT, path.as_os_str()),
+        }
+    }
+
+    /// 폴더 번호. 없으면 부모부터 차례로 만든다.
+    fn make_dir(&mut self, path: &Path) -> u32 {
+        let (parent, name) = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => (self.make_dir(parent), name),
+            _ => (NO_PARENT, path.as_os_str()),
+        };
+        if let Some(id) = self.find_dir_part(parent, name) {
+            return id;
+        }
+        let id = self.dirs.len() as u32;
+        let name_off = self.names.len() as u32;
+        self.names.extend_from_slice(name.as_encoded_bytes());
+        self.dirs.push(Dir { parent, name_off, name_len: name.len() as u16 });
+        let Self { dir_table, dirs, names, hasher, .. } = self;
+        dir_table.insert_unique(key_hash(hasher, parent, name), id, |&other| {
+            let d = &dirs[other as usize];
+            key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len))
+        });
+        id
+    }
+
+    fn dir_id(&mut self, path: &Path) -> u32 {
+        if let Some((last, id)) = &self.last_dir {
+            if last.as_os_str() == path.as_os_str() {
+                return *id;
+            }
+        }
+        let id = self.make_dir(path);
+        self.last_dir = Some((path.to_path_buf(), id));
+        id
+    }
+
+    fn dir_path(&self, id: u32) -> PathBuf {
+        let mut chain = vec![id];
+        let mut at = id;
+        while self.dirs[at as usize].parent != NO_PARENT {
+            at = self.dirs[at as usize].parent;
+            chain.push(at);
+        }
+        let mut path = PathBuf::new();
+        for &d in chain.iter().rev() {
+            let d = &self.dirs[d as usize];
+            let name = slice(&self.names, d.name_off, d.name_len);
+            // 빈 이름을 붙이면 끝에 구분자가 생긴다.
+            if !name.is_empty() {
+                path.push(name);
+            }
+        }
+        path
+    }
+
+    /// 모든 폴더의 경로. 부모가 먼저라서 한 번에 만들어진다.
+    fn all_dir_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::with_capacity(self.dirs.len());
+        for d in &self.dirs {
+            let name = slice(&self.names, d.name_off, d.name_len);
+            let path = match d.parent {
+                NO_PARENT => PathBuf::from(name),
+                parent => paths[parent as usize].join(name),
+            };
+            paths.push(path);
+        }
+        paths
     }
 
     fn id_of(&self, path: &Path) -> Option<u32> {
         let (dir, name) = split(path);
-        self.find(*self.dir_ids.get(dir)?, name)
+        self.find(self.find_dir(dir)?, name)
     }
 
     pub fn contains(&self, path: &Path) -> bool {
         self.id_of(path).is_some()
     }
 
-    fn dir_id(&mut self, dir: &Path) -> u32 {
-        if let Some(&id) = self.dir_ids.get(dir) {
-            return id;
-        }
-        let shared: Arc<Path> = Arc::from(dir);
-        let id = self.dirs.len() as u32;
-        self.dirs.push(shared.clone());
-        self.dir_ids.insert(shared, id);
-        id
-    }
-
-    fn push(&mut self, dir: u32, name: &OsStr, size: u64, secs: u32, flags: u16) {
+    fn push(&mut self, dir: u32, name: &OsStr, size: u64, secs: u32, flags: u8) {
         let bytes = name.as_encoded_bytes();
         let Ok(name_len) = u16::try_from(bytes.len()) else { return };
         let id = self.entries.len() as u32;
         let name_off = self.names.len() as u32;
         self.names.extend_from_slice(bytes);
-        self.entries.push(Entry { size, secs, dir, name_off, name_len, flags });
-        let key = self.hash(dir, name);
-        match self.lookup.get(&key) {
-            Some(&old) if self.entries[old as usize].flags & DEAD == 0 => self.collided.push(id),
-            _ => {
-                self.lookup.insert(key, id);
-            }
-        }
+        let size = size.min(MAX_SIZE);
+        self.entries.push(Entry { size_low: size as u32, size_high: (size >> 32) as u8, secs, dir, name_off, name_len, flags });
+        let Self { lookup, entries, names, hasher, .. } = self;
+        lookup.insert_unique(key_hash(hasher, dir, name), id, |&other| {
+            let e = &entries[other as usize];
+            key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len))
+        });
     }
 
     /// 새 경로면 넣고 true. 이미 있으면 "디스크에서 봤다"고만 표시한다.
@@ -189,10 +273,10 @@ impl Index {
     /// 다시 읽는 동안 못 본 항목(지워진 파일)을 뺀다. 뺀 게 있으면 true.
     pub fn end_scan(&mut self) -> bool {
         let mut any = false;
-        for e in &mut self.entries {
-            if e.flags & STALE != 0 && e.flags & DEAD == 0 {
-                e.flags |= DEAD;
-                self.dead += 1;
+        for id in 0..self.entries.len() as u32 {
+            let flags = self.entries[id as usize].flags;
+            if flags & STALE != 0 && flags & DEAD == 0 {
+                self.bury(id);
                 any = true;
             }
         }
@@ -202,12 +286,76 @@ impl Index {
     }
 
     /// 자라면서 남긴 빈 자리를 돌려준다.
-    fn shrink(&mut self) {
+    pub fn shrink(&mut self) {
         self.names.shrink_to_fit();
         self.entries.shrink_to_fit();
         self.dirs.shrink_to_fit();
-        self.dir_ids.shrink_to_fit();
-        self.lookup.shrink_to_fit();
+        let Self { lookup, entries, dir_table, dirs, names, hasher, .. } = self;
+        lookup.shrink_to_fit(|&id| {
+            let e = &entries[id as usize];
+            key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len))
+        });
+        dir_table.shrink_to_fit(|&id| {
+            let d = &dirs[id as usize];
+            key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len))
+        });
+    }
+
+    /// `dirs`에 바로 들어 있는 항목의 이름.
+    pub fn children(&self, dirs: &HashSet<PathBuf>) -> HashMap<PathBuf, Vec<OsString>> {
+        let wanted: HashMap<u32, &PathBuf> = dirs.iter().filter_map(|p| Some((self.find_dir(p)?, p))).collect();
+        let mut found: HashMap<PathBuf, Vec<OsString>> = HashMap::new();
+        for item in self.items() {
+            if let Some(path) = wanted.get(&item.entry().dir) {
+                found.entry((*path).clone()).or_default().push(item.raw_name().to_os_string());
+            }
+        }
+        found
+    }
+
+    /// 폴더 경로, 이름 순으로 모든 항목을 넘긴다 (캐시를 늘 같은 순서로 쓴다).
+    pub fn visit_sorted(&self, mut visit: impl FnMut(Item<'_>, &Path) -> io::Result<()>) -> io::Result<()> {
+        let paths = self.all_dir_paths();
+        let mut order: Vec<u32> = (0..self.dirs.len() as u32).collect();
+        order.sort_by(|&a, &b| paths[a as usize].cmp(&paths[b as usize]));
+        let mut rank = vec![0u32; self.dirs.len()];
+        for (at, &dir) in order.iter().enumerate() {
+            rank[dir as usize] = at as u32;
+        }
+        let mut ids: Vec<u32> = self.items().map(|i| i.id).collect();
+        ids.sort_by(|&a, &b| {
+            let at = |id: u32| rank[self.entries[id as usize].dir as usize];
+            at(a).cmp(&at(b)).then_with(|| self.name_of(a).cmp(self.name_of(b)))
+        });
+        let mut full = PathBuf::new();
+        for id in ids {
+            let item = Item { index: self, id };
+            full.clone_from(&paths[item.entry().dir as usize]);
+            full.push(item.raw_name());
+            visit(item, &full)?;
+        }
+        Ok(())
+    }
+
+    /// 색인이 잡고 있는 힙 크기.
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        self.names.capacity()
+            + self.entries.capacity() * std::mem::size_of::<Entry>()
+            + self.dirs.capacity() * std::mem::size_of::<Dir>()
+            + self.lookup.allocation_size()
+            + self.dir_table.allocation_size()
+    }
+
+    /// 항목 하나를 지운 것으로 표시하고 찾기 표에서 뺀다.
+    fn bury(&mut self, id: u32) {
+        let dir = self.entries[id as usize].dir;
+        let hash = key_hash(&self.hasher, dir, self.name_of(id));
+        if let Ok(slot) = self.lookup.find_entry(hash, |&other| other == id) {
+            slot.remove();
+        }
+        self.entries[id as usize].flags |= DEAD;
+        self.dead += 1;
     }
 
     /// `keep`이 거짓인 항목을 뺀다. 뺀 게 있으면 true.
@@ -221,8 +369,19 @@ impl Index {
         if removed.is_empty() {
             return false;
         }
-        // 폴더마다 한 번만 판단한다.
-        let dir_gone: Vec<bool> = self.dirs.iter().map(|d| d.ancestors().any(|a| removed.contains(a))).collect();
+        // 부모가 앞 번호라서 한 번 훑으면 아래 폴더까지 정해진다.
+        let mut dir_gone = vec![false; self.dirs.len()];
+        for path in removed {
+            if let Some(id) = self.find_dir(path) {
+                dir_gone[id as usize] = true;
+            }
+        }
+        for i in 0..self.dirs.len() {
+            let parent = self.dirs[i].parent;
+            if parent != NO_PARENT && dir_gone[parent as usize] {
+                dir_gone[i] = true;
+            }
+        }
         let mut gone: Vec<u32> = self.items().filter(|i| dir_gone[i.entry().dir as usize]).map(|i| i.id).collect();
         gone.extend(removed.iter().filter_map(|p| self.id_of(p)));
         self.kill(&gone)
@@ -231,10 +390,8 @@ impl Index {
     fn kill(&mut self, ids: &[u32]) -> bool {
         let mut any = false;
         for &id in ids {
-            let e = &mut self.entries[id as usize];
-            if e.flags & DEAD == 0 {
-                e.flags |= DEAD;
-                self.dead += 1;
+            if self.entries[id as usize].flags & DEAD == 0 {
+                self.bury(id);
                 any = true;
             }
         }
@@ -247,10 +404,11 @@ impl Index {
             return;
         }
         let mut fresh = Index::default();
+        let paths = self.all_dir_paths();
         for item in self.items() {
             let e = item.entry();
-            let dir = fresh.dir_id(item.dir());
-            fresh.push(dir, item.raw_name(), e.size, e.secs, e.flags);
+            let dir = fresh.dir_id(&paths[e.dir as usize]);
+            fresh.push(dir, item.raw_name(), item.size(), e.secs, e.flags);
         }
         *self = fresh;
     }
@@ -294,7 +452,7 @@ mod tests {
         let list = [p(r"C:\"), p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\a\한글 파일.pdf"), p("alone")];
         let index: Index = list.iter().cloned().collect();
         assert_eq!(index.paths(), list);
-        assert_eq!(index.dirs.iter().filter(|d| d.as_ref() == Path::new(r"C:\a")).count(), 1);
+        assert_eq!(index.all_dir_paths().iter().filter(|d| d.as_path() == Path::new(r"C:\a")).count(), 1);
         let item = index.get(Path::new(r"C:\a\x.txt")).unwrap();
         assert_eq!(item.name(), Some("x.txt"));
         assert_eq!(index.get(Path::new(r"C:\")).unwrap().name(), None, "드라이브는 검색 결과가 아니다");
@@ -337,5 +495,58 @@ mod tests {
         assert_eq!(index.len(), 400);
         assert_eq!(index.entries.len(), 400, "지운 자리를 정리");
         assert!(index.contains(&p("d/17")) && !index.contains(&p("d/18")));
+    }
+
+    #[test]
+    fn folders_that_are_entries_and_odd_roots_come_back_whole() {
+        let list = [p(r"C:\"), p(r"C:\Users"), p(r"C:\Users\me"), p(r"C:\Users\me\a.txt"), p(r"D:\"), p(r"d\rel.txt")];
+        let mut index: Index = list.iter().cloned().collect();
+        assert_eq!(index.paths(), list);
+        assert!(list.iter().all(|path| index.contains(path)));
+        assert!(!index.contains(&p(r"C:\Users\me\b.txt")) && !index.contains(&p(r"E:\Users")));
+        assert!(index.remove_under(&[p(r"C:\Users")].into_iter().collect()));
+        assert_eq!(index.paths(), [p(r"C:\"), p(r"D:\"), p(r"d\rel.txt")]);
+        assert!(index.insert(&p(r"C:\Users\me\a.txt"), 0, 0));
+        assert!(index.contains(&p(r"C:\Users\me\a.txt")));
+    }
+
+    #[test]
+    fn sizes_survive_and_huge_ones_are_capped() {
+        let mut index = Index::default();
+        index.insert(&p("d/big"), 5 << 32, 1);
+        index.insert(&p("d/huge"), u64::MAX, 2);
+        assert_eq!(index.get(&p("d/big")).unwrap().size(), 5 << 32);
+        assert_eq!(index.get(&p("d/huge")).unwrap().size(), (1 << 40) - 1);
+    }
+
+    #[test]
+    fn compaction_keeps_nested_folders_whole() {
+        let mut index: Index = (0..3000).map(|i| p(&format!(r"C:\a\b{}\f{i}", i % 7))).collect();
+        assert!(index.retain(|i| i.name().is_some_and(|n| n.ends_with('1'))));
+        assert!(index.contains(&p(r"C:\a\b4\f11")));
+        assert_eq!(index.len(), 300);
+    }
+
+    #[test]
+    fn children_lists_only_direct_entries() {
+        let index: Index = [p(r"C:\a\x"), p(r"C:\a\sub"), p(r"C:\a\sub\y"), p(r"C:\b\z")].into_iter().collect();
+        let found = index.children(&[p(r"C:\a"), p(r"C:\none")].into_iter().collect());
+        let mut names = found[&p(r"C:\a")].clone();
+        names.sort();
+        assert_eq!(names, ["sub", "x"]);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn a_large_index_stays_within_its_memory_budget() {
+        // 실제 드라이브처럼: 폴더 하나에 파일 20개, 폴더 깊이 6, 이름 16바이트.
+        let mut index = Index::default();
+        for i in 0..100_000u32 {
+            let dir = i / 20;
+            index.insert(&p(&format!(r"C:\Users\someone\projects\group{:02}\folder{:05}\file{i:08}.dat", dir % 50, dir)), 1, 1);
+        }
+        index.shrink();
+        let per_entry = index.heap_bytes() / index.len();
+        assert!(per_entry <= 50, "항목당 {per_entry}바이트");
     }
 }

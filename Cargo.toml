@@ -1,66 +1,57 @@
 [package]
-name = "rs-alldir"
-version = "0.17.1"
+name = "rs-alldir-gpui"
+version = "0.18.0"
 edition = "2021"
-description = "R.S AllDir: 멀티 패널·탭 파일 탐색기, 이미지/PDF 뷰어, 파일 검색"
-license-file = "LICENSE"
+
+# 0.17.1의 업데이트는 `rs-alldir.exe`가 든 압축만 설치한다.
+[[bin]]
+name = "rs-alldir"
+path = "src/main.rs"
 
 [dependencies]
-# 기본은 wgpu(DirectX 12/Vulkan). OpenGL 방식만 메모리를 덜 쓰는 glow로 그린다.
-# 일부 AMD OpenGL 드라이버(atig6pxx.dll)는 시작 직후 충돌할 수 있어, 그때는 다음 시작에서 DirectX 12로 돌아간다.
-eframe = { version = "0.32", features = ["wgpu", "glow"] }
-egui = "0.32"
-# 트레이에서 다시 띄우려면 앱 창의 핸들이 필요하다.
-raw-window-handle = "0.6"
-# 창을 숨긴 동안 이벤트 루프를 직접 재운다.
-winit = "0.30"
-walkdir = "2"
-image = "0.25"
-lopdf = "0.38"
-chrono = "0.4"
-dirs = "6"
-pdfium-render = "0.8"
-trash = "5"
-rfd = "0.16"
-notify = "8"
-# 압축 파일(zip) 읽기. 기본 기능은 끄고 deflate만 쓴다 (가볍게).
+gpui = "0.3"
+gpui_platform = "0.3"
+# 압축 파일(zip/cbz) 읽기·쓰기. 기본 기능은 끄고 deflate와 AES 암호만 쓴다 (가볍게).
+# 전통 방식(ZipCrypto) 암호 풀기는 기본으로 들어 있다.
 zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
 # 한글 윈도우에서 만든 zip의 CP949 파일 이름을 읽는다.
 encoding_rs = "0.8"
-# 7z 읽기 (순수 Rust, 암호 지원)
+# 7z/cb7 읽기 (순수 Rust, AES-256 암호·헤더 암호화 지원).
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "aes256"] }
+trash = "5"
+notify = "8"
+walkdir = "2"
+dirs = "6"
+pdfium-render = "0.8"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","bmp","webp"] }
 
-# 우클릭의 Windows 탐색기 메뉴, 속성 창, 바로가기.
+# 색인의 찾기 표(index_store.rs): 번호만 담는 해시 표.
+hashbrown = "0.17"
+
+# NTFS 빠른 색인(mft.rs): 이름 있는 파이프와 관리자 승격 실행.
+# 시스템 클립보드 파일 복사/붙여넣기(clipboard.rs): CF_HDROP.
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
-    "Win32_System_Threading",
-    "Win32_Graphics_Gdi",
-    "Win32_Graphics_Imaging",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
-    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
-    "Win32_System_SystemServices",
-    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_SystemServices",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Com",
+    "Win32_Graphics_Gdi",
 ] }
-windows-core = "0.61"
-
-[build-dependencies]
-# 실행 파일(exe)에 아이콘 리소스를 넣는다 (Windows에서만 쓰인다).
-embed-resource = "3"
 
 [profile.release]
-opt-level = 2
-# 실행 파일에서 빌드한 PC의 경로가 든 심볼을 뺀다.
 strip = true

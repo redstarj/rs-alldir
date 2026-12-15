@@ -1,0 +1,352 @@
+//! 설정 저장/로드. `key=value` 한 줄씩인 텍스트 파일.
+//!
+//! 저장 위치:
+//! - 실행 파일 옆에 `portable.txt`가 있으면 그 옆 `data/settings.txt` (포터블 모드)
+//! - 없으면 Windows `%LOCALAPPDATA%\rs-alldir\settings.txt`,
+//!   그 외 `~/.config/rs-alldir/settings.txt`
+//!
+//! 0.17(egui판)과 같은 폴더를 쓰고, 처음에는 그 설정을 읽어 온다([`crate::migrate`]).
+//!
+//! 목록 값(즐겨찾기 등)은 같은 키를 여러 줄 반복해서 적는다.
+//! 모르는 키와 잘못된 값은 무시하고 기본값을 유지한다.
+
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub theme: String,
+    pub panel_count: usize,
+    pub preview: bool,
+    pub preview_side: String,
+    pub show_hidden: bool,
+    pub sort: String,
+    pub view: String,
+    pub ntfs_index: bool,
+    pub index_on: bool,
+    pub index_limit: usize,
+    pub conflict: String,
+    pub trash: bool,
+    pub tray: bool,
+    pub autostart: bool,
+    pub update_check: bool,
+    pub favorites: Vec<PathBuf>,
+    pub context_hidden: Vec<String>,
+    pub context_order: Vec<String>,
+    /// (명령 이름, 단축키 표기) 쌍.
+    pub shortcuts: Vec<(String, String)>,
+    pub language: String,
+    pub close_to_tray: bool,
+    pub global_hotkey: String,
+    pub compare_preview: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            panel_count: 2,
+            preview: true,
+            preview_side: "right".into(),
+            show_hidden: false,
+            sort: "name".into(),
+            view: "list".into(),
+            ntfs_index: false,
+            index_on: true,
+            index_limit: 1_500_000,
+            conflict: "keep".into(),
+            trash: true,
+            tray: true,
+            autostart: false,
+            update_check: true,
+            favorites: Vec::new(),
+            context_hidden: Vec::new(),
+            context_order: Vec::new(),
+            shortcuts: Vec::new(),
+            language: "ko".into(),
+            close_to_tray: true,
+            global_hotkey: "Ctrl+Alt+Space".into(),
+            compare_preview: false,
+        }
+    }
+}
+
+/// 설정 파일 경로.
+pub fn settings_path() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    if let Some(dir) = &exe_dir {
+        if dir.join("portable.txt").is_file() {
+            return dir.join("data").join("settings.txt");
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("rs-alldir").join("settings.txt");
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("rs-alldir")
+                .join("settings.txt");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("rs-alldir")
+                .join("settings.txt");
+        }
+    }
+    // 환경 변수가 없을 때의 최후 수단: 실행 파일 옆 data 폴더.
+    exe_dir
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("data")
+        .join("settings.txt")
+}
+
+/// 저장된 설정을 읽는다. 파일이 없거나 읽을 수 없으면 기본값.
+pub fn load() -> Settings {
+    match std::fs::read_to_string(settings_path()) {
+        Ok(text) => Settings::parse(&text),
+        Err(_) => {
+            let dir = settings_path().parent().map(PathBuf::from).unwrap_or_default();
+            crate::migrate::from_egui(&dir, crate::lang::Lang::system().code())
+                .map(|s| Settings { autostart: crate::autostart_registered(), ..s })
+                .unwrap_or_else(|| Settings {
+                language: crate::lang::Lang::system().code().into(),
+                ..Settings::default()
+            })
+        }
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// 한 줄 값으로 쓸 수 있게 줄바꿈을 없앤다.
+fn one_line(value: &str) -> String {
+    value.replace(['\r', '\n'], " ")
+}
+
+impl Settings {
+    /// 설정을 파일에 쓴다. 실패해도 프로그램은 계속 돈다(다음 저장 때 다시 시도).
+    pub fn save(&self) {
+        let path = settings_path();
+        if let Some(parent) = path.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                return;
+            }
+        }
+        // 쓰는 도중 꺼져도 파일이 깨지지 않게 임시 파일에 쓰고 갈아 끼운다.
+        let tmp = path.with_extension(format!("txt.tmp{}", std::process::id()));
+        if std::fs::write(&tmp, self.to_text()).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    fn to_text(&self) -> String {
+        let mut out = String::new();
+        let mut line = |key: &str, value: &str| {
+            out.push_str(key);
+            out.push('=');
+            out.push_str(&one_line(value));
+            out.push('\n');
+        };
+        line("theme", &self.theme);
+        line("panel_count", &self.panel_count.to_string());
+        line("preview", bool_text(self.preview));
+        line("preview_side", &self.preview_side);
+        line("show_hidden", bool_text(self.show_hidden));
+        line("sort", &self.sort);
+        line("view", &self.view);
+        line("ntfs_index", bool_text(self.ntfs_index));
+        line("index_on", bool_text(self.index_on));
+        line("index_limit", &self.index_limit.to_string());
+        line("conflict", &self.conflict);
+        line("trash", bool_text(self.trash));
+        line("tray", bool_text(self.tray));
+        line("autostart", bool_text(self.autostart));
+        line("update_check", bool_text(self.update_check));
+        line("language", &self.language);
+        line("close_to_tray", bool_text(self.close_to_tray));
+        line("global_hotkey", &self.global_hotkey);
+        line("compare_preview", bool_text(self.compare_preview));
+        for path in &self.favorites {
+            line("favorite", &path.to_string_lossy());
+        }
+        for item in &self.context_hidden {
+            line("context_hidden", item);
+        }
+        for item in &self.context_order {
+            line("context_order", item);
+        }
+        for (action, key) in &self.shortcuts {
+            // 명령 이름과 단축키는 탭으로 나눈다 (둘 다 '='를 품을 수 있다).
+            line("shortcut", &format!("{}\t{}", one_line(action), one_line(key)));
+        }
+        out
+    }
+
+    fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        // 목록은 파일에 적힌 것이 전부다. 첫 항목이 나오면 기본 목록을 버린다.
+        let mut seen_favorites = false;
+        let mut seen_hidden = false;
+        let mut seen_order = false;
+        let mut seen_shortcuts = false;
+        for raw in text.lines() {
+            let line = raw.trim_start();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let key = key.trim();
+            // 목록 값은 경로 앞뒤 공백이 의미 있을 수 있어 그대로 둔다.
+            match key {
+                "favorite" => {
+                    if !seen_favorites {
+                        s.favorites.clear();
+                        seen_favorites = true;
+                    }
+                    if !value.is_empty() {
+                        s.favorites.push(PathBuf::from(value));
+                    }
+                    continue;
+                }
+                "context_hidden" => {
+                    if !seen_hidden {
+                        s.context_hidden.clear();
+                        seen_hidden = true;
+                    }
+                    if !value.is_empty() {
+                        s.context_hidden.push(value.to_string());
+                    }
+                    continue;
+                }
+                "context_order" => {
+                    if !seen_order {
+                        s.context_order.clear();
+                        seen_order = true;
+                    }
+                    if !value.is_empty() {
+                        s.context_order.push(value.to_string());
+                    }
+                    continue;
+                }
+                "shortcut" => {
+                    if !seen_shortcuts {
+                        s.shortcuts.clear();
+                        seen_shortcuts = true;
+                    }
+                    if let Some((action, keys)) = value.split_once('\t') {
+                        if !action.is_empty() {
+                            s.shortcuts.push((action.to_string(), keys.to_string()));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let value = value.trim();
+            match key {
+                "theme" if !value.is_empty() => s.theme = value.into(),
+                "panel_count" => {
+                    if let Ok(n) = value.parse::<usize>() {
+                        s.panel_count = n.clamp(1, 8);
+                    }
+                }
+                "preview" => set_bool(&mut s.preview, value),
+                "preview_side" if !value.is_empty() => s.preview_side = value.into(),
+                "show_hidden" => set_bool(&mut s.show_hidden, value),
+                "sort" if !value.is_empty() => s.sort = value.into(),
+                "view" if !value.is_empty() => s.view = value.into(),
+                "ntfs_index" => set_bool(&mut s.ntfs_index, value),
+                "index_on" => set_bool(&mut s.index_on, value),
+                "index_limit" => {
+                    if let Ok(n) = value.parse::<usize>() {
+                        s.index_limit = n;
+                    }
+                }
+                "conflict" if !value.is_empty() => s.conflict = value.into(),
+                "trash" => set_bool(&mut s.trash, value),
+                "tray" => set_bool(&mut s.tray, value),
+                "autostart" => set_bool(&mut s.autostart, value),
+                "update_check" => set_bool(&mut s.update_check, value),
+                "language" if !value.is_empty() => s.language = value.into(),
+                "close_to_tray" => set_bool(&mut s.close_to_tray, value),
+                "global_hotkey" => s.global_hotkey = value.into(),
+                "compare_preview" => set_bool(&mut s.compare_preview, value),
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+fn bool_text(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn set_bool(slot: &mut bool, value: &str) {
+    if let Some(parsed) = parse_bool(value) {
+        *slot = parsed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let original = Settings {
+            theme: "light".into(),
+            panel_count: 3,
+            preview: false,
+            preview_side: "bottom".into(),
+            show_hidden: true,
+            sort: "modified".into(),
+            view: "grid".into(),
+            ntfs_index: false,
+            index_on: false,
+            index_limit: 500_000,
+            conflict: "skip".into(),
+            trash: false,
+            tray: false,
+            autostart: true,
+            update_check: false,
+            favorites: vec![PathBuf::from(r"C:\Users\a b\문서"), PathBuf::from(r"D:\자료")],
+            context_hidden: vec!["open".into(), "zip".into()],
+            context_order: vec!["zip".into(), "open".into()],
+            shortcuts: vec![("settings".into(), "Ctrl+,".into()), ("search".into(), "Ctrl+Shift+F".into())],
+            language: "ja".into(),
+            close_to_tray: false,
+            global_hotkey: "Ctrl+Alt+F".into(),
+            compare_preview: true,
+        };
+        assert_eq!(Settings::parse(&original.to_text()), original);
+    }
+
+    #[test]
+    fn missing_and_broken_values_fall_back_to_defaults() {
+        assert_eq!(Settings::parse(""), Settings::default());
+        let parsed = Settings::parse("# 주석\ntheme=\npanel_count=엉뚱\npreview=maybe\n모르는키=값\n깨진줄\n");
+        assert_eq!(parsed, Settings::default());
+        let parsed = Settings::parse("panel_count=99\nshow_hidden=on\ntray=0\n");
+        assert_eq!(parsed.panel_count, 8);
+        assert!(parsed.show_hidden);
+        assert!(!parsed.tray);
+    }
+}

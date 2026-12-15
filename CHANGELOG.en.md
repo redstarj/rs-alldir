@@ -2,6 +2,14 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.18.0 (2026-12-15, pre-release)
+
+The interface moved from egui to GPUI.
+
+- The search index uses less memory
+- Later starts read only the folders that changed, using the NTFS change journal (no administrator prompt)
+- No graphics mode choice (DirectX 11 on Windows)
+
 ## 0.17.1 (2026-12-15)
 
 Brings back the 0.16.2 features that 0.17.0 did not have.

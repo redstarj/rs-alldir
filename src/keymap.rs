@@ -1,10 +1,12 @@
-//! 바꿀 수 있는 단축키: 명령 목록, 기본값, 파일 저장 형식.
-//! 복사·잘라내기·붙여넣기와 방향키·Enter·Backspace는 고정이다.
+//! 바꿀 수 있는 단축키: 액션 목록, 기본값, `"Ctrl+Shift+F"` 꼴 파싱, 사용자 덮어쓰기.
+//!
+//! 0.17 `keymap.rs`를 egui 의존 없이 옮겼다. gpui 키 이벤트에서는
+//! `keymap.action_for(mods.control, mods.alt, mods.shift, &ks.key)`처럼 부른다.
+//! 방향키·Enter·Backspace·Tab(패널 전환) 같은 탐색 키는 여기서 다루지 않는다.
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Cmd {
+/// 단축키로 실행할 수 있는 액션. 저장 이름(`id`)은 설정 파일에 그대로 적힌다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
     QuickSearch,
     FindWindow,
     Settings,
@@ -13,149 +15,272 @@ pub enum Cmd {
     NextTab,
     SelectAll,
     Rename,
+    BatchRename,
     Delete,
+    DeletePermanent,
+    Undo,
+    Copy,
+    Cut,
+    Paste,
+    Refresh,
+    NewFolder,
+    Preview,
+    PathInput,
+    CopyOther,
+    MoveOther,
 }
 
-/// (명령, 저장 이름, 한국어 이름, 영어 이름)
-pub const ALL: [(Cmd, &str, &str, &str); 9] = [
-    (Cmd::QuickSearch, "quick-search", "빠른 검색", "Quick search"),
-    (Cmd::FindWindow, "find-window", "검색 창", "Search window"),
-    (Cmd::Settings, "settings", "설정", "Settings"),
-    (Cmd::NewTab, "new-tab", "새 탭", "New tab"),
-    (Cmd::CloseTab, "close-tab", "탭 닫기", "Close tab"),
-    (Cmd::NextTab, "next-tab", "다음 탭", "Next tab"),
-    (Cmd::SelectAll, "select-all", "모두 선택", "Select all"),
-    (Cmd::Rename, "rename", "이름 변경", "Rename"),
-    (Cmd::Delete, "delete", "삭제", "Delete"),
+/// (액션, 저장 이름, 기본 단축키). 이름표 문구는 `lang`의 `key.<저장 이름>` 키를 쓴다.
+pub const ALL: &[(Action, &str, &str)] = &[
+    (Action::QuickSearch, "quick_search", "Ctrl+F"),
+    (Action::FindWindow, "find_window", "Ctrl+Shift+F"),
+    (Action::Settings, "settings", "Ctrl+,"),
+    (Action::NewTab, "new_tab", "Ctrl+T"),
+    (Action::CloseTab, "close_tab", "Ctrl+W"),
+    (Action::NextTab, "next_tab", "Ctrl+Tab"),
+    (Action::SelectAll, "select_all", "Ctrl+A"),
+    (Action::Rename, "rename", "F2"),
+    (Action::BatchRename, "batch_rename", "Ctrl+F2"),
+    (Action::Delete, "delete", "Delete"),
+    (Action::DeletePermanent, "delete_permanent", "Shift+Delete"),
+    (Action::Undo, "undo", "Ctrl+Z"),
+    (Action::Copy, "copy", "Ctrl+C"),
+    (Action::Cut, "cut", "Ctrl+X"),
+    (Action::Paste, "paste", "Ctrl+V"),
+    (Action::Refresh, "refresh", "Ctrl+R"),
+    (Action::NewFolder, "new_folder", "Ctrl+Shift+N"),
+    (Action::Preview, "preview", "Ctrl+P"),
+    (Action::PathInput, "path_input", "Ctrl+L"),
+    (Action::CopyOther, "copy_other", "F5"),
+    (Action::MoveOther, "move_other", "F6"),
 ];
 
-fn default_of(cmd: Cmd) -> KeyboardShortcut {
-    let ctrl = Modifiers::COMMAND;
-    let key = |m, k| KeyboardShortcut::new(m, k);
-    match cmd {
-        Cmd::QuickSearch => key(ctrl, Key::F),
-        Cmd::FindWindow => key(ctrl | Modifiers::SHIFT, Key::F),
-        Cmd::Settings => key(ctrl, Key::Comma),
-        Cmd::NewTab => key(ctrl, Key::T),
-        Cmd::CloseTab => key(ctrl, Key::W),
-        Cmd::NextTab => key(ctrl, Key::Tab),
-        Cmd::SelectAll => key(ctrl, Key::A),
-        Cmd::Rename => key(Modifiers::NONE, Key::F2),
-        Cmd::Delete => key(Modifiers::NONE, Key::Delete),
+impl Action {
+    pub fn id(self) -> &'static str {
+        ALL.iter().find(|(a, ..)| *a == self).map(|(_, id, _)| *id).unwrap_or("")
+    }
+
+    pub fn from_id(id: &str) -> Option<Action> {
+        // 0.17 저장 이름(하이픈)도 받아 준다.
+        let id = id.trim().replace('-', "_");
+        ALL.iter().find(|(_, name, _)| *name == id).map(|(a, ..)| *a)
+    }
+
+    pub fn default_shortcut(self) -> Shortcut {
+        let text = ALL.iter().find(|(a, ..)| *a == self).map(|(.., s)| *s).unwrap_or("");
+        Shortcut::parse(text).expect("기본 단축키 표가 잘못됐다")
     }
 }
 
-/// "Ctrl+Shift+F" 꼴.
-pub fn text(s: &KeyboardShortcut) -> String {
-    let mut out = String::new();
-    if s.modifiers.command || s.modifiers.ctrl {
-        out.push_str("Ctrl+");
-    }
-    if s.modifiers.alt {
-        out.push_str("Alt+");
-    }
-    if s.modifiers.shift {
-        out.push_str("Shift+");
-    }
-    out.push_str(if s.logical_key == Key::Comma { "," } else { s.logical_key.name() });
-    out
+/// 조합키 + 키 하나. `key`는 정규화된 이름이다(대문자 한 글자, `F2`, `Delete`, `,`, …).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Shortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
 }
 
-pub fn parse(t: &str) -> Option<KeyboardShortcut> {
-    let mut modifiers = Modifiers::NONE;
-    let mut rest = t.trim();
-    loop {
-        if let Some(r) = rest.strip_prefix("Ctrl+") {
-            modifiers |= Modifiers::COMMAND;
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("Alt+") {
-            modifiers |= Modifiers::ALT;
-            rest = r;
-        } else if let Some(r) = rest.strip_prefix("Shift+") {
-            modifiers |= Modifiers::SHIFT;
-            rest = r;
-        } else {
-            break;
+impl Shortcut {
+    pub fn new(ctrl: bool, alt: bool, shift: bool, key: &str) -> Option<Shortcut> {
+        Some(Shortcut { ctrl, alt, shift, key: normalize_key(key)? })
+    }
+
+    /// `"Ctrl+Shift+F"`, `"f2"`, `"Shift+Del"` 꼴. 조합키 순서는 상관없고 대소문자를 가리지 않는다.
+    pub fn parse(text: &str) -> Option<Shortcut> {
+        let mut parts: Vec<&str> = text.trim().split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let key = parts.pop()?;
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        for part in parts {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" | "cmd" | "command" | "meta" | "super" | "win" => ctrl = true,
+                "alt" | "option" => alt = true,
+                "shift" => shift = true,
+                _ => return None,
+            }
         }
+        Shortcut::new(ctrl, alt, shift, key)
     }
-    let key = if rest == "," { Key::Comma } else { Key::from_name(rest)? };
-    Some(KeyboardShortcut::new(modifiers, key))
+
+    /// 화면·설정 파일에 적는 꼴: `Ctrl+Alt+Shift+키`.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        if self.ctrl {
+            out.push_str("Ctrl+");
+        }
+        if self.alt {
+            out.push_str("Alt+");
+        }
+        if self.shift {
+            out.push_str("Shift+");
+        }
+        out.push_str(&self.key);
+        out
+    }
+
+    /// 눌린 키와 정확히 같은지. `Ctrl+F`는 `Ctrl+Shift+F`에 반응하지 않는다.
+    pub fn matches(&self, ctrl: bool, alt: bool, shift: bool, key: &str) -> bool {
+        self.ctrl == ctrl && self.alt == alt && self.shift == shift && normalize_key(key).as_deref() == Some(&self.key)
+    }
 }
 
-#[derive(Clone)]
-pub struct Keymap(Vec<(Cmd, Option<KeyboardShortcut>)>);
+impl std::fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+/// gpui·egui·설정 파일이 제각각 적는 키 이름을 하나로 맞춘다. 모르는 이름은 `None`.
+pub fn normalize_key(key: &str) -> Option<String> {
+    let key = key.trim();
+    if key.chars().count() == 1 {
+        let c = key.chars().next().unwrap();
+        return Some(if c.is_ascii_alphabetic() { c.to_ascii_uppercase().to_string() } else { c.to_string() });
+    }
+    let lower = key.to_ascii_lowercase();
+    // F1..F24
+    if let Some(n) = lower.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+        return (1..=24).contains(&n).then(|| format!("F{n}"));
+    }
+    let name = match lower.as_str() {
+        "del" | "delete" => "Delete",
+        "esc" | "escape" => "Escape",
+        "return" | "enter" => "Enter",
+        "space" | "spacebar" => "Space",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "insert" | "ins" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" | "page_up" => "PageUp",
+        "pagedown" | "pgdn" | "page_down" => "PageDown",
+        "arrowup" | "up" => "Up",
+        "arrowdown" | "down" => "Down",
+        "arrowleft" | "left" => "Left",
+        "arrowright" | "right" => "Right",
+        "comma" => ",",
+        "period" | "dot" => ".",
+        "minus" => "-",
+        "equal" | "equals" => "=",
+        "slash" => "/",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "quote" | "apostrophe" => "'",
+        "bracketleft" | "leftbracket" => "[",
+        "bracketright" | "rightbracket" => "]",
+        "grave" | "backquote" => "`",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+#[derive(Clone, Debug)]
+pub struct Keymap {
+    bindings: Vec<(Action, Option<Shortcut>)>,
+}
 
 impl Default for Keymap {
     fn default() -> Self {
-        Keymap(ALL.iter().map(|&(c, ..)| (c, Some(default_of(c)))).collect())
+        Keymap { bindings: ALL.iter().map(|(a, ..)| (*a, Some(a.default_shortcut()))).collect() }
     }
 }
 
 impl Keymap {
-    pub fn get(&self, cmd: Cmd) -> Option<KeyboardShortcut> {
-        self.0.iter().find(|e| e.0 == cmd).and_then(|e| e.1)
+    pub fn new() -> Keymap {
+        Keymap::default()
+    }
+
+    /// 기본값 위에 사용자 설정(액션 id, 단축키 표기)을 덮는다.
+    /// 빈 표기는 "단축키 없음". 잘못된 줄은 건너뛰고 그 사유를 모아 돌려준다.
+    pub fn from_overrides<'a>(overrides: impl IntoIterator<Item = (&'a str, &'a str)>) -> (Keymap, Vec<String>) {
+        let mut map = Keymap::default();
+        let errors = map.apply_overrides(overrides);
+        (map, errors)
+    }
+
+    /// 설정 파일(`settings.shortcuts`의 `(이름, 표기)` 쌍)에서 바로 만든다.
+    pub fn from_pairs(pairs: &[(String, String)]) -> (Keymap, Vec<String>) {
+        Keymap::from_overrides(pairs.iter().map(|(id, text)| (id.as_str(), text.as_str())))
+    }
+
+    pub fn apply_overrides<'a>(&mut self, overrides: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (id, text) in overrides {
+            let Some(action) = Action::from_id(id) else {
+                errors.push(tf!("모르는 액션: {id}"; id));
+                continue;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                self.set(action, None);
+            } else if let Some(shortcut) = Shortcut::parse(text) {
+                self.set(action, Some(shortcut));
+            } else {
+                errors.push(tf!("단축키를 읽을 수 없습니다: {id}={text}"; id, text));
+            }
+        }
+        errors
+    }
+
+    pub fn get(&self, action: Action) -> Option<&Shortcut> {
+        self.bindings.iter().find(|(a, _)| *a == action).and_then(|(_, s)| s.as_ref())
     }
 
     /// 화면에 보여 줄 글자. 없으면 빈 문자열.
-    pub fn label(&self, cmd: Cmd) -> String {
-        self.get(cmd).map(|s| text(&s)).unwrap_or_default()
+    pub fn label(&self, action: Action) -> String {
+        self.get(action).map(Shortcut::text).unwrap_or_default()
     }
 
-    /// 단축키를 정한다. 같은 키를 쓰던 다른 명령은 비우고 그 명령을 돌려준다.
-    pub fn set(&mut self, cmd: Cmd, shortcut: Option<KeyboardShortcut>) -> Option<Cmd> {
+    /// 단축키를 정한다. 같은 키를 쓰던 다른 액션은 비우고 그 액션을 돌려준다.
+    pub fn set(&mut self, action: Action, shortcut: Option<Shortcut>) -> Option<Action> {
         let mut taken = None;
-        for e in self.0.iter_mut() {
-            if e.0 != cmd && shortcut.is_some() && e.1 == shortcut {
-                e.1 = None;
-                taken = Some(e.0);
+        for (other, bound) in self.bindings.iter_mut() {
+            if *other != action && shortcut.is_some() && *bound == shortcut {
+                *bound = None;
+                taken = Some(*other);
             }
         }
-        for e in self.0.iter_mut() {
-            if e.0 == cmd {
-                e.1 = shortcut;
-            }
+        if let Some((_, bound)) = self.bindings.iter_mut().find(|(other, _)| *other == action) {
+            *bound = shortcut;
         }
         taken
     }
 
-    pub fn serialize(&self) -> String {
-        ALL.iter().map(|&(c, id, ..)| format!("{id}={}\n", self.label(c))).collect()
+    pub fn reset(&mut self, action: Action) {
+        self.set(action, Some(action.default_shortcut()));
     }
 
-    pub fn parse(saved: &str) -> Keymap {
-        let mut map = Keymap::default();
-        for line in saved.lines() {
-            let Some((id, value)) = line.split_once('=') else { continue };
-            let Some(&(cmd, ..)) = ALL.iter().find(|a| a.1 == id) else { continue };
-            let value = value.trim();
-            if value.is_empty() {
-                map.set(cmd, None);
-            } else if let Some(s) = parse(value) {
-                map.set(cmd, Some(s));
-            }
-        }
-        map
+    pub fn reset_all(&mut self) {
+        *self = Keymap::default();
     }
 
-    /// 이번 프레임에 눌렸으면 입력에서 빼고 true. 조합키는 정확히 같아야 한다
-    /// (Ctrl+F가 Ctrl+Shift+F에 반응하지 않게).
-    pub fn take(&self, ctx: &egui::Context, cmd: Cmd) -> bool {
-        let Some(s) = self.get(cmd) else { return false };
-        ctx.input_mut(|i| {
-            let before = i.events.len();
-            i.events.retain(|e| {
-                !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
-                    if *key == s.logical_key && same(*modifiers, s.modifiers))
-            });
-            i.events.len() != before
-        })
+    /// 눌린 키에 맞는 액션. 조합키는 정확히 같아야 한다.
+    pub fn action_for(&self, ctrl: bool, alt: bool, shift: bool, key: &str) -> Option<Action> {
+        let key = normalize_key(key)?;
+        self.bindings
+            .iter()
+            .find(|(_, s)| s.as_ref().is_some_and(|s| s.ctrl == ctrl && s.alt == alt && s.shift == shift && s.key == key))
+            .map(|(a, _)| *a)
     }
-}
 
-fn same(pressed: Modifiers, wanted: Modifiers) -> bool {
-    (pressed.command || pressed.ctrl) == (wanted.command || wanted.ctrl)
-        && pressed.alt == wanted.alt
-        && pressed.shift == wanted.shift
+    /// 기본값과 다른 것만 `(액션 id, 표기)`로. 설정 파일에 그대로 저장한다.
+    pub fn overrides(&self) -> Vec<(String, String)> {
+        self.bindings
+            .iter()
+            .filter(|(a, s)| *s != Some(a.default_shortcut()))
+            .map(|(a, s)| (a.id().to_string(), s.as_ref().map(Shortcut::text).unwrap_or_default()))
+            .collect()
+    }
+
+    /// `id=Ctrl+Shift+F` 한 줄씩인 글. [`Keymap::parse_text`]와 짝이다.
+    pub fn to_text(&self) -> String {
+        self.overrides().iter().map(|(id, text)| format!("{id}={text}\n")).collect()
+    }
+
+    pub fn parse_text(text: &str) -> (Keymap, Vec<String>) {
+        let pairs: Vec<(&str, &str)> = text.lines().filter_map(|line| line.trim().split_once('=')).collect();
+        Keymap::from_overrides(pairs)
+    }
 }
 
 #[cfg(test)]
@@ -163,15 +288,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcuts_round_trip_and_a_reused_key_leaves_the_old_command() {
-        let mut map = Keymap::default();
-        assert_eq!(map.label(Cmd::QuickSearch), "Ctrl+F");
-        assert_eq!(map.label(Cmd::Settings), "Ctrl+,");
-        assert_eq!(map.set(Cmd::NewTab, parse("Ctrl+F")), Some(Cmd::QuickSearch));
-        assert_eq!(map.label(Cmd::QuickSearch), "");
-        let again = Keymap::parse(&map.serialize());
-        assert_eq!(again.label(Cmd::NewTab), "Ctrl+F");
-        assert_eq!(again.label(Cmd::QuickSearch), "");
-        assert_eq!(again.label(Cmd::FindWindow), "Ctrl+Shift+F");
+    fn parse_and_display_round_trip() {
+        assert_eq!(Shortcut::parse("Ctrl+Shift+F").unwrap().text(), "Ctrl+Shift+F");
+        assert_eq!(Shortcut::parse("shift+ctrl+f").unwrap().text(), "Ctrl+Shift+F");
+        assert_eq!(Shortcut::parse("f2").unwrap().text(), "F2");
+        assert_eq!(Shortcut::parse("Ctrl+,").unwrap().text(), "Ctrl+,");
+        assert_eq!(Shortcut::parse("Shift+Del").unwrap().text(), "Shift+Delete");
+        assert!(Shortcut::parse("Ctrl+없는키").is_none());
+        assert!(Shortcut::parse("").is_none());
+        assert!(Shortcut::parse("Ctrl+").is_none());
+    }
+
+    #[test]
+    fn matching_is_exact() {
+        let map = Keymap::default();
+        assert_eq!(map.action_for(true, false, false, "f"), Some(Action::QuickSearch));
+        assert_eq!(map.action_for(true, false, true, "F"), Some(Action::FindWindow));
+        assert_eq!(map.action_for(false, false, false, "F2"), Some(Action::Rename));
+        assert_eq!(map.action_for(true, false, false, ","), Some(Action::Settings));
+        assert_eq!(map.action_for(true, true, false, "f"), None);
+    }
+
+    #[test]
+    fn overrides_steal_clear_and_round_trip() {
+        let (mut map, errors) = Keymap::from_overrides([("new-tab", "Ctrl+F"), ("rename", ""), ("모름", "Ctrl+Q"), ("copy", "이상함")]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(map.label(Action::NewTab), "Ctrl+F");
+        assert_eq!(map.label(Action::QuickSearch), "", "뺏긴 쪽은 비운다");
+        assert_eq!(map.label(Action::Rename), "");
+        let (again, errors) = Keymap::parse_text(&map.to_text());
+        assert!(errors.is_empty());
+        assert_eq!(again.label(Action::NewTab), "Ctrl+F");
+        assert_eq!(again.label(Action::QuickSearch), "");
+        map.reset(Action::Rename);
+        assert_eq!(map.label(Action::Rename), "F2");
     }
 }

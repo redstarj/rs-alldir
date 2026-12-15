@@ -1,0 +1,594 @@
+//! 색인 상태: 캐시 읽기, 백그라운드 스캔, 변경 감시, 저장.
+//!
+//! 0.17과 같은 모듈과 파일(`index-cache-v1.txt`, `index-drives-v1.txt`,
+//! `index-excluded-v1.txt`)을 쓴다. 화면과는 떼어 두고 [`Indexing::drain`]을
+//! 주기적으로 부르기만 하면 된다.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use notify::Watcher;
+
+use crate::index_cache::{load_cache, save_cache};
+use crate::index_store::Index;
+use crate::indexer::{self, IndexMsg, Scope, WatchOp};
+use crate::query::Query;
+use crate::search::SearchHit;
+use crate::usn::{self, Checkpoint, Cursor};
+
+const DRIVES_FILE: &str = "index-drives-v1.txt";
+const EXCLUDED_FILE: &str = "index-excluded-v1.txt";
+/// 변경 기록을 어디까지 반영했는지.
+const USN_FILE: &str = "index-usn-v1.txt";
+/// 한 번에 색인을 받아들이는 데 쓰는 최대 시간 (화면이 멈추지 않게).
+const DRAIN_BUDGET: Duration = Duration::from_millis(30);
+/// 변경 알림을 모아서 반영하는 간격.
+const WATCH_DELAY: Duration = Duration::from_millis(700);
+/// 캐시를 다시 저장하는 최소 간격.
+const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// 켜져 있는 동안 변경 기록을 다시 읽는 간격. 저널이 밀려나기 전에 위치를 당겨 둔다.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(600);
+
+static WRITING: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub on: bool,
+    pub ntfs: bool,
+    pub limit: usize,
+}
+
+type Mark = (String, bool, Vec<Cursor>);
+type WatchRx = Receiver<Result<notify::Event, notify::Error>>;
+
+pub struct Indexing {
+    home: PathBuf,
+    cache_file: PathBuf,
+    options: Options,
+    index: Index,
+    rx: Option<Receiver<IndexMsg>>,
+    watcher: Option<notify::RecommendedWatcher>,
+    watch_rx: Option<WatchRx>,
+    watch_filter: Arc<Mutex<Vec<PathBuf>>>,
+    pub drives: Vec<PathBuf>,
+    watched_drives: Vec<PathBuf>,
+    pub excluded: Vec<String>,
+    pending: Vec<WatchOp>,
+    first_event: Option<Instant>,
+    dirty: bool,
+    last_saved: Instant,
+    catch_up_every: Duration,
+    last_caught_up: Instant,
+    /// 주기적으로 당겨 읽는 중. 화면에는 "읽는 중"으로 보이지 않는다.
+    quiet: bool,
+    /// NTFS 빠른 색인을 못 써서 일반 방식으로 읽었다.
+    pub ntfs_failed: bool,
+    /// 지금 색인에 반영된 변경 기록 위치. 전체를 읽는 중이거나 저널이 없으면 None.
+    cursors: Option<Vec<Cursor>>,
+    /// 지금 색인이 권한과 상관없이 모든 폴더를 본 방식으로 만들어졌는지.
+    all_readable: bool,
+    /// 읽기가 끝나면 `cursors`가 될 값.
+    next_cursors: Option<Vec<Cursor>>,
+    /// 상태 줄에 한 번 보여 줄 말.
+    pub note: Option<String>,
+}
+
+fn lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn stamp(file: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(file).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), modified.as_nanos()))
+}
+
+/// 캐시를 쓰고 위치 표시를 남긴다. 표시는 먼저 지워서, 쓰다 끊기면 다음에 전체를 읽는다.
+fn write_cache(file: &Path, home: &Path, index: &Index, mark: Option<Mark>) {
+    // 저장이 겹치면 다른 캐시의 표시가 남을 수 있어 한 번에 하나만 쓴다.
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(file.with_file_name(USN_FILE));
+    if save_cache(file, home, index).is_err() {
+        return;
+    }
+    if let Some(mark) = mark {
+        write_mark(file, mark);
+    }
+}
+
+fn write_mark(file: &Path, (scope, all_readable, cursors): Mark) {
+    if let Some(cache) = stamp(file) {
+        let _ = std::fs::write(file.with_file_name(USN_FILE), Checkpoint { scope, cache, all_readable, cursors }.to_text());
+    }
+}
+
+impl Indexing {
+    pub fn new(home: PathBuf, cache_file: PathBuf, options: Options) -> Self {
+        let drives = lines(&cache_file.with_file_name(DRIVES_FILE)).into_iter().map(PathBuf::from).collect();
+        let excluded = lines(&cache_file.with_file_name(EXCLUDED_FILE));
+        let mut this = Self {
+            home,
+            cache_file,
+            options,
+            index: Index::default(),
+            rx: None,
+            watcher: None,
+            watch_rx: None,
+            watch_filter: Default::default(),
+            drives,
+            watched_drives: vec![],
+            excluded,
+            pending: vec![],
+            first_event: None,
+            dirty: false,
+            last_saved: Instant::now(),
+            catch_up_every: CATCH_UP_EVERY,
+            last_caught_up: Instant::now(),
+            quiet: false,
+            ntfs_failed: false,
+            cursors: None,
+            next_cursors: None,
+            all_readable: false,
+            note: None,
+        };
+        if this.options.on {
+            let loaded = this.load();
+            this.watch();
+            match this.checkpoint().filter(|_| loaded) {
+                Some(saved) => {
+                    this.all_readable = saved.all_readable;
+                    this.catch_up(saved.cursors);
+                }
+                None => this.scan(),
+            }
+        }
+        this
+    }
+
+    fn root_of<'a>(&'a self, path: &Path) -> &'a Path {
+        self.drives.iter().find(|r| path.starts_with(r) && !path.starts_with(&self.home)).map_or(&self.home, |r| r)
+    }
+
+    fn is_excluded(&self, path: &Path) -> bool {
+        indexer::excluded(&self.excluded, self.root_of(path), path)
+    }
+
+    /// 지난번 캐시를 읽어 스캔이 끝나기 전에도 검색할 수 있게 한다.
+    fn load(&mut self) -> bool {
+        let mut index = Index::default();
+        let loaded = load_cache(&self.cache_file, &self.home, |path, size, secs| {
+            if !self.is_excluded(path) {
+                index.insert(path, size, secs);
+            }
+        });
+        self.index = index;
+        loaded
+    }
+
+    fn scope(&self) -> Scope {
+        Scope { home: self.home.clone(), drives: self.drives.clone(), rules: self.excluded.clone(), all_readable: self.all_readable }
+    }
+
+    /// 무엇을 색인하는지. 하나라도 달라지면 저장해 둔 위치를 쓰지 않는다.
+    fn scope_text(&self) -> String {
+        let drives: Vec<_> = self.drives.iter().map(|d| d.display().to_string()).collect();
+        format!("{}|{}|{}|{}", self.home.display(), drives.join(";"), self.excluded.join(";"), self.options.limit)
+    }
+
+    /// 색인하는 곳이 있는 드라이브들 (`C:\`).
+    fn volumes(&self) -> Vec<String> {
+        let mut volumes: Vec<String> = Vec::new();
+        for path in std::iter::once(&self.home).chain(&self.drives) {
+            if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+                let drive = format!("{}\\", prefix.as_os_str().to_string_lossy().to_uppercase());
+                if !volumes.contains(&drive) {
+                    volumes.push(drive);
+                }
+            }
+        }
+        volumes
+    }
+
+    /// 지금 캐시와 설정에 맞는 저장된 위치.
+    fn checkpoint(&self) -> Option<Checkpoint> {
+        let text = std::fs::read_to_string(self.cache_file.with_file_name(USN_FILE)).ok()?;
+        let saved = Checkpoint::parse(&text)?;
+        let volumes = self.volumes();
+        let same = saved.scope == self.scope_text()
+            && Some(saved.cache) == stamp(&self.cache_file)
+            && saved.cursors.iter().map(|c| &c.drive).eq(volumes.iter());
+        same.then_some(saved)
+    }
+
+    /// 바뀐 폴더만 다시 읽는다. 다 읽을 때까지 `from`이 그대로 저장할 위치다.
+    fn catch_up(&mut self, from: Vec<Cursor>) {
+        self.cursors = Some(from.clone());
+        self.next_cursors = None;
+        self.rx = Some(indexer::start_catch_up(self.scope(), from));
+    }
+
+    fn scan(&mut self) {
+        // 읽기 전에 위치를 잡아야 읽는 동안의 변화가 다음에 다시 반영된다.
+        self.next_cursors = usn::cursors(&self.volumes());
+        self.cursors = None;
+        self.all_readable = false;
+        self.quiet = false;
+        self.index.begin_scan();
+        self.ntfs_failed = false;
+        self.rx = Some(indexer::start_indexing(
+            self.home.clone(),
+            self.drives.clone(),
+            self.excluded.clone(),
+            self.options.limit,
+            self.options.ntfs,
+        ));
+    }
+
+    fn watch(&mut self) {
+        match indexer::start_watcher(&self.home, self.watch_filter.clone()) {
+            Ok((watcher, rx)) => {
+                self.watcher = Some(watcher);
+                self.watch_rx = Some(rx);
+                self.watched_drives.clear();
+                self.sync_drive_watches();
+            }
+            Err(_) => self.watcher = None,
+        }
+    }
+
+    /// 색인할 추가 드라이브에 맞춰 감시를 걸거나 푼다.
+    fn sync_drive_watches(&mut self) {
+        let Some(watcher) = self.watcher.as_mut() else { return };
+        let wanted: Vec<PathBuf> = self.drives.iter().filter(|d| indexer::watchable(d)).cloned().collect();
+        for gone in self.watched_drives.iter().filter(|d| !wanted.contains(d)) {
+            let _ = watcher.unwatch(gone);
+        }
+        // 감시 스레드가 걸자마자 온 알림을 버리지 않도록 목록을 먼저 알린다.
+        *self.watch_filter.lock().unwrap_or_else(|e| e.into_inner()) = wanted.clone();
+        let mut now = Vec::new();
+        for drive in wanted {
+            if self.watched_drives.contains(&drive) || watcher.watch(&drive, notify::RecursiveMode::Recursive).is_ok() {
+                now.push(drive);
+            }
+        }
+        self.watched_drives = now;
+    }
+
+    /// 설정이 바뀌었을 때. 끄면 메모리를 비우고, 켜거나 바꾸면 다시 읽는다.
+    pub fn set_options(&mut self, options: Options) {
+        let was_on = self.options.on;
+        self.options = options;
+        if !self.options.on {
+            self.index = Index::default();
+            self.rx = None;
+            self.watcher = None;
+            self.watch_rx = None;
+            self.pending.clear();
+            self.dirty = false;
+        } else if was_on {
+            self.reindex();
+        } else {
+            self.load();
+            self.watch();
+            self.scan();
+        }
+    }
+
+    pub fn reindex(&mut self) {
+        if self.options.on {
+            self.sync_drive_watches();
+            self.scan();
+        }
+    }
+
+    /// 드라이브를 색인 대상에 넣거나 뺀다.
+    pub fn toggle_drive(&mut self, drive: PathBuf) {
+        match self.drives.iter().position(|d| *d == drive) {
+            Some(i) => {
+                self.drives.remove(i);
+            }
+            None => self.drives.push(drive),
+        }
+        let text: String = self.drives.iter().map(|d| format!("{}\n", d.display())).collect();
+        self.write_list(DRIVES_FILE, &text);
+        self.reindex();
+    }
+
+    /// 제외 목록에 넣거나 뺀다.
+    pub fn toggle_excluded(&mut self, rule: String) {
+        match self.excluded.iter().position(|r| *r == rule) {
+            Some(i) => {
+                self.excluded.remove(i);
+            }
+            None => self.excluded.push(rule),
+        }
+        let text: String = self.excluded.iter().map(|r| format!("{r}\n")).collect();
+        self.write_list(EXCLUDED_FILE, &text);
+        self.reindex();
+    }
+
+    fn write_list(&self, name: &str, text: &str) {
+        let file = self.cache_file.with_file_name(name);
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, text);
+    }
+
+    /// 스캔과 감시에서 온 것을 색인에 반영한다. 화면을 다시 그려야 하면 true.
+    pub fn drain(&mut self) -> bool {
+        let mut changed = false;
+        let started = Instant::now();
+        while let Some(rx) = &self.rx {
+            if started.elapsed() > DRAIN_BUDGET {
+                break;
+            }
+            match rx.try_recv() {
+                Ok(IndexMsg::Batch(batch)) => {
+                    for (path, meta) in batch {
+                        changed |= self.index.insert(&path, meta.0, meta.1);
+                    }
+                }
+                Ok(IndexMsg::ScanStarted) => {}
+                Ok(IndexMsg::NtfsFailed) => self.ntfs_failed = true,
+                Ok(IndexMsg::FastRead) => self.all_readable = true,
+                Ok(IndexMsg::Changes(None)) if self.quiet => {
+                    // 쓰는 중에는 확인 창을 띄우지 않는다. 다음 실행 때 전체를 읽는다.
+                    self.cursors = None;
+                    self.rx = None;
+                }
+                Ok(IndexMsg::Changes(None)) => {
+                    // 기록이 밀려났거나 읽을 수 없다.
+                    self.scan();
+                    changed = true;
+                    break;
+                }
+                Ok(IndexMsg::Changes(Some(delta))) => {
+                    let (fresh, differs) = indexer::reconcile(&mut self.index, &delta);
+                    if !self.quiet {
+                        self.note = Some(tf!("바뀐 폴더 {}곳만 다시 읽었습니다", delta.listings.len()));
+                    }
+                    self.next_cursors = Some(delta.cursors);
+                    self.dirty |= differs;
+                    changed |= differs || !self.quiet;
+                    if fresh.is_empty() {
+                        self.finish();
+                    } else {
+                        self.rx = Some(indexer::start_walk(self.scope(), fresh));
+                    }
+                }
+                Ok(IndexMsg::Done(_)) => {
+                    self.finish();
+                    changed = true;
+                }
+                Err(_) => break,
+            }
+        }
+        changed |= self.drain_watch();
+        if self.options.on && self.rx.is_none() && self.last_caught_up.elapsed() >= self.catch_up_every {
+            self.last_caught_up = Instant::now();
+            if let Some(from) = self.cursors.clone() {
+                self.quiet = true;
+                self.catch_up(from);
+            }
+        }
+        if self.dirty && self.last_saved.elapsed() >= SAVE_INTERVAL {
+            self.save();
+        }
+        changed
+    }
+
+    fn finish(&mut self) {
+        // 전체를 읽었을 때, 캐시에는 있는데 이번에 못 본 것은 지워진 파일이다.
+        self.index.end_scan();
+        self.rx = None;
+        self.cursors = self.next_cursors.take();
+        self.last_caught_up = Instant::now();
+        if !self.quiet {
+            self.save();
+        } else if !self.dirty {
+            // 캐시는 그대로다. 위치만 새로 적어 수십 MB를 다시 쓰지 않는다.
+            if let Some(mark) = self.mark() {
+                let file = self.cache_file.clone();
+                std::thread::spawn(move || {
+                    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+                    write_mark(&file, mark);
+                });
+            }
+        }
+        // 달라진 것이 있으면 평소처럼 잠시 뒤에 저장한다.
+    }
+
+    fn drain_watch(&mut self) -> bool {
+        let mut ops = Vec::new();
+        if let Some(rx) = &self.watch_rx {
+            while let Ok(result) = rx.try_recv() {
+                if let Ok(event) = result {
+                    ops.extend(indexer::event_to_ops(&self.home, &self.watched_drives, &event));
+                }
+            }
+        }
+        for op in ops {
+            // 제외한 폴더의 변화는 색인에 넣지 않는다.
+            let op = match op {
+                WatchOp::Add(p) if self.is_excluded(&p) => continue,
+                WatchOp::Rename(from, to) if self.is_excluded(&to) => WatchOp::Remove(from),
+                other => other,
+            };
+            self.pending.push(op);
+            self.first_event.get_or_insert_with(Instant::now);
+        }
+        if !self.first_event.is_some_and(|t| t.elapsed() >= WATCH_DELAY) {
+            return false;
+        }
+        self.first_event = None;
+        let ops = std::mem::take(&mut self.pending);
+        let changed = indexer::apply_watch_ops(&mut self.index, &ops);
+        self.dirty |= changed;
+        changed
+    }
+
+    /// 캐시를 백그라운드에서 쓴다.
+    fn save(&mut self) {
+        if !self.options.on {
+            return;
+        }
+        let snapshot = self.index.clone();
+        let (file, home) = (self.cache_file.clone(), self.home.clone());
+        let mark = self.mark();
+        std::thread::spawn(move || write_cache(&file, &home, &snapshot, mark));
+        self.dirty = false;
+        self.last_saved = Instant::now();
+    }
+
+    /// 캐시와 함께 적을 (범위, 위치). 전체를 읽는 중인 색인은 덜 된 것이라 적지 않는다.
+    fn mark(&self) -> Option<Mark> {
+        let cursors = self.cursors.clone()?;
+        Some((self.scope_text(), self.all_readable, cursors))
+    }
+
+    /// 끝낼 때 아직 안 쓴 변화가 있으면 그 자리에서 쓴다.
+    pub fn flush(&mut self) {
+        if self.options.on && self.dirty && self.rx.is_none() {
+            write_cache(&self.cache_file, &self.home, &self.index, self.mark());
+            self.dirty = false;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.rx.is_some() && !self.quiet
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        let query = Query::new(query);
+        if query.is_empty() {
+            return vec![];
+        }
+        self.index
+            .items()
+            .filter(|item| item.name().is_some_and(|name| query.matches(name)))
+            .take(limit)
+            .map(|item| {
+                let path = item.path();
+                let is_dir = path.is_dir();
+                SearchHit { path, is_dir }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn until(index: &mut Indexing, what: &str, mut done: impl FnMut(&Indexing) -> bool) {
+        for _ in 0..200 {
+            index.drain();
+            if done(index) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{what}");
+    }
+
+    #[test]
+    fn the_index_is_built_kept_current_and_saved() {
+        let base = std::env::temp_dir().join(format!("rsg-indexing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join("docs")).unwrap();
+        std::fs::write(home.join("docs/보고서.txt"), "x").unwrap();
+        let cache = base.join("data").join("index-cache-v1.txt");
+        let options = Options { on: true, ntfs: false, limit: 1000 };
+
+        let mut index = Indexing::new(home.clone(), cache.clone(), options.clone());
+        until(&mut index, "first scan", |i| !i.is_scanning());
+        assert_eq!(index.search("보고", 10).len(), 1);
+        assert_eq!(index.search("*.txt", 10).len(), 1);
+
+        std::fs::write(home.join("docs/new-file.md"), "y").unwrap();
+        until(&mut index, "a new file shows up", |i| !i.search("new-file", 10).is_empty());
+        std::fs::remove_file(home.join("docs/보고서.txt")).unwrap();
+        until(&mut index, "a removed file goes away", |i| i.search("보고", 10).is_empty());
+        index.flush();
+
+        // 다음 실행: 스캔이 끝나기 전에도 캐시로 찾는다.
+        let again = Indexing::new(home.clone(), cache.clone(), options.clone());
+        assert_eq!(again.search("new-file", 10).len(), 1);
+
+        index.set_options(Options { on: false, ..options });
+        assert_eq!(index.len(), 0);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn changes_made_while_closed_are_read_from_the_journal_only() {
+        let base = std::env::temp_dir().join(format!("rsg-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        for dir in ["docs", "sub/inner", "again"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        for file in ["docs/old-one.txt", "sub/inner/deep-file.txt", "again/stale-file.txt"] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        let cache = base.join("data").join("index-cache-v1.txt");
+        let side = cache.with_file_name(USN_FILE);
+        let options = Options { on: true, ntfs: false, limit: 1000 };
+        let found = |i: &Indexing, name: &str| i.search(name, 10).into_iter().map(|h| h.path).collect::<Vec<_>>();
+
+        let mut first = Indexing::new(home.clone(), cache.clone(), options.clone());
+        until(&mut first, "first scan", |i| !i.is_scanning());
+        until(&mut first, "checkpoint", |_| side.exists());
+        drop(first);
+        let saved = Checkpoint::parse(&std::fs::read_to_string(&side).unwrap()).unwrap();
+        assert!(!saved.all_readable, "일반 방식으로 만든 색인");
+
+        // 꺼져 있는 동안의 변화.
+        std::fs::remove_file(home.join("docs/old-one.txt")).unwrap();
+        std::fs::write(home.join("docs/new-one.txt"), "y").unwrap();
+        std::fs::rename(home.join("sub"), home.join("renamed")).unwrap();
+        std::fs::remove_dir_all(home.join("again")).unwrap();
+        std::fs::create_dir(home.join("again")).unwrap();
+        std::fs::create_dir_all(home.join("fresh/deeper")).unwrap();
+        std::fs::write(home.join("fresh/deeper/born-file.txt"), "z").unwrap();
+
+        let mut next = Indexing::new(home.clone(), cache.clone(), options.clone());
+        until(&mut next, "catch up", |i| !i.is_scanning());
+        assert!(next.note.is_some(), "전체를 다시 읽지 않고 변경 기록으로 맞춘다");
+        assert!(found(&next, "old-one").is_empty() && found(&next, "stale-file").is_empty());
+        assert_eq!(found(&next, "new-one").len(), 1);
+        assert_eq!(found(&next, "deep-file"), [home.join("renamed/inner/deep-file.txt")]);
+        assert_eq!(found(&next, "born-file"), [home.join("fresh/deeper/born-file.txt")]);
+
+        // 켜져 있는 동안에도 위치를 당겨 둔다. 감시가 놓친 것도 이때 들어온다.
+        next.watcher = None;
+        next.watch_rx = None;
+        until(&mut next, "checkpoint", |_| side.exists());
+        let before = std::fs::read_to_string(&side).unwrap();
+        std::fs::write(home.join("docs/late-one.txt"), "w").unwrap();
+        next.catch_up_every = Duration::ZERO;
+        until(&mut next, "periodic catch up", |i| !i.search("late-one", 10).is_empty());
+        assert!(!next.is_scanning(), "주기적으로 읽는 것은 조용히 한다");
+        next.catch_up_every = Duration::from_secs(600);
+        next.dirty = true;
+        until(&mut next, "catch up done", |i| i.rx.is_none());
+        next.flush();
+        assert_ne!(std::fs::read_to_string(&side).unwrap(), before);
+        drop(next);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}

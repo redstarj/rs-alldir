@@ -1,36 +1,24 @@
-//! Windows에 들어 있는 아이콘을 그대로 쓴다.
+//! Windows에 들어 있는 아이콘을 그대로 쓴다 (egui판과 같은 모양).
 //! 도구줄은 시스템 아이콘 글꼴, 목록·탭은 셸(탐색기)의 폴더·파일 아이콘.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use eframe::egui;
+use gpui::{Image, ImageFormat};
 
-/// 아이콘 글꼴 모음 이름 (`fonts::install`이 등록한다).
-pub const FAMILY: &str = "win_icons";
-
-/// 도구줄 아이콘: (아이콘 글꼴 글자, 글꼴이 없을 때 쓸 글자).
-pub type Glyph = (char, &'static str);
-pub const BACK: Glyph = ('\u{E72B}', "←");
-pub const FORWARD: Glyph = ('\u{E72A}', "→");
-pub const UP: Glyph = ('\u{E74A}', "▲");
-pub const NEW_FOLDER: Glyph = ('\u{E8F4}', "+");
-pub const LIST: Glyph = ('\u{E8FD}', "≡");
-pub const PICTURES: Glyph = ('\u{E91B}', "▦");
-pub const REFRESH: Glyph = ('\u{E72C}', "⟳");
-pub const DOWN: Glyph = ('\u{E70D}', "▼");
-pub const SETTINGS: Glyph = ('\u{E713}', "");
-pub const CLOSE: Glyph = ('\u{E711}', "×");
-
-/// 아이콘 글꼴이 있으면 그 글자를, 없으면 대신 글자를 돌려준다.
-pub fn glyph(ctx: &egui::Context, g: Glyph, size: f32) -> egui::RichText {
-    let family = egui::FontFamily::Name(FAMILY.into());
-    if ctx.fonts(|f| f.families().contains(&family)) {
-        egui::RichText::new(g.0).family(family).size(size)
-    } else {
-        egui::RichText::new(g.1)
-    }
-}
+/// 도구줄 아이콘 글꼴. Windows 10·11에 들어 있다.
+pub const FONT: &str = "Segoe MDL2 Assets";
+pub const BACK: &str = "\u{E72B}";
+pub const FORWARD: &str = "\u{E72A}";
+pub const UP: &str = "\u{E74A}";
+pub const NEW_FOLDER: &str = "\u{E8F4}";
+pub const LIST: &str = "\u{E8FD}";
+pub const PICTURES: &str = "\u{E91B}";
+pub const REFRESH: &str = "\u{E72C}";
+pub const DOWN: &str = "\u{E70D}";
+pub const SETTINGS: &str = "\u{E713}";
+pub const CLOSE: &str = "\u{E711}";
 
 /// 셸에서 가져올 아이콘.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -41,19 +29,35 @@ pub enum Kind {
     File(String),
 }
 
-type Cache = Arc<Mutex<HashMap<Kind, Option<egui::TextureHandle>>>>;
+impl Kind {
+    pub fn of(name: &str, is_dir: bool) -> Kind {
+        if is_dir {
+            return Kind::Folder;
+        }
+        Kind::File(name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default())
+    }
+}
 
-/// 아이콘 텍스처. 처음 한 번만 셸에 묻고, 못 가져오면 `None`.
-pub fn texture(ctx: &egui::Context, kind: Kind) -> Option<egui::TextureHandle> {
-    let cache: Cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(egui::Id::new("shell_icons")).clone());
-    let mut cache = cache.lock().ok()?;
-    cache
-        .entry(kind.clone())
-        .or_insert_with(|| {
-            let image = load(&kind)?;
-            Some(ctx.load_texture(format!("shell:{kind:?}"), image, egui::TextureOptions::LINEAR))
-        })
-        .clone()
+thread_local! {
+    static CACHE: RefCell<HashMap<Kind, Option<Arc<Image>>>> = RefCell::default();
+}
+
+/// 아이콘 그림. 처음 한 번만 셸에 묻고, 못 가져오면 `None`.
+pub fn image(kind: Kind) -> Option<Arc<Image>> {
+    CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry(kind.clone())
+            .or_insert_with(|| {
+                let (w, h, rgba) = load(&kind)?;
+                let mut png = Vec::new();
+                image::RgbaImage::from_raw(w, h, rgba)?
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .ok()?;
+                Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+            })
+            .clone()
+    })
 }
 
 #[cfg(windows)]
@@ -121,7 +125,8 @@ mod sys {
     #[link(name = "user32")]
     extern "system" {
         pub fn GetIconInfo(icon: Handle, info: *mut IconInfo) -> i32;
-        pub fn DestroyIcon(icon: Handle) -> i32;
+        // tray.rs의 선언과 모양을 맞춘다 (같은 함수를 두 번 선언한다).
+        pub fn DestroyIcon(icon: isize) -> i32;
         pub fn GetDC(window: Handle) -> Handle;
         pub fn ReleaseDC(window: Handle, dc: Handle) -> i32;
     }
@@ -134,7 +139,7 @@ mod sys {
 }
 
 #[cfg(windows)]
-fn load(kind: &Kind) -> Option<egui::ColorImage> {
+fn load(kind: &Kind) -> Option<(u32, u32, Vec<u8>)> {
     const ICON: u32 = 0x100; // SHGFI_ICON / SHGSI_ICON (크게)
     const BY_ATTRIBUTES: u32 = 0x10; // 파일이 없어도 확장자로 아이콘을 고른다
     const NORMAL_FILE: u32 = 0x80;
@@ -162,12 +167,12 @@ fn load(kind: &Kind) -> Option<egui::ColorImage> {
         return None;
     }
     let image = icon_pixels(icon);
-    unsafe { sys::DestroyIcon(icon) };
+    unsafe { sys::DestroyIcon(icon as isize) };
     image
 }
 
 #[cfg(windows)]
-fn icon_pixels(icon: sys::Handle) -> Option<egui::ColorImage> {
+fn icon_pixels(icon: sys::Handle) -> Option<(u32, u32, Vec<u8>)> {
     let mut info: sys::IconInfo = unsafe { std::mem::zeroed() };
     if unsafe { sys::GetIconInfo(icon, &mut info) } == 0 {
         return None;
@@ -181,7 +186,7 @@ fn icon_pixels(icon: sys::Handle) -> Option<egui::ColorImage> {
 }
 
 #[cfg(windows)]
-fn bitmap_pixels(color: sys::Handle, mask: sys::Handle) -> Option<egui::ColorImage> {
+fn bitmap_pixels(color: sys::Handle, mask: sys::Handle) -> Option<(u32, u32, Vec<u8>)> {
     let mut bitmap: sys::Bitmap = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<sys::Bitmap>() as i32;
     if color.is_null() || unsafe { sys::GetObjectW(color, size, &mut bitmap) } == 0 {
@@ -215,15 +220,15 @@ fn bitmap_pixels(color: sys::Handle, mask: sys::Handle) -> Option<egui::ColorIma
             p[3] = if m[0] == 0 { 255 } else { 0 };
         }
     }
-    Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels))
+    Some((w as u32, h as u32, pixels))
 }
 
 #[cfg(not(windows))]
-fn load(_kind: &Kind) -> Option<egui::ColorImage> {
+fn load(_kind: &Kind) -> Option<(u32, u32, Vec<u8>)> {
     None
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -231,7 +236,7 @@ mod tests {
     fn windows_gives_folder_drive_and_file_icons() {
         for kind in [Kind::Folder, Kind::Drive, Kind::File("txt".into()), Kind::File(String::new())] {
             let image = load(&kind).unwrap_or_else(|| panic!("{kind:?} 아이콘을 못 가져왔다"));
-            assert!(image.pixels.iter().any(|p| p.a() > 0), "{kind:?} 아이콘이 모두 투명하다");
+            assert!(image.2.chunks_exact(4).any(|p| p[3] > 0), "{kind:?} 아이콘이 모두 투명하다");
         }
     }
 }

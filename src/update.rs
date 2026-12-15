@@ -130,7 +130,7 @@ pub fn install(version: &str, exe: &Path, portable: bool) -> Result<(), String> 
 
 const PROGRAM: &str = "rs-alldir.exe";
 /// 업데이트가 바꾸는 파일. 설정(`data`, `portable.txt`)은 건드리지 않는다.
-const FILES: [&str; 6] = [PROGRAM, "pdfium.dll", "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md"];
+const FILES: [&str; 8] = [PROGRAM, "pdfium.dll", "README.md", "README.en.md", "CHANGELOG.md", "CHANGELOG.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md"];
 const LICENSES: &str = "pdfium-licenses";
 
 fn with_old(path: &Path) -> std::path::PathBuf {

@@ -45,16 +45,18 @@ pub fn save_cache(path: &Path, home: &Path, index: &Index) -> std::io::Result<()
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut sorted: Vec<_> = index.items().collect();
-    sorted.sort_by(|a, b| a.dir().cmp(b.dir()).then_with(|| a.raw_name().cmp(b.raw_name())));
     // 색인이 크면 파일이 수십 MB라서 통째로 만들지 않고 흘려 쓴다.
-    let mut out = std::io::BufWriter::new(fs::File::create(path)?);
+    // 임시 파일에 다 쓴 뒤 바꿔 넣는다: 쓰다 끊겨도 반쪽짜리 캐시가 남지 않는다.
+    // 저장이 겹쳐도 서로의 임시 파일을 건드리지 않게 번호를 붙인다.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let temp = path.with_extension(format!("tmp{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut out = std::io::BufWriter::new(fs::File::create(&temp)?);
     writeln!(out, "{CACHE_VERSION}")?;
     writeln!(out, "{}", home.to_string_lossy())?;
-    for e in sorted {
-        writeln!(out, "{}\t{}\t0\t{}", e.size(), e.secs(), e.path().to_string_lossy())?;
-    }
-    out.flush()
+    index.visit_sorted(|e, full| writeln!(out, "{}\t{}\t0\t{}", e.size(), e.secs(), full.to_string_lossy()))?;
+    out.flush()?;
+    drop(out);
+    fs::rename(&temp, path)
 }
 
 /// 캐시 파일을 한 줄씩 읽어 `add`(경로, 크기, 수정시간)에 넘긴다.

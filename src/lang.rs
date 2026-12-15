@@ -1,170 +1,175 @@
-//! 화면 언어: 한국어 / English / 언어 파일. 문구는 쓰는 자리에 두 언어를 나란히 적는다.
+//! 화면 언어: 한국어 / English / 日本語 / 简体中文.
 //!
-//! 언어 파일(`lang/<코드>.txt`)은 영어 문구를 열쇠로 번역을 담는다. 파일에 없거나 자리 표시
-//! (`{}`, `{name}`)가 영어와 다른 줄은 영어로 보인다. 파일에서는 글자만 읽는다.
+//! 0.17은 영어 문구를 열쇠로 언어 파일(`assets/lang/ja.txt`·`zh.txt`)을 읽었지만,
+//! GPUI판은 키(`menu.open` 꼴) → 네 언어 문자열 표를 코드에 직접 둔다.
+//! 일본어·중국어 문구는 0.17 언어 파일에 있는 것을 그대로 가져왔고, 없는 것만 새로 옮겼다.
+//!
+//! 쓰는 법:
+//! ```ignore
+//! lang::set_current(Lang::parse(&settings.language));
+//! label(lang::t("menu.open"));
+//! label(lang::current().tf("status.items", &[&count]));
+//! ```
+//! 표에 없는 키는 키 자체를 돌려준다(화면에서 바로 눈에 띄게).
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
 
-/// 읽어 들인 언어 파일.
-pub struct Pack {
-    pub name: String,
-    texts: HashMap<String, &'static str>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Lang {
+    #[default]
+    Ko,
+    En,
+    Ja,
+    Zh,
 }
 
-/// 언어 파일로 받는 가장 큰 크기.
-pub const PACK_LIMIT: u64 = 1024 * 1024;
+impl Lang {
+    pub const ALL: [Lang; 4] = [Lang::Ko, Lang::En, Lang::Ja, Lang::Zh];
 
-/// 프로그램에 들어 있는 번역. 언어 폴더에 같은 이름의 파일이 있으면 그 파일이 앞선다.
-pub const BUNDLED: [(&str, &str); 2] = [("ja", include_str!("../assets/lang/ja.txt")), ("zh", include_str!("../assets/lang/zh.txt"))];
-
-impl Pack {
-    #[cfg(test)]
-    pub fn has(&self, en: &str) -> bool {
-        self.texts.contains_key(en)
-    }
-
-    /// 형식: 영어 문구 한 줄, 다음 줄에 `=번역`. `#`는 설명, `@name=`은 언어 이름.
-    /// 줄바꿈은 `\n`, 역슬래시는 `\\`로 적는다.
-    pub fn parse(text: &str) -> Pack {
-        let mut name = String::new();
-        let mut texts = HashMap::new();
-        let mut source: Option<String> = None;
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            if let Some(value) = line.strip_prefix('=') {
-                if let Some(en) = source.take() {
-                    let value = unescape(value);
-                    if !value.is_empty() && value.len() <= 2000 && placeholders(&value) == placeholders(&en) {
-                        // 화면 문구는 끝까지 쓰므로 한 번 만들어 두고 돌려준다.
-                        texts.insert(en, &*Box::leak(value.into_boxed_str()));
-                    }
-                }
-            } else if let Some(value) = line.strip_prefix("@name=") {
-                name = unescape(value).chars().take(40).collect();
-            } else if !line.is_empty() && !line.starts_with(['#', '@']) {
-                source = Some(unescape(line));
-            }
-        }
-        Pack { name, texts }
-    }
-}
-
-/// 실행 파일 옆의 언어 파일 폴더.
-pub fn app_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("lang"))).unwrap_or_else(|| PathBuf::from("lang"))
-}
-
-/// 언어 파일 이름(확장자 앞)으로 쓸 수 있는지. 내장 언어와 틀 파일은 뺀다.
-fn valid_code(code: &str) -> bool {
-    !code.is_empty()
-        && code.len() <= 20
-        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        && !["ko", "en", "template"].iter().any(|x| code.eq_ignore_ascii_case(x))
-}
-
-fn load(dir: &Path, code: &str) -> Option<Pack> {
-    if !valid_code(code) {
-        return None;
-    }
-    let file = dir.join(format!("{code}.txt"));
-    if let Ok(meta) = std::fs::metadata(&file) {
-        if meta.is_file() && meta.len() <= PACK_LIMIT {
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                return Some(Pack::parse(&text));
-            }
+    /// 설정에 저장하는 코드. 모르는 값은 한국어.
+    pub fn parse(code: &str) -> Lang {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "english" => Lang::En,
+            "ja" | "ja-jp" | "japanese" => Lang::Ja,
+            "zh" | "zh-cn" | "zh-hans" | "chinese" => Lang::Zh,
+            _ => Lang::Ko,
         }
     }
-    BUNDLED.iter().find(|b| b.0 == code).map(|b| Pack::parse(b.1))
-}
 
-/// 고를 수 있는 언어(내장 번역과 폴더의 파일)의 (코드, 이름).
-pub fn available(dir: &Path) -> Vec<(String, String)> {
-    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
-        let path = e.path();
-        let txt = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt"));
-        txt.then(|| path.file_stem()?.to_str().map(str::to_string)).flatten()
-    });
-    let codes: std::collections::BTreeSet<String> = BUNDLED.iter().map(|b| b.0.to_string()).chain(files).collect();
-    codes
-        .into_iter()
-        .filter_map(|code| {
-            let pack = load(dir, &code)?;
-            let name = if pack.name.is_empty() { code.clone() } else { pack.name };
-            Some((code, name))
-        })
-        .collect()
-}
-
-/// 저장한 선택(`ko`, `en`, 언어 파일 코드, 없으면 빈 글)을 적용하고 실제로 쓰게 된 코드를 돌려준다.
-pub fn apply(dir: &Path, saved: &str) -> String {
-    match saved {
-        "ko" => set_english(false),
-        "en" => set_english(true),
-        // 고른 적이 없으면 Windows 표시 언어를 따른다.
-        "" => match system_pack().and_then(|code| load(dir, code).map(|pack| (code, pack))) {
-            Some((code, pack)) => {
-                set_pack(Some(pack));
-                return code.to_string();
-            }
-            None => set_english(system_is_english()),
-        },
-        code => match load(dir, code) {
-            Some(pack) => {
-                set_pack(Some(pack));
-                return code.to_string();
-            }
-            None => set_english(true),
-        },
-    }
-    if english() { "en" } else { "ko" }.to_string()
-}
-
-fn unescape(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some(other) => out.push(other),
-                None => {}
-            },
-            c if c.is_control() => {}
-            c => out.push(c),
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Ko => "ko",
+            Lang::En => "en",
+            Lang::Ja => "ja",
+            Lang::Zh => "zh",
         }
     }
+
+    /// 설정 화면에 보여 줄 그 언어의 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Ko => "한국어",
+            Lang::En => "English",
+            Lang::Ja => "日本語",
+            Lang::Zh => "简体中文",
+        }
+    }
+
+    /// Windows 표시 언어를 따른다. 그 밖의 OS에서는 한국어.
+    pub fn system() -> Lang {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetUserDefaultUILanguage() -> u16;
+            }
+            // SAFETY: 인자 없이 언어 식별자만 돌려주는 함수다.
+            let id = unsafe { GetUserDefaultUILanguage() };
+            return match (id & 0x3ff, id) {
+                (0x12, _) => Lang::Ko,
+                (0x11, _) => Lang::Ja,
+                // 간체를 쓰는 중국어(중국·싱가포르)만. 번체 지역은 영어(0.17과 같음).
+                (_, 0x0804 | 0x1004) => Lang::Zh,
+                _ => Lang::En,
+            };
+        }
+        #[cfg(not(windows))]
+        Lang::Ko
+    }
+
+    fn column(self) -> usize {
+        match self {
+            Lang::Ko => 1,
+            Lang::En => 2,
+            Lang::Ja => 3,
+            Lang::Zh => 4,
+        }
+    }
+
+    /// 키에 해당하는 문구. 그 언어 칸이 비어 있으면 영어, 키 자체가 없으면 키를 돌려준다.
+    pub fn t(self, key: &str) -> &'static str {
+        let Some(row) = TABLE.iter().find(|row| row.0 == key) else {
+            return leak_key(key);
+        };
+        let text = [row.1, row.2, row.3, row.4][self.column() - 1];
+        if text.is_empty() {
+            row.2
+        } else {
+            text
+        }
+    }
+
+    /// 문구 안의 `{}`를 순서대로 채운다. `{{`·`}}`는 중괄호 하나가 된다.
+    pub fn tf(self, key: &str, args: &[&dyn Display]) -> String {
+        fill(self.t(key), args)
+    }
+}
+
+fn fill(template: &str, args: &[&dyn Display]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut args = args.iter();
+    let mut rest = template;
+    while let Some(at) = rest.find(['{', '}']) {
+        out.push_str(&rest[..at]);
+        let brace = &rest[at..at + 1];
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix(brace) {
+            out.push_str(brace);
+            rest = after;
+        } else if brace == "{" && rest.starts_with('}') {
+            rest = &rest[1..];
+            if let Some(value) = args.next() {
+                out.push_str(&value.to_string());
+            }
+        } else {
+            out.push_str(brace);
+        }
+    }
+    out.push_str(rest);
     out
 }
 
-/// 글 안의 자리 표시 (`{}`, `{name}`, `{:.0}`). `{}`는 순서까지, 이름 있는 것은 종류만 본다.
-fn placeholders(text: &str) -> (Vec<&str>, Vec<&str>) {
-    let (mut plain, mut named) = (Vec::new(), Vec::new());
-    let mut rest = text;
-    while let Some(start) = rest.find('{') {
-        rest = &rest[start + 1..];
-        if let Some(after) = rest.strip_prefix('{') {
-            rest = after;
-            continue;
-        }
-        let Some(end) = rest.find('}') else {
-            plain.push("{");
-            break;
-        };
-        let token = &rest[..end];
-        if token.is_empty() || token.starts_with(':') {
-            plain.push(token);
-        } else {
-            named.push(token);
-        }
-        rest = &rest[end + 1..];
+/// 표에 없는 키를 `&'static str`로 돌려주기 위해 한 번만 새겨 둔다(키 종류만큼만).
+fn leak_key(key: &str) -> &'static str {
+    static LEAKED: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+    let mut leaked = LEAKED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = leaked.iter().find(|k| **k == key) {
+        return found;
     }
-    named.sort_unstable();
-    (plain, named)
+    let owned: &'static str = Box::leak(key.to_string().into_boxed_str());
+    leaked.push(owned);
+    owned
 }
 
-/// 실행 중에 정해진 번역 틀을 채운다 (`format!`은 고정된 글만 받는다).
-pub fn fill(template: &str, args: &[&dyn Display], named: &[(&str, &dyn Display)]) -> String {
+static CURRENT: RwLock<Lang> = RwLock::new(Lang::Ko);
+
+pub fn current() -> Lang {
+    *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn set_current(lang: Lang) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = lang;
+}
+
+/// 한국어 문구를 지금 언어로. 표([`crate::strings`])에 없으면 그대로 돌려준다.
+pub fn tx(ko: &'static str) -> &'static str {
+    static ROWS: OnceLock<HashMap<&str, (&str, &str, &str)>> = OnceLock::new();
+    let lang = current();
+    if lang == Lang::Ko {
+        return ko;
+    }
+    let rows = ROWS.get_or_init(|| crate::strings::TABLE.iter().map(|&(ko, en, ja, zh)| (ko, (en, ja, zh))).collect());
+    rows.get(ko).map_or(ko, |&(en, ja, zh)| match lang {
+        Lang::En => en,
+        Lang::Ja => ja,
+        _ => zh,
+    })
+}
+
+/// `{}`는 순서대로, `{이름}`은 이름으로 채운다.
+pub fn fill_named(template: &str, args: &[&dyn Display], named: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut args = args.iter();
     let mut rest = template;
@@ -194,162 +199,262 @@ pub fn fill(template: &str, args: &[&dyn Display], named: &[(&str, &dyn Display)
     out
 }
 
-/// 지금 화면 언어가 한국어가 아닌지 (언어 파일을 쓸 때도 참).
-pub fn english() -> bool {
-    store::get().0
-}
-
-pub fn set_english(on: bool) {
-    store::set((on, None));
-}
-
-/// 언어 파일을 쓴다. `None`이면 영어로 남는다.
-pub fn set_pack(pack: Option<Pack>) {
-    store::set((true, pack.map(|p| &*Box::leak(Box::new(p)))));
-}
-
-/// 언어 파일에 있는 번역.
-pub fn translated(en: &str) -> Option<&'static str> {
-    store::get().1.and_then(|p| p.texts.get(en).copied())
-}
-
-/// 지금 언어의 문구.
-pub fn tr(ko: &'static str, en: &'static str) -> &'static str {
-    if english() {
-        translated(en).unwrap_or(en)
-    } else {
-        ko
-    }
-}
-
-/// `format!`의 두 언어판: `tf!("{}개", "{} items", n)`. 글 안에 이름으로 넣는 값은
-/// `;` 뒤에 적는다: `tf!("{n}개", "{n} items"; n)`.
-macro_rules! tf {
-    ($ko:literal, $en:literal $(, $arg:expr)* $(; $($name:ident),+)? $(,)?) => {
-        if let Some(template) = $crate::lang::translated($en) {
-            $crate::lang::fill(
-                template,
-                &[$(&$arg as &dyn ::std::fmt::Display),*],
-                &[$($((stringify!($name), &$name as &dyn ::std::fmt::Display)),+)?],
-            )
-        } else if $crate::lang::english() {
-            format!($en $(, $arg)* $($(, $name = $name)+)?)
-        } else {
-            format!($ko $(, $arg)* $($(, $name = $name)+)?)
-        }
+#[macro_export]
+#[doc(hidden)]
+macro_rules! tf_value {
+    ($name:ident) => {
+        $name
+    };
+    ($name:ident = $value:expr) => {
+        $value
     };
 }
 
-/// Windows 표시 언어 식별자. 시험에서는 한국어.
-fn system_language() -> u16 {
-    #[cfg(all(windows, not(test)))]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetUserDefaultUILanguage() -> u16;
-        }
-        unsafe { GetUserDefaultUILanguage() }
-    }
-    #[cfg(not(all(windows, not(test))))]
-    {
-        0x0412
-    }
+/// 번역하는 `format!`. 글 안에 이름으로 넣는 값은 `;` 뒤에 적는다:
+/// `tf!("{}개 {verb}", n; verb)`.
+macro_rules! tf {
+    ($ko:literal $(, $arg:expr)* $(; $($name:ident $(= $value:expr)?),+)? $(,)?) => {
+        $crate::lang::fill_named(
+            $crate::lang::tx($ko),
+            &[$(&$arg as &dyn ::std::fmt::Display),*],
+            &[$($((stringify!($name), &$crate::tf_value!($name $(= $value)?) as &dyn ::std::fmt::Display)),+)?],
+        )
+    };
 }
 
-/// 저장한 선택이 없을 때: Windows 표시 언어가 한국어가 아니면 영어.
-pub fn system_is_english() -> bool {
-    (system_language() & 0x3ff) != 0x12
+/// 지금 언어로 문구를 가져온다.
+pub fn t(key: &str) -> &'static str {
+    current().t(key)
 }
 
-/// Windows 표시 언어에 맞는 내장 번역.
-fn system_pack() -> Option<&'static str> {
-    pack_for(system_language())
+/// 표에 있는 모든 키(설정·시험에서 빠진 번역 찾기용).
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().map(|row| row.0)
 }
 
-/// 일본어, 그리고 간체를 쓰는 중국어(중국, 싱가포르). 번체 지역은 영어.
-fn pack_for(language: u16) -> Option<&'static str> {
-    match (language & 0x3ff, language) {
-        (0x11, _) => Some("ja"),
-        (_, 0x0804 | 0x1004) => Some("zh"),
-        _ => None,
-    }
-}
+/// (키, 한국어, English, 日本語, 简体中文)
+type Row = (&'static str, &'static str, &'static str, &'static str, &'static str);
 
-#[cfg(not(test))]
-mod store {
-    use super::Pack;
-    use std::sync::RwLock;
-
-    static CURRENT: RwLock<(bool, Option<&'static Pack>)> = RwLock::new((false, None));
-
-    pub fn get() -> (bool, Option<&'static Pack>) {
-        *CURRENT.read().unwrap_or_else(|e| e.into_inner())
-    }
-    pub fn set(now: (bool, Option<&'static Pack>)) {
-        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = now;
-    }
-}
-
-/// 테스트는 동시에 돌기 때문에 스레드마다 따로 둔다.
-#[cfg(test)]
-mod store {
-    use super::Pack;
-    use std::cell::Cell;
-
-    thread_local!(static CURRENT: Cell<(bool, Option<&'static Pack>)> = const { Cell::new((false, None)) });
-
-    pub fn get() -> (bool, Option<&'static Pack>) {
-        CURRENT.with(Cell::get)
-    }
-    pub fn set(now: (bool, Option<&'static Pack>)) {
-        CURRENT.with(|c| c.set(now));
-    }
-}
+const TABLE: &[Row] = &[
+    // 메뉴
+    ("menu.file", "파일", "File", "ファイル", "文件"),
+    ("menu.edit", "편집", "Edit", "編集", "编辑"),
+    ("menu.view", "보기", "View", "表示", "查看"),
+    ("menu.help", "도움말", "Help", "ヘルプ", "帮助"),
+    ("menu.open", "열기", "Open", "開く", "打开"),
+    ("menu.open_location", "파일 위치 열기", "Open file location", "ファイルの場所を開く", "打开文件位置"),
+    ("menu.copy", "복사", "Copy", "コピー", "复制"),
+    ("menu.cut", "잘라내기", "Cut", "切り取り", "剪切"),
+    ("menu.paste", "붙여넣기", "Paste", "貼り付け", "粘贴"),
+    ("menu.rename", "이름 변경", "Rename", "名前の変更", "重命名"),
+    ("menu.batch_rename", "일괄 이름 변경", "Batch rename", "一括名前変更", "批量重命名"),
+    ("menu.delete", "삭제", "Delete", "削除", "删除"),
+    ("menu.delete_trash", "휴지통으로 이동", "Move to Recycle Bin", "ごみ箱に移動", "移到回收站"),
+    ("menu.delete_permanent", "영구 삭제", "Delete permanently", "完全に削除", "永久删除"),
+    ("menu.new_folder", "새 폴더", "New folder", "新しいフォルダー", "新建文件夹"),
+    ("menu.refresh", "새로 고침", "Refresh", "更新", "刷新"),
+    ("menu.select_all", "모두 선택", "Select all", "すべて選択", "全选"),
+    ("menu.undo", "되돌리기", "Undo", "元に戻す", "撤销"),
+    ("menu.properties", "속성", "Properties", "プロパティ", "属性"),
+    ("menu.copy_path", "경로 복사", "Copy path", "パスをコピー", "复制路径"),
+    ("menu.add_favorite", "즐겨찾기 추가", "Add to favorites", "お気に入りに追加", "添加到收藏夹"),
+    ("menu.compress", "압축", "Compress", "圧縮", "压缩"),
+    ("menu.extract", "압축 풀기", "Extract", "展開", "解压"),
+    ("menu.extract_here", "여기에 압축 풀기", "Extract here", "ここに展開", "解压到此处"),
+    ("menu.extract_other", "반대 패널로 압축 풀기", "Extract to other panel", "相手側パネルに展開", "解压到另一个面板"),
+    ("menu.copy_other", "반대 패널로 복사", "Copy to other panel", "相手側パネルにコピー", "复制到另一个面板"),
+    ("menu.move_other", "반대 패널로 이동", "Move to other panel", "相手側パネルに移動", "移动到另一个面板"),
+    ("menu.move", "이동", "Move", "移動", "移动"),
+    ("menu.search", "검색", "Search", "検索", "搜索"),
+    ("menu.settings", "설정", "Settings", "設定", "设置"),
+    ("menu.preview", "미리보기", "Preview", "プレビュー", "预览"),
+    ("menu.back", "이전", "Back", "戻る", "后退"),
+    ("menu.forward", "다음", "Forward", "進む", "前进"),
+    ("menu.up", "상위 폴더", "Up", "上のフォルダー", "上一级"),
+    ("menu.new_tab", "새 탭", "New tab", "新しいタブ", "新建标签页"),
+    ("menu.close_tab", "탭 닫기", "Close tab", "タブを閉じる", "关闭标签页"),
+    // 열 이름·보기
+    ("col.name", "이름", "Name", "名前", "名称"),
+    ("col.size", "크기", "Size", "サイズ", "大小"),
+    ("col.date", "날짜", "Date", "日付", "日期"),
+    ("col.type", "종류", "Type", "種類", "类型"),
+    ("view.list", "목록", "List", "一覧", "列表"),
+    ("view.grid", "격자", "Grid", "グリッド", "网格"),
+    ("view.sort", "정렬", "Sort", "並べ替え", "排序"),
+    ("view.favorites", "즐겨찾기", "Favorites", "お気に入り", "收藏夹"),
+    ("view.path", "경로", "Path", "パス", "路径"),
+    // 설정
+    ("settings.general", "일반", "General", "一般", "常规"),
+    ("settings.appearance", "모양", "Appearance", "外観", "外观"),
+    ("settings.language", "언어", "Language", "言語", "语言"),
+    ("settings.theme", "테마", "Theme", "テーマ", "主题"),
+    ("settings.theme_dark", "어둡게", "Dark", "ダーク", "深色"),
+    ("settings.theme_light", "밝게", "Light", "ライト", "浅色"),
+    ("settings.panel_count", "패널 수", "Panel count", "パネル数", "面板数"),
+    ("settings.show_hidden", "숨김 파일 보기", "Show hidden files", "隠しファイルを表示", "显示隐藏文件"),
+    ("settings.preview", "미리보기", "Preview", "プレビュー", "预览"),
+    ("settings.shortcuts", "단축키", "Shortcuts", "ショートカット", "快捷键"),
+    ("settings.conflict", "이름이 겹칠 때", "When names conflict", "名前が重なったとき", "名称冲突时"),
+    ("settings.conflict_keep", "둘 다 유지 (1)", "Keep both", "両方残す", "保留两者"),
+    ("settings.conflict_replace", "덮어쓰기", "Replace", "置き換える", "替换"),
+    ("settings.conflict_skip", "건너뛰기", "Skip", "スキップ", "跳过"),
+    ("settings.trash", "삭제 시 휴지통으로", "Move to Recycle Bin when deleting", "削除時にごみ箱へ", "删除时移到回收站"),
+    ("settings.autostart", "Windows 시작 시 실행", "Start with Windows", "Windows の起動時に実行", "开机启动"),
+    ("settings.update_check", "새 버전 자동 확인", "Check for updates automatically", "更新を自動で確認", "自动检查更新"),
+    ("settings.check_now", "지금 업데이트 확인", "Check for updates", "更新を確認", "检查更新"),
+    ("settings.index", "검색 색인", "Search index", "検索の索引", "搜索索引"),
+    ("settings.index_limit", "색인 최대 개수", "Index limit", "索引の上限", "索引上限"),
+    ("settings.ntfs_index", "NTFS 빠른 색인 (관리자 확인)", "NTFS fast index (admin prompt)", "NTFS 高速索引(管理者確認)", "NTFS 快速索引(管理员确认)"),
+    // 단축키 이름 (keymap 액션 id와 맞춤)
+    ("key.quick_search", "빠른 검색", "Quick search", "クイック検索", "快速搜索"),
+    ("key.find_window", "검색 창", "Search window", "検索ウィンドウ", "搜索窗口"),
+    ("key.settings", "설정", "Settings", "設定", "设置"),
+    ("key.new_tab", "새 탭", "New tab", "新しいタブ", "新建标签页"),
+    ("key.close_tab", "탭 닫기", "Close tab", "タブを閉じる", "关闭标签页"),
+    ("key.next_tab", "다음 탭", "Next tab", "次のタブ", "下一个标签页"),
+    ("key.select_all", "모두 선택", "Select all", "すべて選択", "全选"),
+    ("key.rename", "이름 변경", "Rename", "名前の変更", "重命名"),
+    ("key.batch_rename", "일괄 이름 변경", "Batch rename", "一括名前変更", "批量重命名"),
+    ("key.delete", "삭제", "Delete", "削除", "删除"),
+    ("key.delete_permanent", "영구 삭제", "Delete permanently", "完全に削除", "永久删除"),
+    ("key.undo", "되돌리기", "Undo", "元に戻す", "撤销"),
+    ("key.copy", "복사", "Copy", "コピー", "复制"),
+    ("key.cut", "잘라내기", "Cut", "切り取り", "剪切"),
+    ("key.paste", "붙여넣기", "Paste", "貼り付け", "粘贴"),
+    ("key.refresh", "새로 고침", "Refresh", "更新", "刷新"),
+    ("key.new_folder", "새 폴더", "New folder", "新しいフォルダー", "新建文件夹"),
+    ("key.preview", "미리보기", "Preview", "プレビュー", "预览"),
+    ("key.path_input", "경로 입력", "Path input", "パス入力", "路径输入"),
+    ("key.copy_other", "반대 패널로 복사", "Copy to other panel", "相手側パネルにコピー", "复制到另一个面板"),
+    ("key.move_other", "반대 패널로 이동", "Move to other panel", "相手側パネルに移動", "移动到另一个面板"),
+    // 일괄 이름 변경
+    ("batch.find", "찾기", "Find", "検索", "查找"),
+    ("batch.replace", "바꾸기", "Replace", "置き換える", "替换"),
+    ("batch.prefix", "접두사", "Prefix", "接頭辞", "前缀"),
+    ("batch.suffix", "접미사", "Suffix", "接尾辞", "后缀"),
+    ("batch.numbering", "번호 붙이기", "Numbering", "番号を付ける", "添加编号"),
+    ("batch.start_number", "시작 번호", "Start number", "開始番号", "起始编号"),
+    ("batch.digits", "자릿수", "Digits", "桁数", "位数"),
+    ("batch.original", "원래 이름", "Original name", "元の名前", "原名称"),
+    ("batch.new_name", "새 이름", "New name", "新しい名前", "新名称"),
+    ("batch.apply", "적용", "Apply", "適用", "应用"),
+    // 상태·안내
+    ("status.items", "{}개", "{} items", "{} 件", "{} 项"),
+    ("status.selected", "선택 {}개", "Selected: {}", "選択: {}", "已选:{}"),
+    ("status.copied", "{}개 복사 완료", "Copied {} item(s)", "{} 件をコピーしました", "已复制 {} 项"),
+    ("status.moved", "{}개 이동 완료", "Moved {} item(s)", "{} 件を移動しました", "已移动 {} 项"),
+    ("status.deleted", "{}개 삭제했습니다", "Deleted {} item(s)", "{} 件を削除しました", "已删除 {} 项"),
+    ("status.renamed", "{}개 이름 변경 완료", "Renamed {} item(s)", "{} 件の名前を変更しました", "已重命名 {} 项"),
+    ("status.undone", "되돌렸습니다: {}개", "Undone: {} item(s)", "元に戻しました: {} 件", "已撤销:{} 项"),
+    ("status.nothing_to_undo", "되돌릴 작업이 없습니다.", "Nothing to undo.", "元に戻す操作はありません。", "没有可撤销的操作。"),
+    ("status.undo_trash", "휴지통으로 보낸 것은 여기서 되돌릴 수 없습니다. 휴지통에서 복원하세요.", "Items in the Recycle Bin cannot be undone here. Restore them from the Recycle Bin.", "ごみ箱の項目はここでは戻せません。ごみ箱から復元してください。", "回收站中的项目无法在此撤销,请从回收站还原。"),
+    ("status.indexing", "색인 만드는 중입니다", "Building the index", "索引を作成中です", "正在建立索引"),
+    ("status.index_done", "색인 완료: {}개", "Index ready: {} items", "索引完了: {} 件", "索引完成:{} 项"),
+    ("status.update_available", "새 버전이 있습니다.", "A new version is available.", "新しいバージョンがあります。", "有新版本可用。"),
+    ("status.up_to_date", "최신 버전입니다", "You are up to date.", "最新バージョンです", "已是最新版本"),
+    ("status.no_preview", "미리보기 없음", "No preview", "プレビューなし", "无预览"),
+    ("error.name_exists", "같은 이름이 이미 있습니다.", "That name already exists.", "その名前は既に存在します。", "该名称已存在。"),
+    ("error.name_empty", "이름이 비어 있습니다.", "The name is empty.", "名前が空です。", "名称为空。"),
+    ("error.name_clash", "새 이름이 서로 겹칩니다.", "Two files would get the same name.", "新しい名前が重なります。", "新名称相互冲突。"),
+    ("common.ok", "확인", "OK", "OK", "确定"),
+    ("common.cancel", "취소", "Cancel", "キャンセル", "取消"),
+    ("common.close", "닫기", "Close", "閉じる", "关闭"),
+    ("common.on", "켬", "On", "オン", "开"),
+    ("common.off", "끔", "Off", "オフ", "关"),
+];
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn text_follows_the_chosen_language() {
-        let n = 3;
-        assert_eq!(tr("열기", "Open"), "열기");
-        assert_eq!(tf!("{n}개", "{n} items"; n), "3개");
-        set_english(true);
-        assert_eq!(tr("열기", "Open"), "Open");
-        assert_eq!(tf!("{n}개 / {}", "{n} items / {}", 7; n), "3 items / 7");
-        set_english(false);
-    }
-
-    #[test]
-    fn a_language_file_translates_and_falls_back_to_english() {
-        let pack = Pack::parse("\u{feff}# 설명\r\n@name=日本語\r\nOpen\r\n=開く\r\n{n} items / {}\r\n={n} 件 / {}\r\nCopy\r\n=\r\nSize: {}\r\n=サイズ\r\nTwo\\nlines\r\n=二\\n行\r\n");
-        assert_eq!(pack.name, "日本語");
-        set_pack(Some(pack));
-        assert!(english(), "번역에 없는 것은 영어");
-        assert_eq!(tr("열기", "Open"), "開く");
-        assert_eq!(tr("복사", "Copy"), "Copy", "빈 번역");
-        assert_eq!(tr("닫기", "Close"), "Close", "없는 문구");
-        assert_eq!(tr("두 줄", "Two\nlines"), "二\n行");
-        let n = 3;
-        assert_eq!(tf!("{n}개 / {}", "{n} items / {}", 7; n), "3 件 / 7");
-        assert_eq!(tf!("크기: {}", "Size: {}", 5), "Size: 5", "자리 표시가 빠진 줄은 버린다");
-        set_pack(None);
-        set_english(false);
-        assert_eq!(tr("열기", "Open"), "열기");
-    }
-
-    #[test]
-    fn japanese_and_simplified_chinese_windows_get_their_translation() {
-        assert_eq!(pack_for(0x0411), Some("ja"));
-        assert_eq!(pack_for(0x0804), Some("zh"));
-        for other in [0x0404, 0x0c04, 0x0409, 0x0412] {
-            assert_eq!(pack_for(other), None, "{other:#x}");
+    fn every_screen_string_has_all_languages_with_the_same_placeholders() {
+        let holes = |t: &str| {
+            let mut found: Vec<&str> = t.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).collect();
+            found.sort_unstable();
+            found.dedup();
+            found.join(",")
+        };
+        for &(ko, en, ja, zh) in crate::strings::TABLE {
+            for other in [en, ja, zh] {
+                assert!(!other.is_empty(), "{ko}");
+                assert_eq!(holes(ko), holes(other), "{ko} -> {other}");
+            }
         }
     }
 
     #[test]
-    fn filling_keeps_precision_and_order() {
-        assert_eq!(fill("{a} {} {:.0}% {{x}} {}", &[&1, &99.6, &"z"], &[("a", &"A")]), "A 1 100% {x} z");
+    fn no_korean_text_is_missing_from_the_table() {
+        let known: std::collections::HashSet<String> =
+            crate::strings::TABLE.iter().map(|row| row.0.replace(['\n', '\'', '"', '\\'], "")).collect();
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            // 언어 표 자체, 그리고 시험 자료만 한국어를 담는 파일.
+            if ["lang.rs", "strings.rs", "ntfs.rs"].contains(&name.as_str()) {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
+            for line in source.lines() {
+                let code = line.trim();
+                if code.starts_with("//") || code.starts_with("#[") || code.contains(".expect(") || code.contains("rsalldir_shell") || code.contains("첫 파일") {
+                    continue;
+                }
+                // 문자열 안만 본다 (줄 끝 주석은 뺀다).
+                let mut inside = false;
+                let mut escaped = false;
+                let mut text = String::new();
+                for c in code.chars() {
+                    if inside && !escaped && c == '"' {
+                        inside = false;
+                        if text.chars().any(|c| ('가'..='힣').contains(&c)) && !["{번호}", "{이름}"].contains(&text.as_str()) {
+                            let plain = text.replace("\\n", "").replace(['\'', '"', '\\'], "");
+                            if !known.iter().any(|k| *k == plain || k.replace('n', "") == plain.replace('n', "")) {
+                                missing.push(format!("{name}: {text}"));
+                            }
+                        }
+                        text.clear();
+                    } else if inside {
+                        escaped = !escaped && c == '\\';
+                        text.push(c);
+                    } else if c == '"' {
+                        inside = true;
+                    } else if c == '/' && text.is_empty() && code.contains("//") {
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    use super::*;
+
+    #[test]
+    fn four_languages_and_fallbacks() {
+        assert_eq!(Lang::Ko.t("menu.open"), "열기");
+        assert_eq!(Lang::En.t("menu.open"), "Open");
+        assert_eq!(Lang::Ja.t("menu.open"), "開く");
+        assert_eq!(Lang::Zh.t("menu.open"), "打开");
+        assert_eq!(Lang::Ja.t("없는.키"), "없는.키");
+        assert_eq!(Lang::parse("ja-JP"), Lang::Ja);
+        assert_eq!(Lang::parse("모름"), Lang::Ko);
+        assert_eq!(Lang::Zh.code(), "zh");
+    }
+
+    #[test]
+    fn every_row_is_translated() {
+        for row in TABLE {
+            assert!(!row.1.is_empty() && !row.2.is_empty() && !row.3.is_empty() && !row.4.is_empty(), "{}", row.0);
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(keys().all(|k| seen.insert(k)), "키 중복");
+    }
+
+    #[test]
+    fn fill_replaces_in_order() {
+        assert_eq!(Lang::En.tf("status.selected", &[&3]), "Selected: 3");
+        assert_eq!(fill("{} / {{x}} / {}", &[&1, &"z"]), "1 / {x} / z");
+        assert_eq!(fill("{}", &[]), "");
     }
 }

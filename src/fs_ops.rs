@@ -1,0 +1,239 @@
+//! 파일 작업 준비와 셸 열기. 실제 복사·이동·삭제는 ops.rs(Windows 탐색기와 같은 작업)가 한다.
+use crate::ops::Item;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Conflict {
+    KeepBoth, // 이름 (1)
+    Replace,  // 덮어쓰기: Windows가 확인 창을 띄운다.
+    Skip,     // 건너뛰기
+}
+
+impl Conflict {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "replace" => Conflict::Replace,
+            "skip" => Conflict::Skip,
+            _ => Conflict::KeepBoth,
+        }
+    }
+}
+
+/// Windows 셸은 `/`가 섞인 경로를 받지 않는다.
+pub fn native(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if first.symlink_metadata().is_err() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !dir.join(name).is_dir() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    for n in 1..10000 {
+        let cand = dir.join(format!("{stem} ({n}){ext}"));
+        if cand.symlink_metadata().is_err() {
+            return cand;
+        }
+    }
+    first
+}
+
+/// `inner`가 `outer` 자신이거나 그 안인가. 링크를 풀어서 본다.
+fn is_within(inner: &Path, outer: &Path) -> bool {
+    match (inner.canonicalize(), outer.canonicalize()) {
+        (Ok(i), Ok(o)) => i.starts_with(o),
+        _ => false,
+    }
+}
+
+/// 복사·이동 요청을 Windows 작업 목록으로 만든다. 원본을 잃을 수 있는 요청은 여기서 거른다.
+pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: bool) -> Result<Vec<Item>, String> {
+    if !dest.is_dir() {
+        return Err(tf!("대상 폴더가 없습니다: {}", dest.display()));
+    }
+    let mut items = Vec::new();
+    for src in srcs {
+        let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return Err(tf!("드라이브 전체는 복사하거나 옮길 수 없습니다: {}", src.display()));
+        };
+        if src.is_dir() && is_within(dest, src) {
+            return Err(crate::lang::tx("폴더를 자기 자신 안으로 복사하거나 이동할 수 없습니다.").into());
+        }
+        let same_folder = src.parent().is_some_and(|p| is_within(p, dest) && is_within(dest, p));
+        if same_folder && moving {
+            continue;
+        }
+        let target = dest.join(&name);
+        let mut new_name = None;
+        if target.symlink_metadata().is_ok() {
+            let keep_both = || unique_dest(dest, &name).file_name().map(|n| n.to_string_lossy().into_owned());
+            if same_folder {
+                new_name = keep_both();
+            } else {
+                match conflict {
+                    Conflict::KeepBoth => new_name = keep_both(),
+                    Conflict::Skip => continue,
+                    Conflict::Replace => {
+                        if is_within(src, &target) {
+                            return Err(tf!("원본이 들어 있는 항목은 덮어쓸 수 없습니다: {}", target.display()));
+                        }
+                    }
+                }
+            }
+        }
+        items.push(Item { from: native(src), to_dir: native(dest), name: new_name });
+    }
+    Ok(items)
+}
+
+/// 새 이름으로 쓸 수 있는지. 경로 구분자를 받으면 다른 폴더로 옮겨지므로 막는다.
+pub fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(crate::lang::tx("이름이 비어 있거나 쓸 수 없는 이름입니다.").into());
+    }
+    if name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)) {
+        return Err(crate::lang::tx("이름에 \\ / : * ? \" < > | 는 쓸 수 없습니다.").into());
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(crate::lang::tx("이름은 점이나 빈칸으로 끝날 수 없습니다.").into());
+    }
+    Ok(())
+}
+
+/// 이름 하나를 바꾼다. 있는 파일은 덮어쓰지 않는다. (원래, 새) 짝을 돌려준다.
+pub fn rename_one(from: &Path, new_name: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    validate_name(new_name)?;
+    let only_case = from.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == new_name.to_lowercase());
+    if !only_case && from.with_file_name(new_name).symlink_metadata().is_ok() {
+        return Err(tf!("같은 이름이 이미 있습니다: {new_name}"; new_name));
+    }
+    crate::batch_rename::apply_pairs(&[(from.to_path_buf(), from.with_file_name(new_name))])
+}
+
+/// 파일·폴더를 연결된 프로그램으로 연다. 명령 해석기를 거치지 않는다.
+pub fn open_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let file = HSTRING::from(path.as_os_str());
+        let dir = HSTRING::from(path.parent().unwrap_or(path).as_os_str());
+        // SAFETY: 문자열은 호출 동안 살아 있다.
+        let result = unsafe { ShellExecuteW(None, w!("open"), &file, PCWSTR::null(), &dir, SW_SHOWNORMAL) };
+        if result.0 as isize > 32 {
+            return Ok(());
+        }
+        // "open" 동작이 없는 형식은 기본 동작(연결 프로그램 고르기 포함)으로 다시 연다.
+        // SAFETY: 위와 같다.
+        let result = unsafe { ShellExecuteW(None, PCWSTR::null(), &file, PCWSTR::null(), &dir, SW_SHOWNORMAL) };
+        if result.0 as isize > 32 {
+            Ok(())
+        } else {
+            Err(tf!("열 수 없습니다: {}", path.display()))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// 탐색기에서 위치 열기 (Windows: explorer /select).
+pub fn reveal(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // 경로에는 큰따옴표가 들어갈 수 없다. 쉼표·빈칸이 있어도 한 경로로 읽히게 감싼다.
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = open_path(parent);
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::ops::{run, Kind};
+    use std::fs;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rsg-fsops-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("a/sub")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("a/f.txt"), "keep me").unwrap();
+        d
+    }
+
+    #[test]
+    fn moving_into_the_same_folder_with_replace_keeps_the_file() {
+        let d = temp("same");
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, true).unwrap();
+        assert!(plan.is_empty());
+        assert_eq!(fs::read_to_string(d.join("a/f.txt")).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn copying_into_the_same_folder_makes_a_numbered_copy() {
+        let d = temp("samecopy");
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, false).unwrap();
+        assert_eq!(plan[0].name.as_deref(), Some("f (1).txt"));
+        assert_eq!(run(Kind::Copy, &plan, false).done.len(), 1);
+        assert_eq!(fs::read_to_string(d.join("a/f.txt")).unwrap(), "keep me");
+        assert_eq!(fs::read_to_string(d.join("a/f (1).txt")).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn a_folder_cannot_go_inside_itself() {
+        let d = temp("inside");
+        for moving in [false, true] {
+            assert!(plan_transfer(&[d.join("a")], &d.join("a/sub"), Conflict::KeepBoth, moving).is_err());
+        }
+    }
+
+    #[test]
+    fn replacing_the_folder_that_holds_the_source_is_refused() {
+        let d = temp("holds");
+        fs::create_dir_all(d.join("a/x/x")).unwrap();
+        assert!(plan_transfer(&[d.join("a/x/x")], &d.join("a"), Conflict::Replace, true).is_err());
+    }
+
+    #[test]
+    fn skip_and_keep_both_never_touch_the_existing_file() {
+        let d = temp("conflict");
+        fs::write(d.join("b/f.txt"), "old").unwrap();
+        assert!(plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::Skip, true).unwrap().is_empty());
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::KeepBoth, true).unwrap();
+        assert_eq!(run(Kind::Move, &plan, false).done.len(), 1);
+        assert_eq!(fs::read_to_string(d.join("b/f.txt")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(d.join("b/f (1).txt")).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn renaming_never_overwrites_or_leaves_the_folder() {
+        let d = temp("rename");
+        fs::write(d.join("a/g.txt"), "other").unwrap();
+        assert!(rename_one(&d.join("a/f.txt"), "g.txt").is_err());
+        assert!(rename_one(&d.join("a/f.txt"), "..\\b\\f.txt").is_err());
+        assert!(rename_one(&d.join("a/f.txt"), "bad.").is_err());
+        assert_eq!(fs::read_to_string(d.join("a/g.txt")).unwrap(), "other");
+        assert_eq!(fs::read_to_string(d.join("a/f.txt")).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn renaming_only_the_case_works() {
+        let d = temp("case");
+        rename_one(&d.join("a/f.txt"), "F.txt").unwrap();
+        let names: Vec<String> = fs::read_dir(d.join("a")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"F.txt".to_string()), "{names:?}");
+    }
+}
