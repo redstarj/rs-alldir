@@ -31,6 +31,18 @@ fn why(refusal: Refusal) -> &'static str {
     }
 }
 
+struct ComponentsReady;
+
+impl Global for ComponentsReady {}
+
+/// 부품(gpui-component)의 단축키 등록은 부품을 처음 쓰는 창을 열 때 한 번만 한다.
+pub fn init_components(cx: &mut App) {
+    if !cx.has_global::<ComponentsReady>() {
+        gpui_component::init(cx);
+        cx.set_global(ComponentsReady);
+    }
+}
+
 /// 열려 있는 편집 창들.
 #[derive(Default)]
 struct Editors(Vec<(PathBuf, AnyWindowHandle, WeakEntity<EditorView>)>);
@@ -39,9 +51,8 @@ impl Global for Editors {}
 
 /// `path`를 편집 창으로 연다. 이미 열려 있으면 그 창을 앞으로 가져온다.
 pub fn open(path: &Path, theme: Theme, cx: &mut App) -> Result<(), &'static str> {
-    // 부품의 단축키 등록은 편집기를 처음 쓸 때 한다.
+    init_components(cx);
     if !cx.has_global::<Editors>() {
-        gpui_component::init(cx);
         cx.set_global(Editors::default());
     }
     cx.global_mut::<Editors>().0.retain(|(_, _, view)| view.upgrade().is_some());

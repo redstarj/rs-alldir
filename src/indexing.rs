@@ -470,6 +470,54 @@ impl Indexing {
         self.rx.is_some() && !self.quiet
     }
 
+    /// 이름 조건에 종류와 드라이브 조건을 더해 찾는다. `kinds`는 `kinds::Kind::bit`를 모은 값(0이면 전부),
+    /// `drives`는 드라이브 글자(대문자, 비면 전부). 이름 조건과 종류 조건이 모두 비면 아무것도 돌려주지 않는다.
+    pub fn search_filtered(&self, query: &str, kinds: u8, drives: &[char], limit: usize) -> Vec<crate::search::Found> {
+        use crate::kinds::{self, Kind};
+        let query = Query::new(query);
+        if query.is_empty() && kinds == 0 {
+            return vec![];
+        }
+        let want_folders = kinds & Kind::Folder.bit() != 0;
+        let file_kinds = kinds & !Kind::Folder.bit();
+        let mut found = Vec::new();
+        for item in self.index.items() {
+            let Some(name) = item.name() else { continue };
+            if !query.is_empty() && !query.matches(name) {
+                continue;
+            }
+            // 종류: 고른 것이 없으면 전부. 확장명으로 가리고, 폴더는 확장명이 없는 이름만 실제로 확인한다.
+            let mut is_dir = false;
+            if kinds != 0 {
+                let by_name = file_kinds != 0 && kinds::name_in(file_kinds, name);
+                if !by_name {
+                    if !(want_folders && kinds::may_be_folder(name)) {
+                        continue;
+                    }
+                    is_dir = item.path().is_dir();
+                    if !is_dir {
+                        continue;
+                    }
+                }
+            }
+            let path = item.path();
+            if !drives.is_empty() {
+                let letter = path.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
+                if !letter.is_some_and(|c| drives.contains(&c)) {
+                    continue;
+                }
+            }
+            if kinds == 0 {
+                is_dir = kinds::may_be_folder(name) && path.is_dir();
+            }
+            found.push(crate::search::Found { path, is_dir, size: item.size(), secs: item.secs() });
+            if found.len() >= limit {
+                break;
+            }
+        }
+        found
+    }
+
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         let query = Query::new(query);
         if query.is_empty() {
@@ -531,6 +579,52 @@ mod tests {
         index.set_options(Options { on: false, ..options });
         assert_eq!(index.len(), 0);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn filtered_search_combines_kinds_and_drives() {
+        use crate::kinds::Kind;
+        let base = std::env::temp_dir().join(format!("rsg-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join("사진첩")).unwrap();
+        for file in ["사진첩/여름.jpg", "사진첩/여름.txt", "보고서.pdf", "백업.zip", "메모"] {
+            std::fs::write(home.join(file), "x").unwrap();
+        }
+        let cache = base.join("data").join("index-cache-v1.txt");
+        let mut index = Indexing::new(home.clone(), cache, Options { on: true, ntfs: false, limit: 1000 });
+        until(&mut index, "first scan", |i| !i.is_scanning());
+        let names = |hits: Vec<crate::search::Found>| {
+            let mut v: Vec<String> = hits.iter().map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        // 종류만: 이미지 하나.
+        assert_eq!(names(index.search_filtered("", Kind::Image.bit(), &[], 100)), ["여름.jpg"]);
+        // 복합: 이미지 + 문서(pdf, txt).
+        let mixed = Kind::Image.bit() | Kind::Document.bit();
+        assert_eq!(names(index.search_filtered("", mixed, &[], 100)), ["보고서.pdf", "여름.jpg", "여름.txt"]);
+        // 이름 조건과 함께.
+        assert_eq!(names(index.search_filtered("여름", mixed, &[], 100)), ["여름.jpg", "여름.txt"]);
+        // 폴더만: 색인의 맨 위 폴더(home)와 사진첩. 확장명 없는 파일 "메모"는 제외.
+        let folders = index.search_filtered("", Kind::Folder.bit(), &[], 100);
+        assert_eq!(names(folders.clone()), ["home", "사진첩"]);
+        assert!(folders.iter().all(|f| f.is_dir));
+        // 폴더 + 압축 복합.
+        assert_eq!(names(index.search_filtered("", Kind::Folder.bit() | Kind::Archive.bit(), &[], 100)), ["home", "백업.zip", "사진첩"]);
+        // 조건이 전혀 없으면 아무것도 돌려주지 않는다.
+        assert!(index.search_filtered("", 0, &[], 100).is_empty());
+        // 크기와 시각은 색인의 값이다.
+        let pdf = index.search_filtered("보고서", 0, &[], 10);
+        assert_eq!((pdf.len(), pdf[0].size), (1, 1));
+        // 드라이브 조건: 없는 드라이브면 비고, 이 폴더의 드라이브 글자면 그대로.
+        let own = home.to_string_lossy().chars().next().unwrap().to_ascii_uppercase();
+        let other = if own == 'Q' { 'R' } else { 'Q' };
+        assert!(index.search_filtered("", mixed, &[other], 100).is_empty());
+        assert_eq!(index.search_filtered("", mixed, &[own], 100).len(), 3);
+        drop(index);
+        // 감시 스레드가 아직 폴더를 쥐고 있을 수 있어 지우기는 실패해도 괜찮다.
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod mft;
 mod ntfs;
 mod preview;
 mod search;
+mod search_window;
 mod settings;
 mod theme;
 mod tray;
@@ -28,6 +29,7 @@ mod index_cache;
 mod index_store;
 mod indexer;
 mod indexing;
+mod kinds;
 mod query;
 mod winmemory;
 mod winstate;
@@ -723,6 +725,21 @@ impl App {
         self.input_targets.clear();
     }
 
+    /// 검색 창을 연다. 빠른 검색 칸에 적어 둔 말이 있으면 그대로 넘겨 준다.
+    fn open_search_window(&mut self, cx: &mut Context<Self>) {
+        let typed = if self.input_mode == InputMode::Search { self.input.text.trim().to_string() } else { String::new() };
+        search_window::open(cx.entity().downgrade(), self.theme.clone(), &typed, cx);
+    }
+
+    /// 검색 창에서 위치 보기: 지금 패널을 이 폴더로 옮긴다.
+    pub(crate) fn show_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let (h, s) = (self.show_hidden(), self.sort());
+        let a = self.active;
+        self.panels[a].go(folder, None, h, &s);
+        self.status = tf!("{} 로 이동", self.panels[a].display_path());
+        cx.notify();
+    }
+
     fn start_input(&mut self, mode: InputMode, text: impl Into<String>) {
         let p = &self.panels[self.active];
         self.input_targets = match mode {
@@ -1212,7 +1229,8 @@ impl App {
         if let Some(act) = self.keymap.action_for(mods.control, mods.alt, mods.shift, key) {
             use keymap::Action::*;
             match act {
-                QuickSearch | FindWindow => self.start_input(InputMode::Search, ""),
+                QuickSearch => self.start_input(InputMode::Search, ""),
+                FindWindow => self.open_search_window(cx),
                 Settings => self.show_settings = !self.show_settings,
                 NewTab => self.action("new_tab", cx),
                 CloseTab => self.action("close_tab", cx),
@@ -1644,6 +1662,7 @@ impl Render for App {
                 this.search_hits.clear();
                 cx.notify();
             })))
+            .child(ui_panel::small_button(&t, "searchwindow").child(tx("검색 창")).on_click(cx.listener(|this, _, _, cx| this.open_search_window(cx))))
             .child(div().text_size(px(12.5)).text_color(t.muted).child(self.keymap.label(keymap::Action::QuickSearch)))
             .child(
                 ui_panel::small_button(&t, "previewtoggle")

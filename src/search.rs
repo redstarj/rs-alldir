@@ -7,6 +7,15 @@ pub struct SearchHit {
     pub is_dir: bool,
 }
 
+/// 검색 창에 보여 줄 한 줄. 크기와 수정 시각은 색인에 든 값이다.
+#[derive(Clone)]
+pub struct Found {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+    pub secs: u64,
+}
+
 /// roots 아래를 순회하며 이름에 query가 포함된 항목 수집 (최대 limit).
 pub fn search_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHit> {
     let q = crate::query::Query::new(query);

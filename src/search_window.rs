@@ -1,0 +1,447 @@
+//! 검색 창: 메인 창과 따로 뜨는 파일 찾기 창.
+//! 이름 조건에 종류(이미지·문서·압축 …)와 드라이브 조건을 겹쳐 걸고, 이름·경로·크기·수정한 날짜 열로 본다.
+//! 찾는 일은 메인 창이 가진 색인에 맡긴다 (색인을 한 벌만 두려고).
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+use gpui::prelude::*;
+use gpui::*;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{Root, Theme as ComponentTheme, ThemeMode};
+
+use crate::kinds::{self, Kind};
+use crate::lang::tx;
+use crate::search::Found;
+use crate::theme::Theme;
+use crate::App as MainApp;
+
+/// 한 번에 가져오는 가장 많은 개수. 넘으면 일부만 보인다고 알려 준다.
+const LIMIT: usize = 20_000;
+const ROW_H: f32 = 26.;
+
+/// 열려 있는 검색 창 (하나만 둔다).
+#[derive(Default)]
+struct Opened(Option<(AnyWindowHandle, WeakEntity<SearchView>)>);
+
+impl Global for Opened {}
+
+/// 검색 창을 연다. 이미 열려 있으면 앞으로 가져온다.
+pub fn open(app: WeakEntity<MainApp>, theme: Theme, query: &str, cx: &mut App) {
+    crate::editor_window::init_components(cx);
+    if !cx.has_global::<Opened>() {
+        cx.set_global(Opened::default());
+    }
+    let live = cx.global::<Opened>().0.as_ref().and_then(|(handle, view)| view.upgrade().map(|_| *handle));
+    if let Some(handle) = live {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        });
+        return;
+    }
+    // 이 창을 연 쪽이 메인 창이다. 나중에 위치를 보여 줄 때 앞으로 가져오려고 기억해 둔다.
+    let main_window = cx.active_window();
+    let query = query.to_string();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1040.), px(700.)), cx))),
+        titlebar: Some(TitlebarOptions { title: Some(format!("{} - R.S AllDir", tx("검색 창")).into()), ..Default::default() }),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        let dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5;
+        ComponentTheme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+        let view = cx.new(|cx| SearchView::new(app, main_window, theme, &query, window, cx));
+        cx.global_mut::<Opened>().0 = Some((window.window_handle(), view.downgrade()));
+        window.activate_window();
+        cx.new(|cx| Root::new(view, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Column {
+    Name,
+    Path,
+    Size,
+    Date,
+}
+
+struct SearchView {
+    app: WeakEntity<MainApp>,
+    main_window: Option<AnyWindowHandle>,
+    theme: Theme,
+    input: Entity<InputState>,
+    /// 켜 둔 종류의 비트 모음. 0이면 모든 종류.
+    kinds: u8,
+    /// 켜 둔 드라이브 글자. 비면 모든 드라이브.
+    drives: Vec<char>,
+    available_drives: Vec<char>,
+    results: Vec<Found>,
+    /// 색인에 아직 안 담긴 것이 있을 수 있다.
+    scanning: bool,
+    indexed: usize,
+    truncated: bool,
+    sort: (Column, bool),
+    selected: Option<usize>,
+    scroll: UniformListScrollHandle,
+    note: SharedString,
+    _changes: Subscription,
+}
+
+impl SearchView {
+    fn new(app: WeakEntity<MainApp>, main_window: Option<AnyWindowHandle>, theme: Theme, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tx("이름, *.pdf, ext:jpg;png")).default_value(query.to_string()));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        let changes = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh(cx);
+            }
+        });
+        let available_drives = crate::mypc::drive_roots()
+            .into_iter()
+            .filter_map(|d| d.chars().next())
+            .map(|c| c.to_ascii_uppercase())
+            .filter(|c| !matches!(c, 'A' | 'B'))
+            .collect();
+        let mut view = SearchView {
+            app,
+            main_window,
+            theme,
+            input,
+            kinds: 0,
+            drives: Vec::new(),
+            available_drives,
+            results: Vec::new(),
+            scanning: false,
+            indexed: 0,
+            truncated: false,
+            sort: (Column::Name, true),
+            selected: None,
+            scroll: UniformListScrollHandle::new(),
+            note: SharedString::default(),
+            _changes: changes,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    /// 조건이 바뀔 때마다 색인에서 다시 찾는다.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let (kinds, drives) = (self.kinds, self.drives.clone());
+        let answer = self.app.update(cx, |app, _| {
+            let hits = app.indexing.search_filtered(&text, kinds, &drives, LIMIT);
+            (hits, app.indexing.len(), app.indexing.is_scanning())
+        });
+        let Ok((hits, indexed, scanning)) = answer else {
+            self.note = tx("메인 창이 닫혀 찾을 수 없습니다").into();
+            cx.notify();
+            return;
+        };
+        self.truncated = hits.len() >= LIMIT;
+        self.results = hits;
+        self.indexed = indexed;
+        self.scanning = scanning;
+        self.selected = None;
+        self.note = SharedString::default();
+        self.sort_results();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn sort_results(&mut self) {
+        let (column, ascending) = self.sort;
+        let name = |f: &Found| f.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let parent = |f: &Found| f.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+        self.results.sort_by(|a, b| {
+            let order = match column {
+                Column::Name => name(a).cmp(&name(b)),
+                Column::Path => parent(a).cmp(&parent(b)).then_with(|| name(a).cmp(&name(b))),
+                Column::Size => a.size.cmp(&b.size),
+                Column::Date => a.secs.cmp(&b.secs),
+            };
+            if ascending { order } else { order.reverse() }
+        });
+    }
+
+    fn set_sort(&mut self, column: Column, cx: &mut Context<Self>) {
+        // 크기와 날짜는 큰 값부터 보는 게 자연스럽다.
+        self.sort = if self.sort.0 == column {
+            (column, !self.sort.1)
+        } else {
+            (column, matches!(column, Column::Name | Column::Path))
+        };
+        self.sort_results();
+        cx.notify();
+    }
+
+    fn toggle_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.kinds ^= kind.bit();
+        self.refresh(cx);
+    }
+
+    fn toggle_drive(&mut self, letter: char, cx: &mut Context<Self>) {
+        match self.drives.iter().position(|d| *d == letter) {
+            Some(i) => {
+                self.drives.remove(i);
+            }
+            None => self.drives.push(letter),
+        }
+        self.refresh(cx);
+    }
+
+    fn selected_found(&self) -> Option<&Found> {
+        self.selected.and_then(|i| self.results.get(i))
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selected = Some(index.min(self.results.len().saturating_sub(1))).filter(|_| !self.results.is_empty());
+        if let Some(i) = self.selected {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = match self.selected {
+            Some(i) => i.saturating_add_signed(delta),
+            None if delta >= 0 => 0,
+            None => self.results.len().saturating_sub(1),
+        };
+        self.select(next, cx);
+    }
+
+    /// 파일은 연결 프로그램으로, 폴더는 메인 창에서 연다.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(found) = self.selected_found().cloned() else { return };
+        if found.is_dir {
+            self.show_in_main(found.path, cx);
+        } else if let Err(why) = crate::fs_ops::open_path(&found.path) {
+            self.note = why.into();
+            cx.notify();
+        }
+    }
+
+    /// 메인 창의 지금 패널을 이 폴더(파일이면 그 파일이 든 폴더)로 옮기고 앞으로 가져온다.
+    fn show_in_main(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let folder = if path.is_dir() { path } else { path.parent().map(PathBuf::from).unwrap_or(path) };
+        let moved = self.app.update(cx, |app, cx| app.show_folder(folder, cx));
+        if moved.is_err() {
+            self.note = tx("메인 창이 닫혀 있습니다").into();
+            cx.notify();
+            return;
+        }
+        if let Some(handle) = self.main_window {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
+    fn reveal_selected(&mut self) {
+        if let Some(found) = self.selected_found() {
+            crate::fs_ops::reveal(&found.path);
+        }
+    }
+
+    fn chip(&self, id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+        let t = &self.theme;
+        let hover = t.hover_bg;
+        div()
+            .id(id)
+            .px_3()
+            .py(px(3.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if on { t.selected_bg } else { t.border })
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+            .when(!on, |d| d.bg(t.button_bg).hover(move |s| s.bg(hover)))
+            .child(label.into())
+    }
+
+    fn header(&self, column: Column, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = &self.theme;
+        let hover = t.hover_bg;
+        let arrow = if self.sort.0 == column { if self.sort.1 { " ▲" } else { " ▼" } } else { "" };
+        div()
+            .id(("column", column as usize))
+            .px_2()
+            .py_1()
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_color(t.muted)
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_sort(column, cx)))
+            .child(format!("{}{arrow}", tx(label)))
+    }
+
+    fn rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme.clone();
+        range
+            .filter_map(|i| self.results.get(i).map(|f| (i, f.clone())))
+            .map(|(i, found)| {
+                let selected = self.selected == Some(i);
+                let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let parent = found.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                let size = if found.is_dir { String::new() } else { crate::fmt_size(found.size) };
+                let hover = t.hover_bg;
+                let cell = |w: Option<f32>| {
+                    let base = div().px_2().overflow_hidden().whitespace_nowrap().text_ellipsis();
+                    match w {
+                        Some(w) => base.w(px(w)).flex_none(),
+                        None => base.flex_1().min_w(px(0.)),
+                    }
+                };
+                div()
+                    .id(("found", i))
+                    .w_full()
+                    .h(px(ROW_H))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.select(i, cx);
+                        if matches!(event, ClickEvent::Mouse(m) if m.up.click_count >= 2) {
+                            this.open_selected(cx);
+                        }
+                    }))
+                    .child(cell(Some(300.)).child(format!("{} {name}", if found.is_dir { "📁" } else { "📄" })))
+                    .child(cell(None).child(parent))
+                    .child(cell(Some(90.)).flex().justify_end().child(size))
+                    .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn action_button(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        crate::ui_panel::small_button(&self.theme, id).child(tx(label)).on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
+    }
+}
+
+impl Render for SearchView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let nothing_asked = self.results.is_empty() && self.input.read(cx).value().trim().is_empty() && self.kinds == 0;
+
+        let mut kind_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(div().w(px(60.)).text_color(t.muted).child(tx("종류")));
+        kind_row = kind_row.child(
+            self.chip("kind_all", tx("전체"), self.kinds == 0).on_click(cx.listener(|this, _, _, cx| {
+                this.kinds = 0;
+                this.refresh(cx);
+            })),
+        );
+        for kind in kinds::ALL {
+            let on = self.kinds & kind.bit() != 0;
+            kind_row = kind_row.child(self.chip(("kind", kind as usize), tx(kind.label()), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_kind(kind, cx))));
+        }
+
+        let mut drive_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(div().w(px(60.)).text_color(t.muted).child(tx("드라이브")));
+        drive_row = drive_row.child(
+            self.chip("drive_all", tx("전체"), self.drives.is_empty()).on_click(cx.listener(|this, _, _, cx| {
+                this.drives.clear();
+                this.refresh(cx);
+            })),
+        );
+        for letter in self.available_drives.clone() {
+            let on = self.drives.contains(&letter);
+            drive_row = drive_row.child(self.chip(("drive", letter as usize), format!("{letter}:"), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_drive(letter, cx))));
+        }
+
+        let status = if self.indexed == 0 {
+            tx("색인이 꺼져 있거나 아직 비어 있습니다. 설정의 검색에서 색인을 켜세요.").to_string()
+        } else if nothing_asked {
+            tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
+        } else if self.truncated {
+            tf!("{}개 이상 (일부만 보임)", LIMIT)
+        } else {
+            tf!("{}개", self.results.len())
+        };
+        let scanning = if self.scanning { format!(" · {}", tx("색인을 읽는 중이라 결과가 모자랄 수 있습니다")) } else { String::new() };
+
+        let list = uniform_list("found_list", self.results.len(), cx.processor(|this, range: Range<usize>, _, cx| this.rows(range, cx)))
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h(px(0.));
+        let have = self.selected.is_some();
+        let dim = |on: bool| if on { 1.0 } else { 0.4 };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .bg(t.bg)
+            .text_color(t.text)
+            .text_size(px(13.))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let handled = match event.keystroke.key.as_str() {
+                    "down" => {
+                        this.step(1, cx);
+                        true
+                    }
+                    "up" => {
+                        this.step(-1, cx);
+                        true
+                    }
+                    "pagedown" => {
+                        this.step(15, cx);
+                        true
+                    }
+                    "pageup" => {
+                        this.step(-15, cx);
+                        true
+                    }
+                    "enter" => {
+                        this.open_selected(cx);
+                        true
+                    }
+                    "escape" => {
+                        window.remove_window();
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Input::new(&self.input).cleanable(true))
+            .child(kind_row)
+            .child(drive_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(self.header(Column::Name, "이름", cx).w(px(300.)).flex_none())
+                    .child(self.header(Column::Path, "경로", cx).flex_1().min_w(px(0.)))
+                    .child(self.header(Column::Size, "크기", cx).w(px(90.)).flex_none().flex().justify_end())
+                    .child(self.header(Column::Date, "수정한 날짜", cx).w(px(150.)).flex_none()),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(format!("{status}{scanning} {}", self.note)))
+                    .child(self.action_button("act_open", "열기", cx, |this, cx| this.open_selected(cx)).opacity(dim(have)))
+                    .child(self.action_button("act_main", "메인 창에서 위치 보기", cx, |this, cx| {
+                        if let Some(path) = this.selected_found().map(|f| f.path.clone()) {
+                            this.show_in_main(path, cx);
+                        }
+                    }).opacity(dim(have)))
+                    .child(self.action_button("act_reveal", "탐색기로 보기", cx, |this, _| this.reveal_selected()).opacity(dim(have))),
+            )
+    }
+}

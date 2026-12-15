@@ -2,6 +2,19 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("이미지", "Images", "画像", "图片"),
+    ("압축 파일", "Archives", "圧縮ファイル", "压缩文件"),
+    ("프로그램", "Programs", "プログラム", "程序"),
+    ("검색 창", "Search window", "検索ウィンドウ", "搜索窗口"),
+    ("메인 창이 닫혀 찾을 수 없습니다", "The main window is closed, so search is unavailable", "メイン ウィンドウが閉じているため検索できません", "主窗口已关闭,无法搜索"),
+    ("메인 창이 닫혀 있습니다", "The main window is closed", "メイン ウィンドウが閉じています", "主窗口已关闭"),
+    ("전체", "All", "すべて", "全部"),
+    ("색인이 꺼져 있거나 아직 비어 있습니다. 설정의 검색에서 색인을 켜세요.", "The index is off or still empty. Turn it on in Settings > Search.", "インデックスがオフか、まだ空です。設定の検索でオンにしてください。", "索引已关闭或仍为空。请在设置的搜索中开启。"),
+    ("찾을 이름을 입력하거나 종류를 고르세요", "Type a name or pick a type", "名前を入力するか種類を選んでください", "请输入名称或选择类型"),
+    ("{}개 이상 (일부만 보임)", "{} or more (only some shown)", "{} 件以上(一部のみ表示)", "{} 个以上(仅显示部分)"),
+    ("색인을 읽는 중이라 결과가 모자랄 수 있습니다", "The index is still being read, so results may be incomplete", "インデックスを読み込み中のため、結果が不足する場合があります", "索引仍在读取,结果可能不完整"),
+    ("메인 창에서 위치 보기", "Show in main window", "メイン ウィンドウで場所を表示", "在主窗口中定位"),
+    ("탐색기로 보기", "Show in Explorer", "エクスプローラーで表示", "在资源管理器中显示"),
     ("탭 및 창", "Tabs and panes", "タブとペイン", "标签页和窗格"),
     ("통합", "Integration", "連携", "集成"),
     ("정보 및 업데이트", "About and updates", "情報とアップデート", "关于和更新"),
