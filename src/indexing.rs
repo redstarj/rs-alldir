@@ -530,7 +530,7 @@ impl Indexing {
             .map(|item| {
                 let path = item.path();
                 let is_dir = path.is_dir();
-                SearchHit { path, is_dir }
+                SearchHit { path, is_dir, size: 0, secs: 0 }
             })
             .collect()
     }

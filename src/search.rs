@@ -5,6 +5,9 @@ use std::path::PathBuf;
 pub struct SearchHit {
     pub path: PathBuf,
     pub is_dir: bool,
+    /// 크기(바이트)와 수정 시각(유닉스 초). 모르면 0.
+    pub size: u64,
+    pub secs: u64,
 }
 
 /// 검색 창에 보여 줄 한 줄. 크기와 수정 시각은 색인에 든 값이다.
@@ -32,7 +35,7 @@ pub fn search_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHi
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_dir = entry.path().is_dir();
             if !q.is_empty() && q.matches(&name) {
-                hits.push(SearchHit { path: entry.path(), is_dir });
+                hits.push(SearchHit { path: entry.path(), is_dir, size: 0, secs: 0 });
                 if hits.len() >= limit {
                     break;
                 }
@@ -67,7 +70,11 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
             let is_dir = path.is_dir();
             let kind_ok = kinds == 0 || (is_dir && want_folders) || (!is_dir && crate::kinds::name_in(kinds, &name));
             if kind_ok && (q.is_empty() || q.matches(&name)) {
-                hits.push(SearchHit { path: path.clone(), is_dir });
+                let (size, secs) = entry
+                    .metadata()
+                    .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+                    .unwrap_or((0, 0));
+                hits.push(SearchHit { path: path.clone(), is_dir, size: if is_dir { 0 } else { size }, secs });
                 if hits.len() >= limit {
                     break;
                 }

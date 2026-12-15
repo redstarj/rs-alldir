@@ -410,6 +410,8 @@ struct App {
     search_sel: Option<usize>,
     /// 가운데 검색 오버레이가 열려 있는지, 범위가 전체(색인)인지, 고른 종류 조건.
     search_open: bool,
+    /// 결과 정렬: (0 이름, 1 크기, 2 수정한 날짜, 3 폴더, 오름차순인지).
+    hit_sort: (u8, bool),
     search_all: bool,
     search_kinds: u8,
     /// 마지막으로 찾은 말. 칸의 글이 그대로면 Enter는 고른 결과로 간다.
@@ -674,6 +676,7 @@ impl App {
             if let Ok((_, hits)) = rx.try_recv() {
                 self.search_rx = None;
                 self.search_hits = hits;
+                self.sort_hits();
                 self.search_sel = None;
                 self.hit_preview = None;
                 if !self.search_hits.is_empty() {
@@ -801,6 +804,33 @@ impl App {
         self.start_input(InputMode::Search, "");
     }
 
+    /// 결과를 고른 열로 정렬한다. 크기·날짜는 큰 값부터가 기본이다.
+    fn sort_hits(&mut self) {
+        let (col, asc) = self.hit_sort;
+        let name = |h: &search::SearchHit| h.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let dir = |h: &search::SearchHit| h.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+        self.search_hits.sort_by(|a, b| {
+            let o = match col {
+                1 => a.size.cmp(&b.size),
+                2 => a.secs.cmp(&b.secs),
+                3 => dir(a).cmp(&dir(b)).then_with(|| name(a).cmp(&name(b))),
+                _ => name(a).cmp(&name(b)),
+            };
+            if asc { o } else { o.reverse() }
+        });
+    }
+
+    fn set_hit_sort(&mut self, col: u8, cx: &mut Context<Self>) {
+        let keep = self.search_sel.and_then(|i| self.search_hits.get(i)).map(|h| h.path.clone());
+        self.hit_sort = if self.hit_sort.0 == col { (col, !self.hit_sort.1) } else { (col, col == 0 || col == 3) };
+        self.sort_hits();
+        self.search_sel = keep.and_then(|p| self.search_hits.iter().position(|h| h.path == p));
+        if let Some(i) = self.search_sel {
+            self.scroll_hit_into_view(i);
+        }
+        cx.notify();
+    }
+
     fn close_search(&mut self) {
         self.search_open = false;
         self.cancel_input();
@@ -824,7 +854,8 @@ impl App {
         }
         if self.search_all {
             let found = self.indexing.search_filtered(&text, kinds, &[], 300);
-            self.search_hits = found.into_iter().map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir }).collect();
+            self.search_hits = found.into_iter().map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs }).collect();
+            self.sort_hits();
             self.search_sel = None;
             self.hit_preview = None;
             if !self.search_hits.is_empty() {
@@ -1807,6 +1838,9 @@ impl App {
             })
             .collect();
 
+        // 열 너비: 이름은 늘어나고 나머지는 고정이다. 머리와 줄이 같은 값을 써서 어긋나지 않는다.
+        const W_SIZE: f32 = 78.;
+        const W_DATE: f32 = 132.;
         let rows: Vec<AnyElement> = self
             .search_hits
             .iter()
@@ -1815,13 +1849,20 @@ impl App {
             .map(|(i, hit)| {
                 let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let folder = hit.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                let selected = self.search_sel == Some(i);
+                let sub = if selected { t.selected_text } else { t.muted };
                 div()
                     .id(("hit", i))
+                    .h(px(44.))
                     .px_3()
-                    .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
                     .cursor_pointer()
-                    .when(self.search_sel == Some(i), |d| d.bg(t.selected_bg).text_color(t.selected_text))
-                    .hover(|s| s.bg(t.hover_bg))
+                    .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .when(!selected && i % 2 == 1, |d| d.bg(t.header_bg))
+                    .hover(|s| s.bg(if selected { t.selected_bg } else { t.hover_bg }))
                     // 한 번 누르면 고르기(미리보기), 두 번 누르면 그 위치로 간다.
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1835,18 +1876,64 @@ impl App {
                             cx.notify();
                         }),
                     )
+                    .child(div().flex_none().w(px(18.)).child(if hit.is_dir { "📁" } else { "📄" }))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(if hit.is_dir { "📁" } else { "📄" })
-                            .child(div().flex_none().child(name))
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).opacity(0.7).child(folder)),
+                            .flex_col()
+                            .child(div().h(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                            .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(sub).child(folder)),
                     )
+                    .child(div().flex_none().w(px(W_SIZE)).text_right().text_size(px(12.5)).text_color(sub).child(if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) }))
+                    .child(div().flex_none().w(px(W_DATE)).text_size(px(12.5)).text_color(sub).child(fmt_date(hit.secs)))
                     .into_any_element()
             })
             .collect();
+        let head = |col: u8, label: &'static str, w: Option<f32>, right: bool| {
+            let arrow = if self.hit_sort.0 == col { if self.hit_sort.1 { " ▲" } else { " ▼" } } else { "" };
+            let d = div()
+                .id(("hhead", col as usize))
+                .flex_none()
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_size(px(12.5))
+                .text_color(if self.hit_sort.0 == col { t.text } else { t.muted })
+                .hover(|s| s.text_color(t.text))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_hit_sort(col, cx)))
+                .when(right, |d| d.text_right())
+                .child(format!("{}{arrow}", tx(label)));
+            match w {
+                Some(w) => d.w(px(w)),
+                None => d.flex_1().min_w(px(0.)),
+            }
+        };
+        let table_head = div()
+            .flex_none()
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .bg(t.header_bg)
+            .border_b_1()
+            .border_color(t.border)
+            .child(div().flex_none().w(px(18.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .child(head(0, "이름", None, false).flex_none())
+                    .child(head(3, "폴더", None, false)),
+            )
+            .child(head(1, "크기", Some(W_SIZE), true))
+            .child(head(2, "수정한 날짜", Some(W_DATE), false));
 
         let status = if self.search_all && self.indexing.len() == 0 {
             tx("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요").to_string()
@@ -1912,10 +1999,7 @@ impl App {
                     .items_center()
                     .gap_2()
                     .flex_wrap()
-                    .child(div().text_color(t.muted).child(tx("범위")))
-                    .children(scope_chips)
-                    .child(div().text_color(t.muted).pl_2().child(tx("종류")))
-                    .children(kind_chips)
+                    .child(div().flex().flex_row().gap_1().children(scope_chips))
                     .child(div().flex_1())
                     .child(action("search_big", "큰 창으로 열기").on_click(cx.listener(|this, _, _, cx| {
                         this.open_search_window(cx);
@@ -1941,6 +2025,7 @@ impl App {
                     .border_color(t.selected_bg)
                     .child(input_line(&self.input, &t)),
             )
+            .child(div().flex().flex_row().items_center().gap_1().flex_wrap().child(div().text_color(t.muted).pr_1().child(tx("종류"))).children(kind_chips))
             .child(
                 div()
                     .flex_none()
@@ -1958,7 +2043,16 @@ impl App {
                     .border_1()
                     .border_color(t.border)
                     .overflow_hidden()
-                    .child(div().id("searchresults").flex_1().min_w(px(0.)).h_full().overflow_y_scroll().track_scroll(&self.hit_scroll).flex().flex_col().children(rows))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(table_head)
+                            .child(div().id("searchresults").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.hit_scroll).flex().flex_col().children(rows)),
+                    )
                     .child(pane),
             )
             .child(
@@ -2572,6 +2666,7 @@ fn main() {
                         search_hits: vec![],
                         search_sel: None,
                         search_open: false,
+                        hit_sort: (0, true),
                         search_all: false,
                         search_kinds: 0,
                         search_query: String::new(),

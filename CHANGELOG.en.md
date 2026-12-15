@@ -6,6 +6,7 @@
 
 New
 - Search is now a centered overlay that does not push the screen. Scope (this folder / all), kind chips, results and a preview pane are in one place. Ctrl+F searches this folder, Ctrl+Shift+F searches all (index); Tab switches scope and Esc closes. "Open in big window" still opens the separate search window
+- Results are shown as a table with name, folder, size and modified date columns; click a header to sort (click again to reverse). Scope and kind chips are tidied into two rows
 - Top search results can be chosen with Up, Down, PageUp and PageDown (preview without moving). Enter goes to the chosen result; Enter after editing the box searches again
 
 ## 0.21.0 (2026-12-16)
