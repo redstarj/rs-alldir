@@ -11,3 +11,7 @@ that folder when you redistribute `pdfium.dll`.
 ## Rust crates
 
 Rust dependencies are listed in `Cargo.lock`. Each crate keeps its own license.
+
+`vendor/gpui_platform_windows` is a modified copy of `gpui_platform_windows` 0.3.0
+(Apache License 2.0, text in that folder). The change adds Windows touch input; see
+`vendor/gpui_platform_windows/MODIFIED.md`.
