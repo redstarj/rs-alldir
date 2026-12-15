@@ -44,6 +44,7 @@ mod winicons;
 mod editor;
 mod editor_window;
 mod textfile;
+mod mypc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -63,6 +64,8 @@ struct Entry {
     is_dir: bool,
     size: u64,
     modified: u64, // 유닉스 초
+    /// 내 PC 화면의 줄이면 표시 정보. 이때 `name`은 전체 경로다.
+    pc: Option<mypc::Item>,
 }
 
 #[derive(Clone)]
@@ -147,7 +150,13 @@ impl Panel {
     fn archive_inner(&self) -> Option<&str> {
         self.tabs[self.tab].archive_inner.as_deref()
     }
+    fn is_mypc(&self) -> bool {
+        mypc::is(self.path())
+    }
     fn display_path(&self) -> String {
+        if self.is_mypc() {
+            return tx("내 PC").to_string();
+        }
         match self.archive_inner() {
             Some(inner) if !inner.is_empty() => {
                 format!("{}\\{}", self.path().display(), inner.replace('/', "\\"))
@@ -157,11 +166,22 @@ impl Panel {
         }
     }
     fn reload(&mut self, show_hidden: bool, sort: &str) {
+        if self.is_mypc() {
+            self.entries = mypc::items()
+                .into_iter()
+                .map(|(path, item)| Entry { name: path.to_string_lossy().into_owned(), is_dir: true, size: item.total, modified: 0, pc: Some(item) })
+                .collect();
+            self.cursor = if self.entries.is_empty() { None } else { Some(0) };
+            self.selected.clear();
+            self.anchor = self.cursor;
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return;
+        }
         let mut entries: Vec<Entry> = if let Some(inner) = self.archive_inner().map(|s| s.to_string()) {
             archive::list_pw(self.path(), &inner, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, modified: 0 })
+                .map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, modified: 0, pc: None })
                 .collect()
         } else {
             std::fs::read_dir(self.path())
@@ -181,6 +201,7 @@ impl Panel {
                                 is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
                                 size: md.map(|m| m.len()).unwrap_or(0),
                                 modified,
+                                pc: None,
                             }
                         })
                         .collect()
@@ -208,8 +229,9 @@ impl Panel {
             self.anchor = self.cursor;
         }
     }
+    /// 내 PC가 맨 위다. 드라이브의 뿌리에서도 한 단계 위가 있다(내 PC).
     fn has_parent(&self) -> bool {
-        self.path().parent().is_some() || self.archive_inner().is_some()
+        !self.is_mypc()
     }
     fn go(&mut self, path: PathBuf, inner: Option<String>, show_hidden: bool, sort: &str) {
         let cur = (self.path().clone(), self.tabs[self.tab].archive_inner.clone());
@@ -254,8 +276,11 @@ impl Panel {
                 let zip = self.path().clone();
                 self.go(zip, Some(parent), show_hidden, sort);
             }
+        } else if self.is_mypc() {
         } else if let Some(parent) = self.path().parent().map(|p| p.to_path_buf()) {
             self.go(parent, None, show_hidden, sort);
+        } else {
+            self.go(mypc::path(), None, show_hidden, sort);
         }
     }
     fn selected_names(&self) -> Vec<String> {
@@ -271,7 +296,8 @@ impl Panel {
     }
     /// 실제 파일 경로 (압축 안이면 빈 벡터)
     fn selected_paths(&self) -> Vec<PathBuf> {
-        if self.archive_inner().is_some() {
+        // 내 PC의 줄은 지우기·옮기기 대상이 되면 안 된다.
+        if self.archive_inner().is_some() || self.is_mypc() {
             return vec![];
         }
         self.selected_names().iter().map(|n| self.path().join(n)).collect()
@@ -948,11 +974,8 @@ impl App {
         let n = n.clamp(1, 4);
         self.settings.panel_count = n;
         self.save_settings();
-        let home = std::env::var("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
         while self.panels.len() < n {
-            let mut p = Panel::new(home.clone());
+            let mut p = Panel::new(mypc::path());
             let (h, s) = (self.show_hidden(), self.sort());
             p.reload(h, &s);
             self.panels.push(p);
@@ -1020,7 +1043,9 @@ impl App {
             InputMode::Path => {
                 let path = fs_ops::native(std::path::Path::new(&text));
                 let (h, s) = (self.show_hidden(), self.sort());
-                if path.is_dir() {
+                if text == tx("내 PC") || text == mypc::SENTINEL {
+                    self.panels[a].go(mypc::path(), None, h, &s);
+                } else if path.is_dir() {
                     self.panels[a].go(path, None, h, &s);
                 } else if archive::is_archive(&path) {
                     self.panels[a].go(path, Some(String::new()), h, &s);
@@ -1107,6 +1132,19 @@ impl App {
                 "v" if mods.control => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         self.input.replace(None, &text);
+                    }
+                }
+                "a" if mods.control => {
+                    let all = self.input.text.clone();
+                    self.input.set_selected(all);
+                }
+                "c" | "x" if mods.control => {
+                    // 고른 글자가 없으면 입력 전체를 복사한다.
+                    let (_, selected, _) = self.input.parts();
+                    let text = if selected.is_empty() { self.input.text.clone() } else { selected };
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    if key == "x" {
+                        self.input.backspace();
                     }
                 }
                 _ => {}
@@ -1413,6 +1451,9 @@ fn utc_offset(_secs: u64) -> i64 {
 }
 
 fn tab_label(tab: &Tab) -> String {
+    if mypc::is(&tab.path) {
+        return tx("내 PC").into();
+    }
     if tab.archive_inner.is_some() {
         return tab
             .path
@@ -2104,11 +2145,7 @@ fn main() {
                     let home = std::env::var("USERPROFILE")
                         .map(PathBuf::from)
                         .unwrap_or_else(|_| PathBuf::from("."));
-                    let here = match std::env::current_dir() {
-                        Ok(dir) if !start_hidden => dir,
-                        _ => home.clone(),
-                    };
-                    let mut panels = vec![Panel::new(home.clone()), Panel::new(here)];
+                    let mut panels = vec![Panel::new(mypc::path()), Panel::new(mypc::path())];
                     for p in &mut panels {
                         p.reload(settings.show_hidden, &settings.sort);
                     }
@@ -2244,7 +2281,7 @@ mod sort_tests {
     use super::{sort_entries, sort_mark, toggled_sort, Entry};
 
     fn names(sort: &str) -> Vec<String> {
-        let e = |name: &str, is_dir: bool, size: u64, modified: u64| Entry { name: name.into(), is_dir, size, modified };
+        let e = |name: &str, is_dir: bool, size: u64, modified: u64| Entry { name: name.into(), is_dir, size, modified, pc: None };
         let mut list = vec![e("b.txt", false, 1, 30), e("z", true, 0, 1), e("a.zip", false, 9, 20), e("c.txt", false, 1, 10)];
         sort_entries(&mut list, sort);
         list.into_iter().map(|e| e.name).collect()

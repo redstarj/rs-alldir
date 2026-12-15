@@ -48,7 +48,7 @@ fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool
 /// 주소창 ▼ 목록과 시작에 쓰는 곳: 기본 폴더, 클라우드, 드라이브.
 pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
     let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
-    let mut places: Vec<(String, PathBuf)> = Vec::new();
+    let mut places: Vec<(String, PathBuf)> = vec![(tx("내 PC").into(), crate::mypc::path())];
     if let Ok(onedrive) = std::env::var("OneDrive") {
         places.push(("OneDrive".into(), PathBuf::from(onedrive)));
     }
@@ -60,11 +60,8 @@ pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
         places.push((label.into(), home.join(name)));
     }
     places.retain(|(_, p)| p.is_dir());
-    for c in 'C'..='Z' {
-        let p = PathBuf::from(format!("{c}:\\"));
-        if p.exists() {
-            places.push((format!("{c}:"), p));
-        }
+    for root in crate::mypc::drive_roots().into_iter().filter(|d| !d.starts_with(['A', 'B'])) {
+        places.push((root.trim_end_matches('\\').to_string(), PathBuf::from(root)));
     }
     places
 }
@@ -182,46 +179,122 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
 }
 
 /// 한 줄: 폴더 아이콘, 주소창, ▼(즐겨찾기·폴더·드라이브).
+/// 주소를 조각으로 나눈다. 조각 하나는 (이름, 누르면 갈 곳). 압축 안이면 조각 없이 글자만 보인다.
+fn crumbs(panel: &Panel) -> Option<Vec<(String, PathBuf)>> {
+    if panel.archive_inner().is_some() {
+        return None;
+    }
+    let mut out = vec![(tx("내 PC").to_string(), crate::mypc::path())];
+    if panel.is_mypc() {
+        return Some(out);
+    }
+    let mut chain: Vec<&std::path::Path> = panel.path().ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
+    chain.reverse();
+    for p in chain {
+        let name = match p.file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => p.to_string_lossy().trim_end_matches('\\').to_string(),
+        };
+        out.push((name, p.to_path_buf()));
+    }
+    Some(out)
+}
+
+/// 한 줄에 다 들어가지 않으므로 뒤쪽 조각만 보인다.
+const MAX_CRUMBS: usize = 5;
+
 fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let panel = &app.panels[idx];
     let editing = app.input_mode == InputMode::Path && app.active == idx;
+    let hover = t.hover_bg;
+    let mut bar = div()
+        .id(("path", idx))
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .flex_row()
+        .items_center()
+        .rounded(px(6.))
+        .bg(t.input_bg)
+        .border_1()
+        .border_color(if editing { t.selected_bg } else { t.border })
+        .overflow_hidden()
+        // 오른쪽 버튼은 즐겨찾기와 드라이브 목록.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.active = idx;
+                this.cancel_input();
+                this.places = quick_places();
+                // 목록 자리는 ▼ 단추 기준이라 눌린 곳에 오도록 맞춘다.
+                this.path_popup = Some((idx, point(event.position.x + px(240.), event.position.y - px(14.))));
+                cx.notify();
+            }),
+        );
+    if editing {
+        // 입력 중에 다른 곳을 누르면 원래 주소로 돌아간다.
+        bar = bar.cursor_text().on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+            if this.input_mode == InputMode::Path && this.active == idx {
+                this.cancel_input();
+                cx.notify();
+            }
+        }));
+        bar = bar.child(input_line(&app.input, t));
+    } else {
+        // 빈 곳을 누르면 주소를 고칠 수 있다.
+        bar = bar.on_click(cx.listener(move |this, _, _, cx| {
+            this.active = idx;
+            let path = this.panels[idx].display_path();
+            this.start_input(InputMode::Path, path);
+            cx.notify();
+        }));
+        match crumbs(panel) {
+            Some(all) => {
+                let skipped = all.len().saturating_sub(MAX_CRUMBS);
+                if skipped > 0 {
+                    bar = bar.child(div().text_color(t.muted).child("… ›"));
+                }
+                for (n, (name, target)) in all.into_iter().enumerate().skip(skipped) {
+                    let last = n + 1 == panel_crumb_count(panel);
+                    bar = bar.child(
+                        div()
+                            .id(("crumb", idx * 1000 + n))
+                            .px_1()
+                            .rounded(px(4.))
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .when(last, |d| d.font_weight(FontWeight::BOLD))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // 빈 곳 누름(주소 고치기)으로 넘어가지 않게 한다.
+                                cx.stop_propagation();
+                                this.go_to_place(idx, target.clone());
+                                cx.notify();
+                            }))
+                            .child(name),
+                    );
+                    if !last {
+                        bar = bar.child(div().text_color(t.muted).child("›"));
+                    }
+                }
+                bar = bar.child(div().flex_1().h_full());
+            }
+            None => {
+                bar = bar.child(div().flex_1().whitespace_nowrap().overflow_hidden().text_ellipsis().child(panel.display_path()));
+            }
+        }
+    }
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(icon(winicons::Kind::Folder, 18.))
-        .child(
-            div()
-                .id(("path", idx))
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(26.))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .bg(t.input_bg)
-                .border_1()
-                .border_color(if editing { t.selected_bg } else { t.border })
-                .cursor_text()
-                .overflow_hidden()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.input_mode == InputMode::Path && this.active == idx {
-                        return;
-                    }
-                    this.active = idx;
-                    let path = this.panels[idx].display_path();
-                    this.start_input(InputMode::Path, path);
-                    cx.notify();
-                }))
-                .child(if editing {
-                    input_line(&app.input, t)
-                } else {
-                    div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(panel.display_path()).into_any_element()
-                }),
-        )
+        .child(icon(if panel.is_mypc() { winicons::Kind::Drive } else { winicons::Kind::Folder }, 18.))
+        .child(bar)
         .child(
             small_button(t, ("drop", idx))
                 .font_family(winicons::FONT)
@@ -248,6 +321,10 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
                     cx.notify();
                 })),
         )
+}
+
+fn panel_crumb_count(panel: &Panel) -> usize {
+    crumbs(panel).map_or(0, |c| c.len())
 }
 
 /// ▼ 목록: 즐겨찾기, 그다음 폴더와 드라이브.
@@ -368,6 +445,21 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
                 None => label.to_string(),
             })
     };
+    if app.panels[idx].is_mypc() {
+        // 내 PC는 정렬하지 않는다. 같은 칸에 다른 뜻의 값이 들어간다.
+        let plain = |label: &'static str| div().text_color(t.muted).child(label);
+        return div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .h(px(20.))
+            .px(px(7.))
+            .text_size(px(12.5))
+            .child(div().flex_1().flex().child(plain(tx("이름"))))
+            .when(shown.date, |d| d.child(div().w(px(DATE_WIDTH)).child(plain(tx("사용 가능")))))
+            .when(shown.kind, |d| d.child(div().w(px(TYPE_WIDTH)).child(plain(tx("종류")))))
+            .when(shown.size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(plain(tx("전체 크기")))));
+    }
     div()
         .flex()
         .flex_row()
@@ -418,7 +510,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
             // 탐색기처럼: 같은 드라이브면 이동, 다른 드라이브면 복사. Ctrl은 복사, Shift는 이동.
             // 두 번 눌러 연 그 누름에서 시작한 끌기는 놓아도 옮기지 않는다.
-            if this.opened_by_press || drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() {
+            if this.opened_by_press || drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
                 return;
             }
             let dest = this.panels[idx].path().clone();
@@ -432,7 +524,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             // 탐색기 등 외부에서 끌어온 파일 복사
-            if this.panels[idx].archive_inner().is_some() {
+            if this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
                 return;
             }
             let dest = this.panels[idx].path().clone();
@@ -471,7 +563,7 @@ impl App {
         self.active = idx;
         self.cancel_input();
         let (h, s) = (self.show_hidden(), self.sort());
-        if path.is_dir() {
+        if crate::mypc::is(&path) || path.is_dir() {
             self.panels[idx].go(path, None, h, &s);
         } else if archive::is_archive(&path) {
             self.panels[idx].go(path, Some(String::new()), h, &s);
@@ -529,13 +621,34 @@ impl App {
             let renaming = is_active && self.input_mode == InputMode::Rename && self.input_targets.first() == Some(&full);
             let selected = panel.selected.contains(&i);
             let cursor = panel.cursor == Some(i) && is_active;
-            let size_text = if entry.is_dir { String::new() } else { fmt_size(entry.size) };
-            let date_text = if shown.date { fmt_date(entry.modified) } else { String::new() };
-            let kind_text = if shown.kind { winicons::type_name(&winicons::Kind::of(&entry.name, entry.is_dir)) } else { String::new() };
+            let pc = entry.pc.clone();
+            let size_text = match &pc {
+                Some(item) if item.total > 0 => fmt_size(item.total),
+                Some(_) => String::new(),
+                None if entry.is_dir => String::new(),
+                None => fmt_size(entry.size),
+            };
+            let date_text = match &pc {
+                Some(item) if shown.date && item.total > 0 => fmt_size(item.free),
+                Some(_) => String::new(),
+                None if shown.date => fmt_date(entry.modified),
+                None => String::new(),
+            };
+            let kind_text = match &pc {
+                Some(item) => item.kind.clone(),
+                None if shown.kind => winicons::type_name(&winicons::Kind::of(&entry.name, entry.is_dir)),
+                None => String::new(),
+            };
+            let icon_kind = if pc.is_some() && crate::mypc::is_drive(std::path::Path::new(&entry.name)) {
+                winicons::Kind::Drive
+            } else {
+                winicons::Kind::of(&entry.name, entry.is_dir)
+            };
+            let shown_name = pc.as_ref().map(|item| item.label.clone()).unwrap_or_else(|| entry.name.clone());
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let pressed = full.clone();
             let drag = DragPaths {
-                paths: if panel.archive_inner().is_some() {
+                paths: if panel.archive_inner().is_some() || panel.is_mypc() {
                     vec![]
                 } else if selected {
                     panel.selected_paths()
@@ -558,7 +671,7 @@ impl App {
                     .child(input_line(&self.input, &t))
                     .into_any_element()
             } else {
-                div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(entry.name.clone()).into_any_element()
+                div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown_name.clone()).into_any_element()
             };
             let has_thumb = thumb.is_some();
             let row = div()
@@ -615,7 +728,7 @@ impl App {
                 )
                 .on_drag(drag, |info: &DragPaths, _position, _, cx| cx.new(|_| info.clone()))
                 .when_some(thumb, |d, tp| d.child(img(tp).w(px(96.)).h(px(72.))))
-                .when(!has_thumb, |d| d.child(icon(winicons::Kind::of(&entry.name, entry.is_dir), if grid { 32. } else { 18. })))
+                .when(!has_thumb, |d| d.child(icon(icon_kind.clone(), if grid { 32. } else { 18. })))
                 .child(name)
                 .when(!grid, |d| {
                     let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);

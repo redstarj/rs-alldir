@@ -289,7 +289,7 @@ impl App {
             }
             3 => {
                 let mut places: Vec<AnyElement> = vec![note(&t, tx("사용자 폴더는 항상 포함합니다. 더 넣을 드라이브를 켜세요."))];
-                for drive in ('C'..='Z').map(|c| format!("{c}:\\")).filter(|d| std::path::Path::new(d).exists()) {
+                for drive in crate::mypc::drive_roots().into_iter().filter(|d| !d.starts_with(['A', 'B'])) {
                     let used = self.indexing.drives.iter().any(|d| d.as_os_str() == drive.as_str());
                     places.push(row(&t, drive.clone(), "", switch(&t, format!("drive:{drive}"), used, cx)));
                 }

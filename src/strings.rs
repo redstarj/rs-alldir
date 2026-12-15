@@ -2,6 +2,17 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("내 PC", "This PC", "PC", "此电脑"),
+    ("동영상", "Videos", "ビデオ", "视频"),
+    ("음악", "Music", "ミュージック", "音乐"),
+    ("시스템 폴더", "System folder", "システム フォルダー", "系统文件夹"),
+    ("로컬 디스크", "Local disk", "ローカル ディスク", "本地磁盘"),
+    ("이동식 디스크", "Removable disk", "リムーバブル ディスク", "可移动磁盘"),
+    ("네트워크 드라이브", "Network drive", "ネットワーク ドライブ", "网络驱动器"),
+    ("CD/DVD 드라이브", "CD/DVD drive", "CD/DVD ドライブ", "CD/DVD 驱动器"),
+    ("드라이브", "Drive", "ドライブ", "驱动器"),
+    ("사용 가능", "Free", "空き領域", "可用空间"),
+    ("전체 크기", "Total size", "合計サイズ", "总大小"),
     ("암호가 필요합니다", "A password is required", "パスワードが必要です", "需要密码"),
     ("암호가 틀렸습니다", "Wrong password", "パスワードが違います", "密码错误"),
     ("잘못된 압축 내부 경로: {inner}", "Invalid path inside the archive: {inner}", "書庫内のパスが不正です: {inner}", "压缩包内路径无效: {inner}"),

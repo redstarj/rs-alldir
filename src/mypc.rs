@@ -1,0 +1,178 @@
+//! "내 PC": 알려진 폴더와 드라이브를 한 화면에 모은 가상 위치.
+//! 탭의 경로가 `SENTINEL`이면 이 화면이다. 0.17.1도 같은 값을 썼다.
+
+use crate::lang::tx;
+use std::path::{Path, PathBuf};
+
+pub const SENTINEL: &str = "::mypc::";
+
+pub fn path() -> PathBuf {
+    PathBuf::from(SENTINEL)
+}
+
+pub fn is(path: &Path) -> bool {
+    path.as_os_str() == SENTINEL
+}
+
+/// 목록 한 줄의 표시 정보. 드라이브가 아니거나 알 수 없는 값은 0이다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: String,
+    pub kind: String,
+    pub total: u64,
+    pub free: u64,
+}
+
+/// 줄 하나가 드라이브(`C:\` 같은 뿌리)인지.
+pub fn is_drive(path: &Path) -> bool {
+    path.parent().is_none() && path.is_absolute()
+}
+
+/// 알려진 폴더, 드라이브 순서. 각 항목의 이름은 전체 경로라 `내 PC` 경로에 붙여도 그 경로가 된다.
+pub fn items() -> Vec<(PathBuf, Item)> {
+    let mut out = Vec::new();
+    let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+    for (label, dir) in [
+        (tx("문서"), "Documents"),
+        (tx("다운로드"), "Downloads"),
+        (tx("동영상"), "Videos"),
+        (tx("바탕 화면"), "Desktop"),
+        (tx("사진"), "Pictures"),
+        (tx("음악"), "Music"),
+    ] {
+        let path = home.join(dir);
+        if path.is_dir() {
+            out.push((path, Item { label: label.into(), kind: tx("시스템 폴더").into(), total: 0, free: 0 }));
+        }
+    }
+    out.extend(drives());
+    out
+}
+
+/// 지금 연결된 드라이브 뿌리(`C:\`). 드라이브에 묻지 않고 Windows의 목록만 본다.
+/// 끊어진 네트워크 드라이브에 `exists()`를 부르면 화면이 몇 초씩 멈추므로 이것을 쓴다.
+pub fn drive_roots() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+        }
+        // SAFETY: 인자 없는 조회다.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u32).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i as u8) as char)).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec!["/".to_string()]
+    }
+}
+
+#[cfg(windows)]
+fn drives() -> Vec<(PathBuf, Item)> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn SetErrorMode(mode: u32) -> u32;
+        fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_len: u32,
+            serial: *mut u32,
+            max_component: *mut u32,
+            flags: *mut u32,
+            fs: *mut u16,
+            fs_len: u32,
+        ) -> i32;
+    }
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_CDROM: u32 = 5;
+    // 빈 카드 판독기에 "디스크를 넣으세요" 창이 뜨지 않게 한다.
+    const SEM_FAILCRITICALERRORS: u32 = 1;
+    // SAFETY: 인자 없는 조회와 오류 창 끄기뿐이다.
+    let mask = unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS);
+        GetLogicalDrives()
+    };
+    let mut local = Vec::new();
+    let mut network = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i as u8) as char;
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        // SAFETY: 0으로 끝나는 문자열이다.
+        let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+        let (kind_text, name) = match kind {
+            DRIVE_FIXED => (tx("로컬 디스크"), tx("로컬 디스크")),
+            DRIVE_REMOVABLE => (tx("이동식 디스크"), tx("이동식 디스크")),
+            DRIVE_REMOTE => (tx("네트워크 드라이브"), tx("네트워크 드라이브")),
+            DRIVE_CDROM => (tx("CD/DVD 드라이브"), tx("CD/DVD 드라이브")),
+            _ => (tx("드라이브"), tx("드라이브")),
+        };
+        let (mut label, mut total, mut free) = (String::new(), 0u64, 0u64);
+        // 끊어진 네트워크 드라이브와 광학 드라이브는 묻다가 오래 멈출 수 있어 묻지 않는다.
+        if kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE {
+            let mut buf = [0u16; 261];
+            // SAFETY: 버퍼 길이를 함께 넘기고, 쓰지 않는 값은 null이다.
+            let ok = unsafe {
+                GetVolumeInformationW(root.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0)
+            };
+            if ok != 0 {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+                label = String::from_utf16_lossy(&buf[..len]);
+            }
+            let (mut avail, mut t, mut f) = (0u64, 0u64, 0u64);
+            // SAFETY: 세 출력 자리는 모두 u64다.
+            if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut t, &mut f) } != 0 {
+                total = t;
+                free = avail;
+            }
+        }
+        let shown = if label.is_empty() { name.to_string() } else { label };
+        let item = (
+            PathBuf::from(format!("{letter}:\\")),
+            Item { label: format!("{shown} ({letter}:)"), kind: kind_text.into(), total, free },
+        );
+        if kind == DRIVE_REMOTE { network.push(item) } else { local.push(item) }
+    }
+    local.extend(network);
+    local
+}
+
+#[cfg(not(windows))]
+fn drives() -> Vec<(PathBuf, Item)> {
+    vec![(PathBuf::from("/"), Item { label: "/".into(), kind: "drive".into(), total: 0, free: 0 })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentinel_is_recognised_and_other_paths_are_not() {
+        assert!(is(&path()));
+        assert!(!is(Path::new("C:\\")));
+        assert!(!is(Path::new("")));
+    }
+
+    #[test]
+    fn joining_an_absolute_item_name_gives_that_item() {
+        let drive = Path::new("C:\\");
+        #[cfg(windows)]
+        assert_eq!(path().join(drive), PathBuf::from("C:\\"));
+        assert!(is_drive(drive) || !cfg!(windows));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_at_least_the_system_drive() {
+        let all = items();
+        assert!(all.iter().any(|(p, i)| is_drive(p) && i.total > 0), "{all:?}");
+    }
+}
