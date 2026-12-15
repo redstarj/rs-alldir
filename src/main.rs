@@ -42,6 +42,8 @@ mod usn;
 mod ui_settings;
 mod winicons;
 mod editor;
+mod editor_window;
+mod textfile;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -359,7 +361,7 @@ struct App {
 
 impl App {
     /// 고른 첫 파일을 편집 프로그램으로 연다.
-    fn edit_selected(&mut self) {
+    fn edit_selected(&mut self, cx: &mut Context<Self>) {
         let panel = &self.panels[self.active];
         if panel.archive_inner().is_some() {
             self.status = tx("압축 파일 안의 파일은 풀어서 편집하세요").into();
@@ -369,7 +371,12 @@ impl App {
             self.status = tx("편집할 파일을 고르세요").into();
             return;
         };
-        let (program, args) = editor::command(&self.settings.editor_path, &file);
+        let Some((program, args)) = editor::command(&self.settings.editor_path, &file) else {
+            if let Err(why) = editor_window::open(&file, self.theme.clone(), cx) {
+                self.status = why.into();
+            }
+            return;
+        };
         let mut command = std::process::Command::new(program);
         command.args(args);
         if let Some(folder) = file.parent() {
@@ -604,7 +611,12 @@ impl App {
             }
         }
         if self.quit_requested && !jobs::BUSY.load(Ordering::SeqCst) {
-            cx.quit();
+            // 저장하지 않은 편집 창이 있으면 끝내지 않고 그 창에 묻는다.
+            if editor_window::hold_quit(cx) {
+                self.quit_requested = false;
+            } else {
+                cx.quit();
+            }
         }
     }
 
@@ -681,7 +693,7 @@ impl App {
             "quit" => {
                 if jobs::BUSY.load(Ordering::SeqCst) {
                     self.status = tx("파일 작업이 끝난 뒤에 끝낼 수 있습니다").into();
-                } else {
+                } else if !editor_window::hold_quit(cx) {
                     cx.quit();
                 }
             }
@@ -903,7 +915,7 @@ impl App {
                     sh.menu(vec![self.panels[a].path().clone()], true, vec![]);
                 }
             }
-            "edit" => self.edit_selected(),
+            "edit" => self.edit_selected(cx),
             "open" => {
                 if let Some(i) = self.panels[a].cursor {
                     self.open_entry(a, i);
@@ -2069,7 +2081,12 @@ fn main() {
                         }
                     }
                     // 파일 작업 중에는 끝내지 않는다.
-                    !jobs::BUSY.load(Ordering::SeqCst)
+                    if jobs::BUSY.load(Ordering::SeqCst) || editor_window::hold_quit(_cx) {
+                        return false;
+                    }
+                    // 편집 창이 남아 있으면 앱이 안 끝나므로 함께 끝낸다.
+                    _cx.defer(|cx| cx.quit());
+                    true
                 });
                 cx.new(|cx| {
                     let settings = settings::load();

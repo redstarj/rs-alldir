@@ -131,6 +131,7 @@ mod win {
         fn GetWindow(window: Handle, command: u32) -> Handle;
         fn GetWindowRect(window: Handle, rect: *mut Rect) -> i32;
         fn GetClassNameW(window: Handle, name: *mut u16, max: i32) -> i32;
+        fn GetWindowTextW(window: Handle, text: *mut u16, max: i32) -> i32;
     }
 
     pub fn visible(window: Handle) -> bool {
@@ -194,6 +195,12 @@ mod win {
             let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
             let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
             if class.starts_with("rs-alldir-gpui-tray") || class.starts_with("rs-alldir-shell") {
+                return 1;
+            }
+            // 편집 창은 제목이 다르다. 주 창만 고른다.
+            let mut title = [0u16; 16];
+            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+            if String::from_utf16_lossy(&title[..len.max(0) as usize]) != "R.S AllDir" {
                 return 1;
             }
             let mut rect = Rect::default();

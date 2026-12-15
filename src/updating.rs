@@ -40,7 +40,9 @@ impl App {
     /// 확인·설치 결과를 받는다. 화면을 다시 그려야 하면 true.
     pub(crate) fn poll_update(&mut self, cx: &mut Context<Self>) -> bool {
         // 설치했으면 파일 작업이 끝난 뒤에 새 버전으로 다시 연다.
-        if matches!(self.update, update::Flow::Installed(Ok(()))) && !jobs::BUSY.load(std::sync::atomic::Ordering::SeqCst) {
+        if matches!(self.update, update::Flow::Installed(Ok(())))
+            && !jobs::BUSY.load(std::sync::atomic::Ordering::SeqCst)
+            && !crate::editor_window::has_unsaved(cx) {
             let restarted = std::env::current_exe()
                 .and_then(|exe| std::process::Command::new(exe).args(["--wait-pid", &std::process::id().to_string()]).spawn());
             match restarted {

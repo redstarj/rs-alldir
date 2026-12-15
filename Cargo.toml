@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["png","jpeg","
 
 # 색인의 찾기 표(index_store.rs): 번호만 담는 해시 표.
 hashbrown = "0.17"
+gpui-component = { version = "1.0", features = ["tree-sitter-python", "tree-sitter-rust", "tree-sitter-markdown"] }
 
 # NTFS 빠른 색인(mft.rs): 이름 있는 파이프와 관리자 승격 실행.
 # 시스템 클립보드 파일 복사/붙여넣기(clipboard.rs): CF_HDROP.
