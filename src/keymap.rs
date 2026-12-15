@@ -28,6 +28,7 @@ pub enum Action {
     PathInput,
     CopyOther,
     MoveOther,
+    Edit,
 }
 
 /// (액션, 저장 이름, 기본 단축키). 이름표 문구는 `lang`의 `key.<저장 이름>` 키를 쓴다.
@@ -53,6 +54,7 @@ pub const ALL: &[(Action, &str, &str)] = &[
     (Action::PathInput, "path_input", "Ctrl+L"),
     (Action::CopyOther, "copy_other", "F5"),
     (Action::MoveOther, "move_other", "F6"),
+    (Action::Edit, "edit", "F4"),
 ];
 
 impl Action {

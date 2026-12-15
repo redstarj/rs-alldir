@@ -196,6 +196,7 @@ pub const MENUS: &[MenuDef] = &[
 
 pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("열기 (Enter)", "open"),
+    ("편집 (F4)", "edit"),
     ("복사 (Ctrl+C)", "copy"),
     ("잘라내기 (Ctrl+X)", "cut"),
     ("붙여넣기 (Ctrl+V)", "paste"),

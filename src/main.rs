@@ -41,6 +41,7 @@ mod ui_panel;
 mod usn;
 mod ui_settings;
 mod winicons;
+mod editor;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -353,6 +354,28 @@ struct App {
 }
 
 impl App {
+    /// 고른 첫 파일을 편집 프로그램으로 연다.
+    fn edit_selected(&mut self) {
+        let panel = &self.panels[self.active];
+        if panel.archive_inner().is_some() {
+            self.status = tx("압축 파일 안의 파일은 풀어서 편집하세요").into();
+            return;
+        }
+        let Some(file) = panel.selected_paths().into_iter().find(|p| !p.is_dir()) else {
+            self.status = tx("편집할 파일을 고르세요").into();
+            return;
+        };
+        let (program, args) = editor::command(&self.settings.editor_path, &file);
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        if let Some(folder) = file.parent() {
+            command.current_dir(folder);
+        }
+        if let Err(e) = command.spawn() {
+            self.status = tf!("편집 프로그램을 실행하지 못했습니다: {e}"; e);
+        }
+    }
+
     fn wanted_columns(&self) -> Columns {
         Columns { date: self.settings.col_date, kind: self.settings.col_type, size: self.settings.col_size }
     }
@@ -876,6 +899,7 @@ impl App {
                     sh.menu(vec![self.panels[a].path().clone()], true, vec![]);
                 }
             }
+            "edit" => self.edit_selected(),
             "open" => {
                 if let Some(i) = self.panels[a].cursor {
                     self.open_entry(a, i);
@@ -1105,6 +1129,7 @@ impl App {
                 Rename => self.action("rename", cx),
                 BatchRename => self.action("batch_rename", cx),
                 Delete => self.action("delete", cx),
+                Edit => self.action("edit", cx),
                 DeletePermanent => { let paths = self.panels[a].selected_paths(); if !paths.is_empty() { self.confirm_delete = Some((paths, true)); } }
                 Undo => self.action("undo", cx),
                 Copy => self.action("copy", cx),
@@ -1448,6 +1473,7 @@ impl App {
         items.retain(|(_, id)| match *id {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
             "zip_add" => has_file,
+            "edit" => has_file && panel.archive_inner().is_none(),
             _ => true,
         });
         if !self.settings.context_order.is_empty() {

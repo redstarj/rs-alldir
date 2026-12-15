@@ -327,6 +327,7 @@ const TABLE: &[Row] = &[
     ("key.path_input", "경로 입력", "Path input", "パス入力", "路径输入"),
     ("key.copy_other", "반대 패널로 복사", "Copy to other panel", "相手側パネルにコピー", "复制到另一个面板"),
     ("key.move_other", "반대 패널로 이동", "Move to other panel", "相手側パネルに移動", "移动到另一个面板"),
+    ("key.edit", "편집", "Edit", "編集", "编辑"),
     // 일괄 이름 변경
     ("batch.find", "찾기", "Find", "検索", "查找"),
     ("batch.replace", "바꾸기", "Replace", "置き換える", "替换"),

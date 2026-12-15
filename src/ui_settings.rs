@@ -346,6 +346,7 @@ impl App {
                     });
                 let names = [("copy", tx("보고서 - 복사본.txt")), ("number", tx("보고서 (1).txt"))]
                     .map(|(value, label)| pick(label, (s.copy_name == "number") == (value == "number"), format!("copy_name={value}")));
+                let chosen = if s.editor_path.is_empty() { tx("메모장").to_string() } else { s.editor_path.clone() };
                 vec![card(
                     &t,
                     tx("복사 및 이동"),
@@ -355,6 +356,21 @@ impl App {
                         row(&t, tx("삭제하면 휴지통에 보관"), tx("끄면 바로 영구 삭제하며 항상 먼저 묻습니다"), switch(&t, "trash", s.trash, cx)),
                         row(&t, tx("휴지통으로 보내기 전에 확인"), "", switch(&t, "confirm_trash", s.confirm_trash, cx)),
                     ],
+                ), card(
+                    &t,
+                    tx("편집"),
+                    vec![row(
+                        &t,
+                        tx("편집 프로그램"),
+                        chosen,
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(button(&t, tx("고르기…"), "editor_pick", cx))
+                            .child(button(&t, tx("메모장"), "editor_reset", cx))
+                            .into_any_element(),
+                    )],
                 )]
             }
             5 => {
@@ -507,6 +523,13 @@ impl App {
                     if !self.indexing.excluded.contains(&here) {
                         self.indexing.toggle_excluded(here);
                     }
+                }
+                "editor_reset" => self.settings.editor_path.clear(),
+                "editor_pick" => {
+                    self.pick(false, tx("편집 프로그램"), cx, |this, program| {
+                        this.settings.editor_path = program.display().to_string();
+                        this.settings.save();
+                    });
                 }
                 "exclude_pick" => {
                     self.pick(true, tx("검색에서 뺄 폴더"), cx, |this, dest| {

@@ -34,6 +34,8 @@ pub struct Settings {
     pub confirm_trash: bool,
     /// 둘 다 남길 때 새 이름 모양: "copy" 또는 "number".
     pub copy_name: String,
+    /// "편집"에 쓸 프로그램. 비어 있으면 메모장.
+    pub editor_path: String,
     pub tray: bool,
     pub autostart: bool,
     pub update_check: bool,
@@ -68,6 +70,7 @@ impl Default for Settings {
             trash: true,
             confirm_trash: false,
             copy_name: "copy".into(),
+            editor_path: String::new(),
             tray: true,
             autostart: false,
             update_check: true,
@@ -194,6 +197,7 @@ impl Settings {
         line("trash", bool_text(self.trash));
         line("confirm_trash", bool_text(self.confirm_trash));
         line("copy_name", &self.copy_name);
+        line("editor_path", &self.editor_path);
         line("tray", bool_text(self.tray));
         line("autostart", bool_text(self.autostart));
         line("update_check", bool_text(self.update_check));
@@ -304,6 +308,7 @@ impl Settings {
                 "trash" => set_bool(&mut s.trash, value),
                 "confirm_trash" => set_bool(&mut s.confirm_trash, value),
                 "copy_name" if !value.is_empty() => s.copy_name = value.into(),
+                "editor_path" => s.editor_path = value.into(),
                 "tray" => set_bool(&mut s.tray, value),
                 "autostart" => set_bool(&mut s.autostart, value),
                 "update_check" => set_bool(&mut s.update_check, value),
@@ -352,6 +357,7 @@ mod tests {
             trash: false,
             confirm_trash: true,
             copy_name: "number".into(),
+            editor_path: r"C:\my editor\main.py".into(),
             tray: false,
             autostart: true,
             update_check: false,
