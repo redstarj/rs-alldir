@@ -149,31 +149,56 @@ pub fn rename_one(from: &Path, new_name: &str) -> Result<Vec<(PathBuf, PathBuf)>
 }
 
 /// 파일·폴더를 연결된 프로그램으로 연다. 명령 해석기를 거치지 않는다.
+///
+/// 셸 호출은 도는 동안 창 메시지를 처리한다. 화면 코드 안에서 바로 부르면 그 메시지가
+/// 앱 상태를 다시 빌려 프로그램이 꺼지므로 별도 스레드에서 부른다. 열지 못하면 Windows가 알린다.
 pub fn open_path(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use windows::core::{w, HSTRING, PCWSTR};
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let file = HSTRING::from(path.as_os_str());
-        let dir = HSTRING::from(path.parent().unwrap_or(path).as_os_str());
-        // SAFETY: 문자열은 호출 동안 살아 있다.
-        let result = unsafe { ShellExecuteW(None, w!("open"), &file, PCWSTR::null(), &dir, SW_SHOWNORMAL) };
-        if result.0 as isize > 32 {
-            return Ok(());
-        }
-        // "open" 동작이 없는 형식은 기본 동작(연결 프로그램 고르기 포함)으로 다시 연다.
-        // SAFETY: 위와 같다.
-        let result = unsafe { ShellExecuteW(None, PCWSTR::null(), &file, PCWSTR::null(), &dir, SW_SHOWNORMAL) };
-        if result.0 as isize > 32 {
-            Ok(())
-        } else {
-            Err(tf!("열 수 없습니다: {}", path.display()))
-        }
+        let target = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("rs-alldir-open".into())
+            .spawn(move || shell_open(&target))
+            .map(|_| ())
+            .map_err(|_| tf!("열 수 없습니다: {}", path.display()))
     }
     #[cfg(not(target_os = "windows"))]
     {
         std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open(path: &Path) {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file = HSTRING::from(path.as_os_str());
+    let dir = HSTRING::from(path.parent().unwrap_or(path).as_os_str());
+    // SAFETY: 이 스레드에서만 쓰고, 성공했을 때만 짝을 맞춰 끝낸다.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // 스레드가 바로 끝나므로 열기가 끝날 때까지 기다린다.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: PCWSTR(dir.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: 문자열은 호출 동안 살아 있다.
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+        // "open" 동작이 없는 형식은 기본 동작(연결 프로그램 고르기 포함)으로 다시 연다.
+        info.lpVerb = PCWSTR::null();
+        info.fMask = SEE_MASK_NOASYNC;
+        // SAFETY: 위와 같다.
+        let _ = unsafe { ShellExecuteExW(&mut info) };
+    }
+    if com.is_ok() {
+        // SAFETY: 위의 CoInitializeEx와 짝이다.
+        unsafe { CoUninitialize() };
     }
 }
 
