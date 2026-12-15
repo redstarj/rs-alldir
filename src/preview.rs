@@ -82,6 +82,13 @@ fn decode_text(bytes: &[u8]) -> String {
     text.lines().take(500).collect::<Vec<_>>().join("\n")
 }
 
+fn path_hash(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn temp_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rs-alldir-gpui-{}-{name}", std::process::id()))
 }
@@ -137,7 +144,8 @@ fn render_pdf(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String
         .render_with_config(&PdfRenderConfig::new().scale_page_by_factor(scale))
         .map_err(|e| tf!("페이지 렌더링 실패: {e:?}"; e = format!("{e:?}")))?;
     let img = bitmap.as_image().to_rgba8();
-    let out = temp_path(&format!("pdf-{idx}.png"));
+    // 창이 여럿(메인·검색)이어도, 파일이 달라도 서로의 그림을 덮어쓰지 않게 경로로 이름을 가른다.
+    let out = temp_path(&format!("pdf-{:x}-{idx}.png", path_hash(path)));
     img.save(&out).map_err(|e| tf!("임시 이미지 저장 실패: {e}"; e))?;
     Ok((out, total))
 }

@@ -2,6 +2,8 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("파일을 고르면 여기에 미리보기가 보입니다", "Pick a file to see its preview here", "ファイルを選ぶとここにプレビューが表示されます", "选择文件后在此显示预览"),
+    ("읽는 중…", "Reading…", "読み込み中…", "读取中…"),
     ("이미지", "Images", "画像", "图片"),
     ("압축 파일", "Archives", "圧縮ファイル", "压缩文件"),
     ("프로그램", "Programs", "プログラム", "程序"),

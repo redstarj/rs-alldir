@@ -12,6 +12,7 @@ use gpui_component::{Root, Theme as ComponentTheme, ThemeMode};
 
 use crate::kinds::{self, Kind};
 use crate::lang::tx;
+use crate::preview::{self, Preview};
 use crate::search::Found;
 use crate::theme::Theme;
 use crate::App as MainApp;
@@ -19,6 +20,13 @@ use crate::App as MainApp;
 /// 한 번에 가져오는 가장 많은 개수. 넘으면 일부만 보인다고 알려 준다.
 const LIMIT: usize = 20_000;
 const ROW_H: f32 = 26.;
+
+/// 미리보기 칸의 상태.
+enum Slot {
+    Empty,
+    Loading,
+    Ready(PathBuf, Preview),
+}
 
 /// 열려 있는 검색 창 (하나만 둔다).
 #[derive(Default)]
@@ -43,7 +51,7 @@ pub fn open(app: WeakEntity<MainApp>, theme: Theme, query: &str, cx: &mut App) {
     let main_window = cx.active_window();
     let query = query.to_string();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1040.), px(700.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.), px(760.)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(format!("{} - R.S AllDir", tx("검색 창")).into()), ..Default::default() }),
         ..Default::default()
     };
@@ -85,6 +93,11 @@ struct SearchView {
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
     note: SharedString,
+    show_preview: bool,
+    preview: Slot,
+    /// 늦게 끝난 옛 요청이 새 미리보기를 덮지 않게 하는 번호.
+    preview_ticket: u64,
+    preview_page: usize,
     _changes: Subscription,
 }
 
@@ -119,6 +132,10 @@ impl SearchView {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             note: SharedString::default(),
+            show_preview: true,
+            preview: Slot::Empty,
+            preview_ticket: 0,
+            preview_page: 0,
             _changes: changes,
         };
         view.refresh(cx);
@@ -143,6 +160,7 @@ impl SearchView {
         self.indexed = indexed;
         self.scanning = scanning;
         self.selected = None;
+        self.preview = Slot::Empty;
         self.note = SharedString::default();
         self.sort_results();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -199,7 +217,108 @@ impl SearchView {
         if let Some(i) = self.selected {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
+        self.preview_page = 0;
+        self.load_preview(cx);
         cx.notify();
+    }
+
+    /// 고른 파일의 미리보기를 준비한다. 그림은 바로, PDF·글은 따로 읽는다 (창이 멈추지 않게).
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_ticket += 1;
+        let ticket = self.preview_ticket;
+        let Some(found) = self.selected_found().filter(|f| !f.is_dir && self.show_preview).cloned() else {
+            self.preview = Slot::Empty;
+            return;
+        };
+        if crate::thumbs::is_image(&found.path) {
+            self.preview = Slot::Ready(found.path, Preview::Image);
+            return;
+        }
+        self.preview = Slot::Loading;
+        let page = self.preview_page;
+        let path = found.path;
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, page) }).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if this.preview_ticket == ticket {
+                    this.preview = Slot::Ready(path, loaded);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.preview_page = self.preview_page.saturating_add_signed(delta);
+        self.load_preview(cx);
+        cx.notify();
+    }
+
+    fn preview_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme.clone();
+        let hover = t.hover_bg;
+        let body: AnyElement = match &self.preview {
+            Slot::Empty => div().text_color(t.muted).child(tx("파일을 고르면 여기에 미리보기가 보입니다")).into_any_element(),
+            Slot::Loading => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+            Slot::Ready(path, Preview::Image) => img(path.clone()).max_w(px(380.)).max_h(px(560.)).into_any_element(),
+            Slot::Ready(_, Preview::Pdf(png, page, total)) => {
+                let nav = |id: &'static str, label: &'static str, delta: isize, cx: &mut Context<Self>| {
+                    div()
+                        .id(id)
+                        .px_2()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.turn_page(delta, cx)))
+                        .child(tx(label))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(img(png.clone()).max_w(px(380.)).max_h(px(520.)))
+                    .when(*total > 1, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .items_center()
+                                .child(nav("pv_prev", "◀ 이전", -1, cx))
+                                .child(tf!("{} / {}쪽", page + 1, total))
+                                .child(nav("pv_next", "다음 ▶", 1, cx)),
+                        )
+                    })
+                    .into_any_element()
+            }
+            Slot::Ready(_, Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
+            Slot::Ready(_, Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
+        };
+        let info = self.selected_found().map(|f| {
+            let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let detail = if f.is_dir { String::new() } else { format!("{} · {}", crate::fmt_size(f.size), crate::fmt_date(f.secs)) };
+            div()
+                .flex_none()
+                .pb_1()
+                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                .child(div().text_color(t.muted).child(detail))
+        });
+        div()
+            .w(px(400.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .p_2()
+            .rounded(px(8.))
+            .bg(t.header_bg)
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+            .children(info)
+            .child(div().flex_1().min_h(px(0.)).child(body))
+            .into_any_element()
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -311,7 +430,7 @@ impl SearchView {
                             this.open_selected(cx);
                         }
                     }))
-                    .child(cell(Some(300.)).child(format!("{} {name}", if found.is_dir { "📁" } else { "📄" })))
+                    .child(cell(Some(260.)).child(format!("{} {name}", if found.is_dir { "📁" } else { "📄" })))
                     .child(cell(None).child(parent))
                     .child(cell(Some(90.)).flex().justify_end().child(size))
                     .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
@@ -369,6 +488,8 @@ impl Render for SearchView {
             .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.));
+        let preview_pane = if self.show_preview { Some(self.preview_pane(cx)) } else { None };
+        let preview_on = self.show_preview;
         let have = self.selected.is_some();
         let dim = |on: bool| if on { 1.0 } else { 0.4 };
 
@@ -418,16 +539,32 @@ impl Render for SearchView {
             .child(drive_row)
             .child(
                 div()
+                    .flex_1()
+                    .min_h(px(0.))
                     .flex()
                     .flex_row()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(self.header(Column::Name, "이름", cx).w(px(300.)).flex_none())
-                    .child(self.header(Column::Path, "경로", cx).flex_1().min_w(px(0.)))
-                    .child(self.header(Column::Size, "크기", cx).w(px(90.)).flex_none().flex().justify_end())
-                    .child(self.header(Column::Date, "수정한 날짜", cx).w(px(150.)).flex_none()),
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .border_b_1()
+                                    .border_color(t.border)
+                                    .child(self.header(Column::Name, "이름", cx).w(px(260.)).flex_none())
+                                    .child(self.header(Column::Path, "경로", cx).flex_1().min_w(px(0.)))
+                                    .child(self.header(Column::Size, "크기", cx).w(px(90.)).flex_none().flex().justify_end())
+                                    .child(self.header(Column::Date, "수정한 날짜", cx).w(px(150.)).flex_none()),
+                            )
+                            .child(list),
+                    )
+                    .children(preview_pane),
             )
-            .child(list)
             .child(
                 div()
                     .flex()
@@ -435,6 +572,14 @@ impl Render for SearchView {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(format!("{status}{scanning} {}", self.note)))
+                    .child(
+                        self.action_button("act_preview", "미리보기", cx, |this, cx| {
+                            this.show_preview = !this.show_preview;
+                            this.load_preview(cx);
+                            cx.notify();
+                        })
+                        .when(preview_on, |d| d.bg(t.selected_bg).text_color(t.selected_text)),
+                    )
                     .child(self.action_button("act_open", "열기", cx, |this, cx| this.open_selected(cx)).opacity(dim(have)))
                     .child(self.action_button("act_main", "메인 창에서 위치 보기", cx, |this, cx| {
                         if let Some(path) = this.selected_found().map(|f| f.path.clone()) {
