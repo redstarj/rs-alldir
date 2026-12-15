@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.1 (in development)
+
+New
+- Top search results can be chosen with Up, Down, PageUp and PageDown (preview without moving). Enter goes to the chosen result; Enter after editing the box searches again
+
 ## 0.21.0 (2026-12-16)
 
 New

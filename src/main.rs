@@ -408,6 +408,9 @@ struct App {
     search_hits: Vec<search::SearchHit>,
     /// 위 검색 결과에서 고른 줄과 그 미리보기. 고르기만 하고 이동하지 않는다.
     search_sel: Option<usize>,
+    /// 마지막으로 찾은 말. 칸의 글이 그대로면 Enter는 고른 결과로 간다.
+    search_query: String,
+    hit_scroll: gpui::ScrollHandle,
     hit_preview: Option<(PathBuf, preview::Preview)>,
     hit_ticket: u64,
     indexing: indexing::Indexing,
@@ -797,6 +800,11 @@ impl App {
         .detach();
     }
 
+    /// 방향키로 고른 줄이 보이게 결과 목록을 굴린다.
+    fn scroll_hit_into_view(&self, i: usize) {
+        self.hit_scroll.scroll_to_item(i);
+    }
+
     /// 고른 결과의 폴더로 가서 그 파일을 고른다.
     fn go_to_hit(&mut self, i: usize) {
         let Some(hit) = self.search_hits.get(i) else { return };
@@ -1184,6 +1192,7 @@ impl App {
                         self.search_hits.clear();
                         self.search_sel = None;
                         self.hit_preview = None;
+                        self.search_query = text.clone();
                         let (tx, rx) = std::sync::mpsc::channel();
                         let query = text.clone();
                         std::thread::spawn(move || {
@@ -1225,6 +1234,34 @@ impl App {
         cx.notify();
     }
 
+    /// 위 검색 결과가 떠 있을 때의 키: 위·아래·PageUp/Down으로 고르고(이동 없이 미리보기),
+    /// Enter는 고른 결과의 위치로, 칸의 글을 고친 뒤의 Enter는 새로 찾는다.
+    fn hit_key(&mut self, key: &str, mods: Modifiers, cx: &mut Context<Self>) -> bool {
+        if self.search_hits.is_empty() || mods.control || mods.alt || !matches!(self.input_mode, InputMode::None | InputMode::Search) {
+            return false;
+        }
+        let last = self.search_hits.len() - 1;
+        let next = match (key, self.search_sel) {
+            ("up", Some(i)) => i.saturating_sub(1),
+            ("down", Some(i)) => (i + 1).min(last),
+            ("pageup", Some(i)) => i.saturating_sub(8),
+            ("pagedown", Some(i)) => (i + 8).min(last),
+            ("up" | "pageup", None) => last,
+            ("down" | "pagedown", None) => 0,
+            ("enter", Some(i)) if self.input_mode == InputMode::None || self.input.text.trim() == self.search_query => {
+                self.go_to_hit(i);
+                self.cancel_input();
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        };
+        self.select_hit(next, cx);
+        self.scroll_hit_into_view(next);
+        cx.notify();
+        true
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
@@ -1236,6 +1273,10 @@ impl App {
             } else if key == "escape" {
                 self.action("delete_cancel", cx);
             }
+            return;
+        }
+
+        if self.hit_key(key, mods, cx) {
             return;
         }
 
@@ -1962,7 +2003,7 @@ impl Render for App {
                             .flex()
                             .flex_row()
                             .h(px(260.))
-                            .child(div().id("searchresults").flex_1().min_w(px(0.)).h_full().overflow_y_scroll().flex().flex_col().children(hits))
+                            .child(div().id("searchresults").flex_1().min_w(px(0.)).h_full().overflow_y_scroll().track_scroll(&self.hit_scroll).flex().flex_col().children(hits))
                             .children(pane),
                     )
                     .into_any_element(),
@@ -2372,6 +2413,8 @@ fn main() {
                         places: quick_places(),
                         search_hits: vec![],
                         search_sel: None,
+                        search_query: String::new(),
+                        hit_scroll: gpui::ScrollHandle::new(),
                         hit_preview: None,
                         hit_ticket: 0,
                         indexing: indexing::Indexing::new(
