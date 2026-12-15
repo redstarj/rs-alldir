@@ -2147,10 +2147,14 @@ impl Render for App {
             .child(div().text_size(px(12.5)).text_color(t.muted).child(format!("{} · {}", self.keymap.label(keymap::Action::QuickSearch), self.keymap.label(keymap::Action::FindWindow))))
             .child(
                 ui_panel::small_button(&t, "previewtoggle")
-                    .when(self.settings.preview, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .when(self.settings.preview, |d| d.bg(t.header_active_bg).text_color(t.accent))
                     .child(tx("미리보기"))
                     .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
-            );
+            )
+            .child(div().flex_1())
+            .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER).on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
+            .child(ui_panel::global_tool(&t, "view", if self.settings.view == "grid" { winicons::LIST } else { winicons::PICTURES }).on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
+            .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH).on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
 
         let dropdown: Option<AnyElement> = self.open_menu.map(|mi| {
             let items: Vec<AnyElement> = theme::MENUS[mi]
@@ -2460,28 +2464,31 @@ impl Render for App {
                 tf!("인덱싱 완료: {}개 파일", self.indexing.len())
             };
             let selected = self.panels[self.active].selected.len();
+            let total = self.panels[self.active].entries.len();
+            // 왼쪽: 알림이 있으면 알림, 없으면 항목·선택 수. 오른쪽: 색인 상태(흐리게).
             let message = if self.status.is_empty() {
-                tx("방향키 이동 · Enter 열기 · Tab 패널 전환 · Ctrl+F 검색 · 우클릭 메뉴").to_string()
+                if selected > 0 { tf!("{}개 · 선택: {}개", total, selected) } else { tf!("{}개", total) }
             } else {
                 self.status.clone()
             };
             div()
                 .flex()
                 .flex_row()
+                .items_center()
                 .gap_3()
                 .px_3()
-                .py_1()
+                .h(px(26.))
+                .flex_none()
                 .border_t_1()
                 .border_color(t.border)
-                .text_color(t.muted)
+                .text_size(px(12.5))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(index)
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().child(message))
                 .when(self.settings.index_on && !self.indexing.is_scanning() && self.indexing.len() >= self.settings.index_limit, |d| {
                     d.child(div().text_color(t.danger).child(tx("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)")))
                 })
-                .when(selected > 1, |d| d.child(tf!("선택: {}개", selected)))
-                .child(message)
+                .child(div().text_color(t.muted).child(index))
                 .into_any_element()
         };
 

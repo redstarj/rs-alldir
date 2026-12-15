@@ -2,6 +2,7 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("{}개 · 선택: {}개", "{} items · {} selected", "{}件 · 選択 {}件", "{} 项 · 已选 {} 项"),
     ("이 폴더", "This folder", "このフォルダー", "此文件夹"),
     ("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요", "The index is off or empty, so full search is unavailable. Turn it on in Settings → Search", "インデックスがオフか空のため、全体検索は使えません。設定 → 検索でオンにしてください", "索引已关闭或为空,无法使用全局搜索。请在设置 → 搜索中开启"),
     ("찾는 중…", "Searching…", "検索中…", "搜索中…"),

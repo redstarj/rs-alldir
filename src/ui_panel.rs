@@ -88,7 +88,7 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         let selected = ti == panel.tab;
         let hover = t.hover_bg;
         let closable = panel.tabs.len() > 1;
-        let close_hover = if selected { rgba(0xffffff40) } else { rgba(0x00000020) };
+        let close_hover = t.hover_bg;
         row = row.child(
             div()
                 .id(("tab", idx * 1000 + ti))
@@ -101,7 +101,9 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .border_b_2()
+                .border_color(rgba(0x00000000))
+                .when(selected, |d| d.bg(t.header_active_bg).text_color(t.text).border_color(if is_active { t.accent } else { t.border }))
                 .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active = idx;
@@ -142,11 +144,15 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     })))
 }
 
+/// 위 도구줄(새 폴더·보기 방식·새로 고침)의 아이콘 단추. 지금 활성 패널에 적용된다.
+pub(crate) fn global_tool(t: &Theme, id: &'static str, glyph: &'static str) -> Stateful<Div> {
+    tool(t, (id, 99), glyph, true)
+}
+
 fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let panel = &app.panels[idx];
     let tab = &panel.tabs[panel.tab];
-    let grid = app.settings.view == "grid";
     let go = |id: &'static str, glyph: &'static str, enabled: bool, cx: &mut Context<App>| {
         tool(t, (id, idx), glyph, enabled).when(enabled, |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
@@ -172,10 +178,6 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         .child(go("back", winicons::BACK, !tab.back.is_empty(), cx))
         .child(go("fwd", winicons::FORWARD, !tab.fwd.is_empty(), cx))
         .child(go("up", winicons::UP, panel.has_parent(), cx))
-        .child(div().w(px(1.)).h(px(18.)).mx_1().bg(t.border))
-        .child(go("newfolder", winicons::NEW_FOLDER, panel.archive_inner().is_none(), cx))
-        .child(go("view", if grid { winicons::LIST } else { winicons::PICTURES }, true, cx))
-        .child(go("refresh", winicons::REFRESH, true, cx))
 }
 
 /// 한 줄: 폴더 아이콘, 주소창, ▼(즐겨찾기·폴더·드라이브).
@@ -254,7 +256,9 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
         }));
         match crumbs(panel) {
             Some(all) => {
-                let skipped = all.len().saturating_sub(MAX_CRUMBS);
+                // 좁은 패널은 끝의 두세 조각만 보인다. 앞쪽은 "…"를 누르거나 주소칸을 눌러 본다.
+                let keep = if app.panel_width < 330. { 1 } else if app.panel_width < 480. { 3 } else { MAX_CRUMBS };
+                let skipped = all.len().saturating_sub(keep);
                 if skipped > 0 {
                     bar = bar.child(div().text_color(t.muted).child("… ›"));
                 }
@@ -293,7 +297,6 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
         .flex_row()
         .items_center()
         .gap_2()
-        .child(icon(if panel.is_mypc() { winicons::Kind::Drive } else { winicons::Kind::Folder }, 18.))
         .child(bar)
         .child(
             small_button(t, ("drop", idx))
@@ -532,8 +535,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
             cx.notify();
         }))
         .child(tabs)
-        .child(tools)
-        .child(address)
+        .child(div().flex().flex_row().items_center().gap_1().child(tools).child(div().flex_1().min_w(px(0.)).child(address)))
         .child(div().h(px(1.)).bg(t.border).flex_shrink_0())
         .children(header)
         .child(
