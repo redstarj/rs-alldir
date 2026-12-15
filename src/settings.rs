@@ -19,6 +19,10 @@ pub struct Settings {
     pub preview: bool,
     pub preview_side: String,
     pub show_hidden: bool,
+    /// 목록의 수정한 날짜·유형·크기 칸.
+    pub col_date: bool,
+    pub col_type: bool,
+    pub col_size: bool,
     pub sort: String,
     pub view: String,
     pub ntfs_index: bool,
@@ -48,6 +52,9 @@ impl Default for Settings {
             preview: true,
             preview_side: "right".into(),
             show_hidden: false,
+            col_date: true,
+            col_type: true,
+            col_size: true,
             sort: "name".into(),
             view: "list".into(),
             ntfs_index: false,
@@ -169,6 +176,9 @@ impl Settings {
         line("preview", bool_text(self.preview));
         line("preview_side", &self.preview_side);
         line("show_hidden", bool_text(self.show_hidden));
+        line("col_date", bool_text(self.col_date));
+        line("col_type", bool_text(self.col_type));
+        line("col_size", bool_text(self.col_size));
         line("sort", &self.sort);
         line("view", &self.view);
         line("ntfs_index", bool_text(self.ntfs_index));
@@ -270,6 +280,9 @@ impl Settings {
                 "preview" => set_bool(&mut s.preview, value),
                 "preview_side" if !value.is_empty() => s.preview_side = value.into(),
                 "show_hidden" => set_bool(&mut s.show_hidden, value),
+                "col_date" => set_bool(&mut s.col_date, value),
+                "col_type" => set_bool(&mut s.col_type, value),
+                "col_size" => set_bool(&mut s.col_size, value),
                 "sort" if !value.is_empty() => s.sort = value.into(),
                 "view" if !value.is_empty() => s.view = value.into(),
                 "ntfs_index" => set_bool(&mut s.ntfs_index, value),
@@ -317,6 +330,9 @@ mod tests {
             preview: false,
             preview_side: "bottom".into(),
             show_hidden: true,
+            col_date: false,
+            col_type: false,
+            col_size: false,
             sort: "modified".into(),
             view: "grid".into(),
             ntfs_index: false,

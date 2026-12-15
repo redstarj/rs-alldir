@@ -266,12 +266,21 @@ impl App {
                 let views = [("list", tx("목록")), ("grid", tx("격자"))].map(|(value, label)| pick(label, (s.view == "grid") == (value == "grid"), format!("view={value}")));
                 vec![
                     card(&t, tx("테마"), vec![row(&t, tx("테마"), tx("색상은 실행 파일 옆 theme.txt로 바꿀 수 있습니다."), choices(&t, themes.to_vec(), cx))]),
-                    card(&t, tx("목록과 미리보기"), vec![row(&t, tx("보기 방식"), "", choices(&t, views.to_vec(), cx))]),
+                    card(
+                        &t,
+                        tx("목록과 미리보기"),
+                        vec![
+                            row(&t, tx("보기 방식"), "", choices(&t, views.to_vec(), cx)),
+                            row(&t, tx("수정한 날짜 칸"), tx("패널이 좁으면 유형, 날짜, 크기 순서로 감춥니다"), switch(&t, "col_date", s.col_date, cx)),
+                            row(&t, tx("유형 칸"), "", switch(&t, "col_type", s.col_type, cx)),
+                            row(&t, tx("크기 칸"), "", switch(&t, "col_size", s.col_size, cx)),
+                        ],
+                    ),
                 ]
             }
             2 => {
                 let key = s.sort.strip_suffix("_desc").unwrap_or(&s.sort);
-                let sorts = [("name", tx("이름")), ("size", tx("크기")), ("date", tx("수정일")), ("ext", tx("종류"))]
+                let sorts = [("name", tx("이름")), ("size", tx("크기")), ("date", tx("수정한 날짜")), ("ext", tx("유형"))]
                     .map(|(value, label)| pick(label, key == value, format!("sort={value}")));
                 vec![
                     card(&t, tx("표시할 항목"), vec![row(&t, tx("숨김 파일 보기"), "", switch(&t, "show_hidden", s.show_hidden, cx))]),
@@ -513,6 +522,9 @@ impl App {
                 "update" => self.update_clicked(),
                 "close_to_tray" => self.settings.close_to_tray = !self.settings.close_to_tray,
                 "compare_preview" => self.settings.compare_preview = !self.settings.compare_preview,
+            "col_date" => self.settings.col_date = !self.settings.col_date,
+            "col_type" => self.settings.col_type = !self.settings.col_type,
+            "col_size" => self.settings.col_size = !self.settings.col_size,
                 _ => {
                     if let Some(drive) = id.strip_prefix("drive:") {
                         self.indexing.toggle_drive(PathBuf::from(drive));

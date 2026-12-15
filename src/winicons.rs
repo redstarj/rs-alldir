@@ -60,6 +60,39 @@ pub fn image(kind: Kind) -> Option<Arc<Image>> {
     })
 }
 
+thread_local! {
+    static TYPE_NAMES: RefCell<HashMap<Kind, String>> = RefCell::default();
+}
+
+/// 탐색기의 "유형" 글 ("텍스트 문서", "파일 폴더"). Windows가 쓰는 말 그대로이고 종류마다 한 번만 묻는다.
+pub fn type_name(kind: &Kind) -> String {
+    TYPE_NAMES.with(|cache| cache.borrow_mut().entry(kind.clone()).or_insert_with(|| load_type_name(kind)).clone())
+}
+
+#[cfg(windows)]
+fn load_type_name(kind: &Kind) -> String {
+    const TYPE_NAME: u32 = 0x400; // SHGFI_TYPENAME
+    const BY_ATTRIBUTES: u32 = 0x10;
+    let (name, attributes) = match kind {
+        Kind::Folder | Kind::Drive => ("folder".to_string(), 0x10),
+        Kind::File(ext) if ext.is_empty() => ("file".to_string(), 0x80),
+        Kind::File(ext) => (format!("file.{ext}"), 0x80),
+    };
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut info: sys::FileInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<sys::FileInfo>() as u32;
+    if unsafe { sys::SHGetFileInfoW(name.as_ptr(), attributes, &mut info, size, TYPE_NAME | BY_ATTRIBUTES) } == 0 {
+        return String::new();
+    }
+    let end = info.type_name.iter().position(|&c| c == 0).unwrap_or(info.type_name.len());
+    String::from_utf16_lossy(&info.type_name[..end])
+}
+
+#[cfg(not(windows))]
+fn load_type_name(_kind: &Kind) -> String {
+    String::new()
+}
+
 #[cfg(windows)]
 mod sys {
     pub type Handle = *mut core::ffi::c_void;

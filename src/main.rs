@@ -353,6 +353,10 @@ struct App {
 }
 
 impl App {
+    fn wanted_columns(&self) -> Columns {
+        Columns { date: self.settings.col_date, kind: self.settings.col_type, size: self.settings.col_size }
+    }
+
     fn show_hidden(&self) -> bool {
         self.settings.show_hidden
     }
@@ -1303,33 +1307,59 @@ fn fmt_size(size: u64) -> String {
     }
 }
 
+/// 목록의 수정한 날짜: 이 PC의 시간대로 "2026-12-15 05:00".
 fn fmt_date(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
-    // 간단한 UTC 날짜 변환 (표시용)
-    let days = (secs / 86400) as i64;
-    let (mut y, mut m) = (1970i64, 1i64);
-    let mut d = days;
-    loop {
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let year_days = if leap { 366 } else { 365 };
-        if d < year_days {
-            break;
-        }
-        d -= year_days;
+    fmt_local(secs.saturating_add_signed(utc_offset(secs)))
+}
+
+/// 시간대를 이미 더한 유닉스 초를 날짜와 시각 글로 바꾼다.
+fn fmt_local(secs: u64) -> String {
+    let (mut y, mut d) = (1970u64, secs / 86400);
+    let leap = |y: u64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    while d >= 365 + leap(y) as u64 {
+        d -= 365 + leap(y) as u64;
         y += 1;
     }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    for md in month_days {
-        if d < md {
+    let mut m = 1;
+    for days in [31, 28 + leap(y) as u64, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if d < days {
             break;
         }
-        d -= md;
+        d -= days;
         m += 1;
     }
-    format!("{y:04}-{m:02}-{:02}", d + 1)
+    format!("{y:04}-{m:02}-{:02} {:02}:{:02}", d + 1, secs % 86400 / 3600, secs % 3600 / 60)
+}
+
+/// 그 시각에 이 PC의 시간대가 UTC와 벌어진 초 (서머타임 포함).
+#[cfg(windows)]
+fn utc_offset(secs: u64) -> i64 {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    /// 1601년부터 1970년까지의 초.
+    const EPOCH: u64 = 11_644_473_600;
+    let ticks = secs.saturating_add(EPOCH).saturating_mul(10_000_000);
+    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc_time, mut local_time, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+    let converted = unsafe {
+        FileTimeToSystemTime(&utc, &mut utc_time).is_ok()
+            && SystemTimeToTzSpecificLocalTime(None, &utc_time, &mut local_time).is_ok()
+            && SystemTimeToFileTime(&local_time, &mut local).is_ok()
+    };
+    if !converted {
+        return 0;
+    }
+    let local = (u64::from(local.dwHighDateTime) << 32) | u64::from(local.dwLowDateTime);
+    // SYSTEMTIME은 밀리초까지만 담으므로 초 단위로 반올림한다.
+    (local as i64 - ticks as i64 + 5_000_000).div_euclid(10_000_000)
+}
+
+#[cfg(not(windows))]
+fn utc_offset(_secs: u64) -> i64 {
+    0
 }
 
 fn tab_label(tab: &Tab) -> String {
@@ -1368,18 +1398,40 @@ fn ui_font(language: lang::Lang) -> Option<&'static str> {
 /// 오른쪽 미리보기의 폭.
 const PREVIEW_WIDTH: f32 = 340.;
 /// 파일 이름 칸에 남겨 둘 최소 폭.
-const NAME_WIDTH: f32 = 140.;
-const SIZE_WIDTH: f32 = 72.;
-const DATE_WIDTH: f32 = 128.;
+const NAME_WIDTH: f32 = 90.;
+const SIZE_WIDTH: f32 = 68.;
+const DATE_WIDTH: f32 = 104.;
+const TYPE_WIDTH: f32 = 88.;
+/// 칸 사이 간격 (`gap_2`).
+const COLUMN_GAP: f32 = 8.;
 /// 목록 한 줄의 높이.
 const ROW_H: f32 = 28.;
 /// 메뉴 막대 높이.
 const MENU_H: f32 = 30.;
 
-/// 패널 폭에서 (크기 칸, 날짜 칸)을 보일지. 이름이 가려지지 않게 날짜부터 감춘다.
-fn columns(panel_width: f32) -> (bool, bool) {
-    let inner = panel_width - 34.;
-    (inner >= NAME_WIDTH + SIZE_WIDTH, inner >= NAME_WIDTH + SIZE_WIDTH + DATE_WIDTH)
+/// 이름 옆에 붙는 칸.
+#[derive(Clone, Copy)]
+struct Columns {
+    date: bool,
+    kind: bool,
+    size: bool,
+}
+
+/// 설정에서 켠 칸 가운데 이 패널 폭에 들어가는 것. 좁으면 유형, 날짜, 크기 순서로 감춘다.
+fn columns(panel_width: f32, wanted: Columns) -> Columns {
+    let mut room = panel_width - 34. - NAME_WIDTH;
+    let mut fits = |wanted: bool, width: f32| {
+        let fits = wanted && room >= width + COLUMN_GAP;
+        if fits {
+            room -= width + COLUMN_GAP;
+        }
+        fits
+    };
+    // 자리를 먼저 잡는 순서가 남는 우선순위다.
+    let size = fits(wanted.size, SIZE_WIDTH);
+    let date = fits(wanted.date, DATE_WIDTH);
+    let kind = fits(wanted.kind, TYPE_WIDTH);
+    Columns { date, kind, size }
 }
 
 impl App {
@@ -2147,12 +2199,34 @@ mod sort_tests {
 
 #[cfg(test)]
 mod column_tests {
-    use super::columns;
+    use super::{columns, fmt_local, Columns};
+
+    const ALL: Columns = Columns { date: true, kind: true, size: true };
 
     #[test]
-    fn narrow_panels_drop_date_then_size_so_names_stay_visible() {
-        assert_eq!(columns(470.), (true, true));
-        assert_eq!(columns(313.), (true, false));
-        assert_eq!(columns(235.), (false, false));
+    fn narrow_panels_drop_type_then_date_then_size() {
+        let shown = |width| {
+            let c = columns(width, ALL);
+            (c.date, c.kind, c.size)
+        };
+        assert_eq!(shown(470.), (true, true, true));
+        assert_eq!(shown(313.), (true, false, true));
+        assert_eq!(shown(235.), (false, false, true));
+        assert_eq!(shown(150.), (false, false, false));
+    }
+
+    #[test]
+    fn a_column_switched_off_leaves_room_for_the_others() {
+        let c = columns(313., Columns { size: false, ..ALL });
+        assert_eq!((c.date, c.kind, c.size), (true, false, false));
+        let c = columns(470., Columns { date: false, ..ALL });
+        assert_eq!((c.date, c.kind, c.size), (false, true, true));
+    }
+
+    #[test]
+    fn dates_show_day_and_time_of_the_given_local_seconds() {
+        // 2026-12-14 20:00 UTC에 9시간을 더하면 다음 날 05:00이다.
+        assert_eq!(fmt_local(1_797_278_400 + 9 * 3600), "2026-12-15 05:00");
+        assert_eq!(fmt_local(0), "1970-01-01 00:00");
     }
 }

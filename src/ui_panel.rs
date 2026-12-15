@@ -350,7 +350,7 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
 fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let sort = app.panels[idx].effective_sort(&app.settings.sort).to_string();
-    let (show_size, show_date) = columns(app.panel_width);
+    let shown = columns(app.panel_width, app.wanted_columns());
     let head = |key: &'static str, id: &'static str, label: &'static str, cx: &mut Context<App>| {
         let mark = sort_mark(&sort, key);
         div()
@@ -371,12 +371,14 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
     div()
         .flex()
         .flex_row()
+        .gap_2()
         .h(px(20.))
         .px(px(7.))
         .text_size(px(12.5))
         .child(div().flex_1().flex().child(head("name", "colname", tx("이름"), cx)))
-        .when(show_size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(head("size", "colsize", tx("크기"), cx))))
-        .when(show_date, |d| d.child(div().w(px(DATE_WIDTH)).flex().justify_end().child(head("date", "coldate", tx("수정일"), cx))))
+        .when(shown.date, |d| d.child(div().w(px(DATE_WIDTH)).child(head("date", "coldate", tx("수정한 날짜"), cx))))
+        .when(shown.kind, |d| d.child(div().w(px(TYPE_WIDTH)).child(head("ext", "colkind", tx("유형"), cx))))
+        .when(shown.size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(head("size", "colsize", tx("크기"), cx))))
 }
 
 pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
@@ -482,7 +484,7 @@ impl App {
         let grid = self.settings.view == "grid";
         let is_active = self.active == idx;
         let t = self.theme.clone();
-        let (show_size, show_date) = columns(self.panel_width);
+        let shown = columns(self.panel_width, self.wanted_columns());
         let offset = usize::from(self.panels[idx].has_parent());
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
@@ -527,7 +529,8 @@ impl App {
             let selected = panel.selected.contains(&i);
             let cursor = panel.cursor == Some(i) && is_active;
             let size_text = if entry.is_dir { String::new() } else { fmt_size(entry.size) };
-            let date_text = fmt_date(entry.modified);
+            let date_text = if shown.date { fmt_date(entry.modified) } else { String::new() };
+            let kind_text = if shown.kind { winicons::type_name(&winicons::Kind::of(&entry.name, entry.is_dir)) } else { String::new() };
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let drag = DragPaths {
                 paths: if panel.archive_inner().is_some() {
@@ -597,8 +600,10 @@ impl App {
                 .when(!has_thumb, |d| d.child(icon(winicons::Kind::of(&entry.name, entry.is_dir), if grid { 32. } else { 18. })))
                 .child(name)
                 .when(!grid, |d| {
-                    d.when(show_size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().text_size(px(12.5)).text_color(faded).child(size_text)))
-                        .when(show_date, |d| d.child(div().w(px(DATE_WIDTH)).flex().justify_end().text_size(px(12.5)).text_color(faded).child(date_text)))
+                    let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
+                    d.when(shown.date, |d| d.child(cell(DATE_WIDTH).child(date_text)))
+                        .when(shown.kind, |d| d.child(cell(TYPE_WIDTH).child(kind_text)))
+                        .when(shown.size, |d| d.child(cell(SIZE_WIDTH).flex().justify_end().child(size_text)))
                 });
             rows.push(row.into_any_element());
         }
