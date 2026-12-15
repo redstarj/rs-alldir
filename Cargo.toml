@@ -56,3 +56,7 @@ windows = { version = "0.61", features = [
 
 [profile.release]
 strip = true
+
+# 윈도우 터치 입력을 GPUI에 넘기려고 고친 사본 (vendor/gpui_platform_windows/MODIFIED.md).
+[patch.crates-io]
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
