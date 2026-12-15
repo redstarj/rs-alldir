@@ -328,7 +328,7 @@ struct App {
     places: Vec<(String, PathBuf)>,
     search_hits: Vec<search::SearchHit>,
     indexing: indexing::Indexing,
-    /// 영구 삭제를 물을 때의 대상.
+    /// 지우기 전에 물을 때의 (대상, 영구 삭제인지).
     update: update::Flow,
     /// 마지막으로 본 창 상태와, 파일에 적은 상태.
     window_now: Option<winstate::WindowState>,
@@ -337,7 +337,7 @@ struct App {
     /// 숨긴 채 연 창. GPUI는 `activate_window`를 부를 때에야 저장한 크기를 적용한다.
     place_on_show: Option<AnyWindowHandle>,
     window_saved: Option<winstate::WindowState>,
-    confirm_delete: Option<Vec<PathBuf>>,
+    confirm_delete: Option<(Vec<PathBuf>, bool)>,
     show_settings: bool,
     settings_page: usize,
     tray_rx: Option<Receiver<tray::Event>>,
@@ -694,16 +694,16 @@ impl App {
                 if !self.panels[a].selected_names().is_empty() {
                     if self.panels[a].archive_inner().is_some() {
                         self.status = tx("압축 파일 안에서는 삭제할 수 없습니다").into();
-                    } else if self.settings.trash {
+                    } else if self.settings.trash && !self.settings.confirm_trash {
                         self.delete(self.panels[a].selected_paths(), false);
                     } else {
-                        self.confirm_delete = Some(self.panels[a].selected_paths());
+                        self.confirm_delete = Some((self.panels[a].selected_paths(), !self.settings.trash));
                     }
                 }
             }
             "delete_confirmed" => {
-                if let Some(paths) = self.confirm_delete.take() {
-                    self.delete(paths, true);
+                if let Some((paths, permanent)) = self.confirm_delete.take() {
+                    self.delete(paths, permanent);
                 }
             }
             "delete_cancel" => self.confirm_delete = None,
@@ -1105,7 +1105,7 @@ impl App {
                 Rename => self.action("rename", cx),
                 BatchRename => self.action("batch_rename", cx),
                 Delete => self.action("delete", cx),
-                DeletePermanent => { let paths = self.panels[a].selected_paths(); if !paths.is_empty() { self.confirm_delete = Some(paths); } }
+                DeletePermanent => { let paths = self.panels[a].selected_paths(); if !paths.is_empty() { self.confirm_delete = Some((paths, true)); } }
                 Undo => self.action("undo", cx),
                 Copy => self.action("copy", cx),
                 Cut => self.action("cut", cx),
@@ -1185,7 +1185,7 @@ impl App {
                 if mods.shift {
                     let paths = self.panels[a].selected_paths();
                     if !paths.is_empty() {
-                        self.confirm_delete = Some(paths);
+                        self.confirm_delete = Some((paths, true));
                     }
                 } else {
                     self.action("delete", cx);
@@ -1799,7 +1799,7 @@ impl Render for App {
             None
         };
 
-        let delete_dialog: Option<AnyElement> = self.confirm_delete.as_ref().map(|paths| {
+        let delete_dialog: Option<AnyElement> = self.confirm_delete.as_ref().map(|(paths, permanent)| {
             let names: Vec<AnyElement> = paths
                 .iter()
                 .take(8)
@@ -1836,10 +1836,14 @@ impl Render for App {
                         .bg(t.menu_bg)
                         .border_1()
                         .border_color(t.danger)
-                        .child(div().text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len())))
+                        .child(if *permanent {
+                            div().text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len()))
+                        } else {
+                            div().child(tf!("{}개를 휴지통으로 보낼까요?", paths.len()))
+                        })
                         .children(names)
                         .when(paths.len() > 8, |d| d.child(tf!("… 외 {}개", paths.len() - 8)))
-                        .child(div().flex().flex_row().gap_2().child(button("delete_confirmed", tx("영구 삭제 (Enter)"), cx)).child(button("delete_cancel", tx("취소 (Esc)"), cx))),
+                        .child(div().flex().flex_row().gap_2().child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, cx)).child(button("delete_cancel", tx("취소 (Esc)"), cx))),
                 )
                 .into_any_element()
         });

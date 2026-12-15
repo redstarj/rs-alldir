@@ -30,6 +30,10 @@ pub struct Settings {
     pub index_limit: usize,
     pub conflict: String,
     pub trash: bool,
+    /// 휴지통으로 보내기 전에도 물을지.
+    pub confirm_trash: bool,
+    /// 둘 다 남길 때 새 이름 모양: "copy" 또는 "number".
+    pub copy_name: String,
     pub tray: bool,
     pub autostart: bool,
     pub update_check: bool,
@@ -62,6 +66,8 @@ impl Default for Settings {
             index_limit: 1_500_000,
             conflict: "keep".into(),
             trash: true,
+            confirm_trash: false,
+            copy_name: "copy".into(),
             tray: true,
             autostart: false,
             update_check: true,
@@ -186,6 +192,8 @@ impl Settings {
         line("index_limit", &self.index_limit.to_string());
         line("conflict", &self.conflict);
         line("trash", bool_text(self.trash));
+        line("confirm_trash", bool_text(self.confirm_trash));
+        line("copy_name", &self.copy_name);
         line("tray", bool_text(self.tray));
         line("autostart", bool_text(self.autostart));
         line("update_check", bool_text(self.update_check));
@@ -294,6 +302,8 @@ impl Settings {
                 }
                 "conflict" if !value.is_empty() => s.conflict = value.into(),
                 "trash" => set_bool(&mut s.trash, value),
+                "confirm_trash" => set_bool(&mut s.confirm_trash, value),
+                "copy_name" if !value.is_empty() => s.copy_name = value.into(),
                 "tray" => set_bool(&mut s.tray, value),
                 "autostart" => set_bool(&mut s.autostart, value),
                 "update_check" => set_bool(&mut s.update_check, value),
@@ -340,6 +350,8 @@ mod tests {
             index_limit: 500_000,
             conflict: "skip".into(),
             trash: false,
+            confirm_trash: true,
+            copy_name: "number".into(),
             tray: false,
             autostart: true,
             update_check: false,

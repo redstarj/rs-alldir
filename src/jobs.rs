@@ -102,7 +102,7 @@ impl App {
     /// 복사 또는 이동. 붙여넣기·반대 패널·끌어다 놓기가 모두 여기로 온다.
     pub(crate) fn transfer(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, moving: bool) -> bool {
         let conflict = fs_ops::Conflict::parse(&self.settings.conflict);
-        let items = match fs_ops::plan_transfer(&srcs, &dest, conflict, moving) {
+        let items = match fs_ops::plan_transfer(&srcs, &dest, conflict, moving, fs_ops::NameStyle::parse(&self.settings.copy_name)) {
             Ok(items) => items,
             Err(e) => {
                 self.status = e;

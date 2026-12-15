@@ -2,11 +2,12 @@
 use crate::ops::Item;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Conflict {
     KeepBoth, // 이름 (1)
     Replace,  // 덮어쓰기: Windows가 확인 창을 띄운다.
     Skip,     // 건너뛰기
+    Newer,    // 원본이 더 새 파일일 때만 덮어쓴다. 덮어쓰기 전에 Windows가 확인한다.
 }
 
 impl Conflict {
@@ -14,8 +15,22 @@ impl Conflict {
         match s {
             "replace" => Conflict::Replace,
             "skip" => Conflict::Skip,
+            "newer" => Conflict::Newer,
             _ => Conflict::KeepBoth,
         }
+    }
+}
+
+/// 이름이 겹칠 때 둘 다 남기는 새 이름의 모양.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameStyle {
+    Number, // 보고서 (1).txt
+    Copy,   // 보고서 - 복사본.txt
+}
+
+impl NameStyle {
+    pub fn parse(s: &str) -> Self {
+        if s == "number" { NameStyle::Number } else { NameStyle::Copy }
     }
 }
 
@@ -25,6 +40,10 @@ pub fn native(path: &Path) -> PathBuf {
 }
 
 pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
+    unique_dest_styled(dir, name, NameStyle::Number)
+}
+
+pub fn unique_dest_styled(dir: &Path, name: &str, style: NameStyle) -> PathBuf {
     let first = dir.join(name);
     if first.symlink_metadata().is_err() {
         return first;
@@ -34,7 +53,14 @@ pub fn unique_dest(dir: &Path, name: &str) -> PathBuf {
         _ => (name.to_string(), String::new()),
     };
     for n in 1..10000 {
-        let cand = dir.join(format!("{stem} ({n}){ext}"));
+        let mark = match style {
+            NameStyle::Number => format!(" ({n})"),
+            NameStyle::Copy => {
+                let word = crate::lang::tx("복사본");
+                if n == 1 { format!(" - {word}") } else { format!(" - {word} ({n})") }
+            }
+        };
+        let cand = dir.join(format!("{stem}{mark}{ext}"));
         if cand.symlink_metadata().is_err() {
             return cand;
         }
@@ -50,8 +76,14 @@ fn is_within(inner: &Path, outer: &Path) -> bool {
     }
 }
 
+/// `a`가 `b`보다 나중에 고쳐졌는지. 시각을 알 수 없으면 덮어쓰지 않는다.
+fn is_newer(a: &Path, b: &Path) -> bool {
+    let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    matches!((modified(a), modified(b)), (Some(a), Some(b)) if a > b)
+}
+
 /// 복사·이동 요청을 Windows 작업 목록으로 만든다. 원본을 잃을 수 있는 요청은 여기서 거른다.
-pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: bool) -> Result<Vec<Item>, String> {
+pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: bool, style: NameStyle) -> Result<Vec<Item>, String> {
     if !dest.is_dir() {
         return Err(tf!("대상 폴더가 없습니다: {}", dest.display()));
     }
@@ -70,14 +102,16 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
         let target = dest.join(&name);
         let mut new_name = None;
         if target.symlink_metadata().is_ok() {
-            let keep_both = || unique_dest(dest, &name).file_name().map(|n| n.to_string_lossy().into_owned());
+            let keep_both = || unique_dest_styled(dest, &name, style).file_name().map(|n| n.to_string_lossy().into_owned());
             if same_folder {
                 new_name = keep_both();
             } else {
                 match conflict {
                     Conflict::KeepBoth => new_name = keep_both(),
                     Conflict::Skip => continue,
-                    Conflict::Replace => {
+                    // 폴더는 합쳐지는 안쪽까지 여기서 가를 수 없어 Windows의 확인에 맡긴다.
+                    Conflict::Newer if !src.is_dir() && !target.is_dir() && !is_newer(src, &target) => continue,
+                    Conflict::Replace | Conflict::Newer => {
                         if is_within(src, &target) {
                             return Err(tf!("원본이 들어 있는 항목은 덮어쓸 수 없습니다: {}", target.display()));
                         }
@@ -177,7 +211,7 @@ mod tests {
     #[test]
     fn moving_into_the_same_folder_with_replace_keeps_the_file() {
         let d = temp("same");
-        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, true).unwrap();
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, true, NameStyle::Number).unwrap();
         assert!(plan.is_empty());
         assert_eq!(fs::read_to_string(d.join("a/f.txt")).unwrap(), "keep me");
     }
@@ -185,7 +219,7 @@ mod tests {
     #[test]
     fn copying_into_the_same_folder_makes_a_numbered_copy() {
         let d = temp("samecopy");
-        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, false).unwrap();
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("a"), Conflict::Replace, false, NameStyle::Number).unwrap();
         assert_eq!(plan[0].name.as_deref(), Some("f (1).txt"));
         assert_eq!(run(Kind::Copy, &plan, false).done.len(), 1);
         assert_eq!(fs::read_to_string(d.join("a/f.txt")).unwrap(), "keep me");
@@ -196,7 +230,7 @@ mod tests {
     fn a_folder_cannot_go_inside_itself() {
         let d = temp("inside");
         for moving in [false, true] {
-            assert!(plan_transfer(&[d.join("a")], &d.join("a/sub"), Conflict::KeepBoth, moving).is_err());
+            assert!(plan_transfer(&[d.join("a")], &d.join("a/sub"), Conflict::KeepBoth, moving, NameStyle::Number).is_err());
         }
     }
 
@@ -204,15 +238,15 @@ mod tests {
     fn replacing_the_folder_that_holds_the_source_is_refused() {
         let d = temp("holds");
         fs::create_dir_all(d.join("a/x/x")).unwrap();
-        assert!(plan_transfer(&[d.join("a/x/x")], &d.join("a"), Conflict::Replace, true).is_err());
+        assert!(plan_transfer(&[d.join("a/x/x")], &d.join("a"), Conflict::Replace, true, NameStyle::Number).is_err());
     }
 
     #[test]
     fn skip_and_keep_both_never_touch_the_existing_file() {
         let d = temp("conflict");
         fs::write(d.join("b/f.txt"), "old").unwrap();
-        assert!(plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::Skip, true).unwrap().is_empty());
-        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::KeepBoth, true).unwrap();
+        assert!(plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::Skip, true, NameStyle::Number).unwrap().is_empty());
+        let plan = plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::KeepBoth, true, NameStyle::Number).unwrap();
         assert_eq!(run(Kind::Move, &plan, false).done.len(), 1);
         assert_eq!(fs::read_to_string(d.join("b/f.txt")).unwrap(), "old");
         assert_eq!(fs::read_to_string(d.join("b/f (1).txt")).unwrap(), "keep me");
@@ -235,5 +269,38 @@ mod tests {
         rename_one(&d.join("a/f.txt"), "F.txt").unwrap();
         let names: Vec<String> = fs::read_dir(d.join("a")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.contains(&"F.txt".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn copy_style_names_read_as_copies() {
+        let d = temp("copystyle");
+        let next = || unique_dest_styled(&d.join("a"), "f.txt", NameStyle::Copy);
+        let word = crate::lang::tx("복사본");
+        let in_a = |name: String| d.join("a").join(name);
+        assert_eq!(next(), in_a(format!("f - {word}.txt")));
+        fs::write(next(), "x").unwrap();
+        assert_eq!(next(), in_a(format!("f - {word} (2).txt")));
+        assert_eq!(unique_dest_styled(&d.join("a"), "sub", NameStyle::Copy), in_a(format!("sub - {word}")));
+        assert_eq!(unique_dest_styled(&d.join("a"), "new.txt", NameStyle::Copy), d.join("a/new.txt"));
+    }
+
+    #[test]
+    fn newer_only_takes_the_source_only_when_it_is_newer() {
+        let d = temp("newer");
+        let set = |path: &str, secs: u64| {
+            let file = fs::File::options().write(true).open(d.join(path)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        fs::write(d.join("b/f.txt"), "there").unwrap();
+        set("a/f.txt", 1_000_000);
+        set("b/f.txt", 2_000_000);
+        let plan = || plan_transfer(&[d.join("a/f.txt")], &d.join("b"), Conflict::Newer, false, NameStyle::Number).unwrap();
+        assert!(plan().is_empty());
+        set("a/f.txt", 2_000_000);
+        assert!(plan().is_empty());
+        set("a/f.txt", 3_000_000);
+        assert_eq!(plan().len(), 1);
+        assert_eq!(plan()[0].name, None);
+        assert_eq!(Conflict::parse("newer"), Conflict::Newer);
     }
 }

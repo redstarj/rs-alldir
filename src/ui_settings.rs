@@ -336,20 +336,24 @@ impl App {
                 vec![card(&t, tx("검색할 곳"), places), card(&t, tx("색인"), index), card(&t, tx("검색에서 뺄 폴더"), excluded)]
             }
             4 => {
-                let conflicts = [("keep", tx("둘 다 유지 (1)")), ("replace", tx("덮어쓰기 (Windows가 확인)")), ("skip", tx("건너뛰기"))]
+                let conflicts = [("keep", tx("둘 다 남기기")), ("replace", tx("새 것으로 바꾸기")), ("newer", tx("더 새 파일이면 바꾸기")), ("skip", tx("그대로 두기"))]
                     .map(|(value, label)| {
                         let selected = match value {
-                            "keep" => s.conflict != "replace" && s.conflict != "skip",
+                            "keep" => !matches!(s.conflict.as_str(), "replace" | "newer" | "skip"),
                             other => s.conflict == other,
                         };
                         pick(label, selected, format!("conflict={value}"))
                     });
+                let names = [("copy", tx("보고서 - 복사본.txt")), ("number", tx("보고서 (1).txt"))]
+                    .map(|(value, label)| pick(label, (s.copy_name == "number") == (value == "number"), format!("copy_name={value}")));
                 vec![card(
                     &t,
                     tx("복사 및 이동"),
                     vec![
-                        row(&t, tx("이름이 겹칠 때"), "", choices(&t, conflicts.to_vec(), cx)),
-                        row(&t, tx("삭제 시 휴지통으로"), "", switch(&t, "trash", s.trash, cx)),
+                        row(&t, tx("이름이 겹칠 때"), tx("바꾸기 전에는 Windows가 한 번 더 확인합니다"), choices(&t, conflicts.to_vec(), cx)),
+                        row(&t, tx("둘 다 남길 때 새 이름"), "", choices(&t, names.to_vec(), cx)),
+                        row(&t, tx("삭제하면 휴지통에 보관"), tx("끄면 바로 영구 삭제하며 항상 먼저 묻습니다"), switch(&t, "trash", s.trash, cx)),
+                        row(&t, tx("휴지통으로 보내기 전에 확인"), "", switch(&t, "confirm_trash", s.confirm_trash, cx)),
                     ],
                 )]
             }
@@ -469,6 +473,7 @@ impl App {
                         self.apply_index_options();
                     }
                 }
+                "copy_name" => self.settings.copy_name = value.into(),
                 "conflict" => self.settings.conflict = value.into(),
                 "hotkey" => {
                     self.settings.global_hotkey = value.into();
@@ -522,6 +527,7 @@ impl App {
                 "update" => self.update_clicked(),
                 "close_to_tray" => self.settings.close_to_tray = !self.settings.close_to_tray,
                 "compare_preview" => self.settings.compare_preview = !self.settings.compare_preview,
+            "confirm_trash" => self.settings.confirm_trash = !self.settings.confirm_trash,
             "col_date" => self.settings.col_date = !self.settings.col_date,
             "col_type" => self.settings.col_type = !self.settings.col_type,
             "col_size" => self.settings.col_size = !self.settings.col_size,
