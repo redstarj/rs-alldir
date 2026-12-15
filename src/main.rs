@@ -878,11 +878,20 @@ impl App {
             "drag_out" => {
                 let paths = self.panels[a].selected_paths();
                 let hwnd = tray::main_window().unwrap_or(0);
-                match shell::drag_out(hwnd, &paths, shell::DragEffect::Any) {
-                    shell::DragEnd::Dropped(_) => { self.status = tx("탐색기로 끌어내기 완료").into(); self.refresh_all(); }
-                    shell::DragEnd::Cancelled => self.status = tx("끌어내기 취소").into(),
-                    shell::DragEnd::Returned => self.status = tx("창 안으로 돌아옴").into(),
-                }
+                // 끌기는 자체 메시지 반복을 돌린다. 앱 상태를 빌린 채 부르면 꺼지므로
+                // 이 처리가 끝난 뒤 화면 스레드에서 부른다.
+                cx.spawn(async move |this, cx| {
+                    let end = shell::drag_out(hwnd, &paths, shell::DragEffect::Any);
+                    let _ = this.update(cx, |this: &mut App, cx| {
+                        match end {
+                            shell::DragEnd::Dropped(_) => { this.status = tx("탐색기로 끌어내기 완료").into(); this.refresh_all(); }
+                            shell::DragEnd::Cancelled => this.status = tx("끌어내기 취소").into(),
+                            shell::DragEnd::Returned => this.status = tx("창 안으로 돌아옴").into(),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             "compare_preview" => { self.settings.compare_preview = !self.settings.compare_preview; self.save_settings(); }
             // 빈 곳의 우클릭 메뉴: 대상은 패널의 폴더다.

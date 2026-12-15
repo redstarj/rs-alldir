@@ -2,6 +2,21 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.19.0 (2026-12-15)
+
+The GPUI interface becomes the stable version.
+
+New
+- Built-in editor (F4): Python, Rust and Markdown highlighting; keeps UTF-8, UTF-16 LE, CP949 and line endings. Notepad or another program can be chosen in settings
+- Date modified and type columns
+- "Replace if newer" for clashing names, copy naming, confirm before the Recycle Bin
+- Touch: swipe to scroll, long press for the right-click menu
+
+Fixed
+- The program closed when a file was opened with its associated program
+- "Drag out to Explorer" could close the program for the same reason
+- A folder did not open when the finger or mouse moved slightly while pressing
+
 ## 0.18.0 (2026-12-15, pre-release)
 
 The interface moved from egui to GPUI.
