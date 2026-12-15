@@ -2,6 +2,14 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("옛 형식(doc, xls, ppt, hwp)은 아직 미리볼 수 없습니다. 열기로 여세요.", "Old formats (doc, xls, ppt, hwp) cannot be previewed yet. Use Open.", "旧形式(doc, xls, ppt, hwp)はまだプレビューできません。「開く」で開いてください。", "旧格式(doc、xls、ppt、hwp)暂不支持预览。请使用“打开”。"),
+    ("문서가 커서 미리볼 수 없습니다", "The document is too large to preview", "ドキュメントが大きすぎてプレビューできません", "文档太大,无法预览"),
+    ("문서를 읽지 못했습니다: {e}", "Could not read the document: {e}", "ドキュメントを読めませんでした: {e}", "无法读取文档: {e}"),
+    ("{name}이 없습니다", "{name} is missing", "{name} がありません", "缺少 {name}"),
+    ("슬라이드 {}", "Slide {}", "スライド {}", "幻灯片 {}"),
+    ("시트", "Sheet", "シート", "工作表"),
+    ("(이하 생략)", "(rest omitted)", "(以下省略)", "(以下省略)"),
+    ("(글이 없는 문서)", "(document has no text)", "(テキストのないドキュメント)", "(文档中没有文字)"),
     ("파일을 고르면 여기에 미리보기가 보입니다", "Pick a file to see its preview here", "ファイルを選ぶとここにプレビューが表示されます", "选择文件后在此显示预览"),
     ("읽는 중…", "Reading…", "読み込み中…", "读取中…"),
     ("이미지", "Images", "画像", "图片"),

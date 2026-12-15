@@ -38,6 +38,12 @@ pub fn load_page(path: &Path, page: usize) -> Preview {
             Err(e) => Preview::None(e),
         };
     }
+    if let Some(document) = crate::docview::extract(path) {
+        return match document {
+            Ok(text) => Preview::Text(text),
+            Err(why) => Preview::None(why),
+        };
+    }
     if TEXT_EXTS.contains(&ext.as_str()) {
         return match std::fs::read(path) {
             Ok(bytes) => Preview::Text(decode_text(&bytes)),

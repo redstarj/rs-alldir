@@ -4768,6 +4768,7 @@ dependencies = [
  "image",
  "notify 8.2.2",
  "pdfium-render",
+ "roxmltree",
  "sevenz-rust2",
  "trash",
  "walkdir",

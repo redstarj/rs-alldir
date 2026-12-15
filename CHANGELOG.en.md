@@ -6,7 +6,8 @@
 
 New
 - Search window: opens apart from the main window (Ctrl+Shift+F or the "Search window" button on the search row). Stack type filters (images, documents, archives, video, music, programs, folders) and drive filters on top of the name query; several types can be on at once. Click the Name, Path, Size and Date modified columns to sort; buttons open the item, show it in the main window, or show it in Explorer. The index must be on
-- Preview pane in the search window: images, PDFs (with page turning) and text files show as you select them; the "Preview" button toggles it. Word, Excel and Hangul documents come in the next step
+- Preview pane in the search window: images, PDFs (with page turning) and text files show as you select them; the "Preview" button toggles it. Word, Excel and Hangul documents are read too (below)
+- Document viewing: text and tables of Word (docx), Excel (xlsx), PowerPoint (pptx), Hangul (hwpx) and OpenDocument (odt, ods, odp) files show in the preview, also in the main window preview. Old formats (doc, xls, ppt, hwp) are not readable yet, and formatting, pictures and Excel date formats are not shown
 
 ## 0.19.1 (in development)
 

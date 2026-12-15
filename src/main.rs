@@ -43,6 +43,7 @@ mod ui_panel;
 mod usn;
 mod ui_settings;
 mod winicons;
+mod docview;
 mod editor;
 mod editor_window;
 mod textfile;
