@@ -77,7 +77,7 @@ Shortcuts can be changed in Settings.
 ## Coming from 0.17.1
 
 The normal build uses the same settings folder and takes over your settings on the first run.
-Not there yet: graphics mode choice (OpenGL, Vulkan), dragging files out to Explorer, adding translation files, a program icon.
+Not there yet: graphics mode choice (OpenGL, Vulkan), adding translation files, a program icon.
 The earlier source is on the [`dev-0.17` branch](https://github.com/redstarj/rs-alldir/tree/dev-0.17).
 
 ## Build

@@ -2,7 +2,7 @@
 
 [한국어](CHANGELOG.md) | **English**
 
-## 0.21.0 (in development)
+## 0.21.0 (2026-12-16)
 
 New
 - You can drag files with the mouse out of the window onto Explorer or another program. Hold a file in the list and move out of the window to switch to a Windows drag and drop (Esc cancels)
