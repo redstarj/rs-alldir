@@ -181,7 +181,31 @@ fn one_line(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
 }
 
+/// 보기 방식을 큰 것부터 작은 것까지 늘어놓은 순서. Ctrl+휠이 이 순서로 오간다.
+pub const VIEW_LEVELS: [&str; 5] = ["grid_l", "grid", "grid_s", "list", "simple"];
+
 impl Settings {
+    /// 아이콘 격자 보기인지.
+    pub fn is_grid(&self) -> bool {
+        self.view.starts_with("grid")
+    }
+
+    /// 격자 한 칸의 (너비, 아이콘 크기, 그림 미리보기 너비, 높이).
+    pub fn tile(&self) -> (f32, f32, f32, f32) {
+        match self.view.as_str() {
+            "grid_s" => (84., 20., 64., 48.),
+            "grid_l" => (168., 64., 152., 114.),
+            _ => (110., 32., 96., 72.),
+        }
+    }
+
+    /// Ctrl+휠: 위로 돌리면 더 크게(격자 쪽), 아래로 돌리면 더 작게(목록 쪽).
+    pub fn zoom_view(&mut self, bigger: bool) {
+        let at = VIEW_LEVELS.iter().position(|v| *v == self.view).unwrap_or(3);
+        let next = if bigger { at.saturating_sub(1) } else { (at + 1).min(VIEW_LEVELS.len() - 1) };
+        self.view = VIEW_LEVELS[next].into();
+    }
+
     /// 설정을 파일에 쓴다. 실패해도 프로그램은 계속 돈다(다음 저장 때 다시 시도).
     pub fn save(&self) {
         let path = settings_path();

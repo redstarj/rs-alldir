@@ -416,7 +416,8 @@ impl App {
             1 => {
                 let themes = [("light", tx("밝게")), ("dark", tx("어둡게")), ("system", tx("시스템 따라가기"))]
                     .map(|(value, label)| pick(label, s.theme == value || (value == "dark" && !matches!(s.theme.as_str(), "light" | "system")), format!("theme={value}")));
-                let views = [("list", tx("목록")), ("grid", tx("격자"))].map(|(value, label)| pick(label, (s.view == "grid") == (value == "grid"), format!("view={value}")));
+                let views = [("grid_l", tx("큰 아이콘")), ("grid", tx("보통 아이콘")), ("grid_s", tx("작은 아이콘")), ("list", tx("자세히")), ("simple", tx("간단히"))]
+                    .map(|(value, label)| pick(label, s.view == value || (value == "list" && !crate::settings::VIEW_LEVELS.contains(&s.view.as_str())), format!("view={value}")));
                 let sizes = [(11, tx("작게")), (12, tx("보통")), (13, tx("크게")), (15, tx("아주 크게"))].map(|(n, label)| pick(label, s.font_size == n, format!("font_size={n}")));
                 let mut swatches = div().flex().flex_row().gap_2();
                 for hex in ACCENTS {

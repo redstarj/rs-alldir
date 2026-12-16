@@ -1256,8 +1256,11 @@ impl App {
                     self.set_panel_count(n);
                 } else if let Some(sort) = id.strip_prefix("sort_") {
                     self.sort_by(sort);
+                } else if let Some(view) = id.strip_prefix("view_") {
+                    self.settings.view = view.into();
+                    self.save_settings();
                 } else if id == "toggle_view" {
-                    self.settings.view = if self.settings.view == "grid" { "list".into() } else { "grid".into() };
+                    self.settings.view = if self.settings.is_grid() { "list".into() } else { "grid".into() };
                     self.save_settings();
                 }
             }
@@ -2400,7 +2403,7 @@ impl Render for App {
             )
             .child(div().flex_1())
             .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER).on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
-            .child(ui_panel::global_tool(&t, "view", if self.settings.view == "grid" { winicons::LIST } else { winicons::PICTURES }).on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
+            .child(ui_panel::global_tool(&t, "view", if self.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }).on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
             .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH).on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
 
 
@@ -2739,6 +2742,30 @@ impl Render for App {
             .when_some(ui_font(lang::current()), |d, font| d.font_family(font))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let (h, s, a) = (this.show_hidden(), this.sort(), this.active);
+                this.panels[a].go_back(h, &s);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let (h, s, a) = (this.show_hidden(), this.sort(), this.active);
+                this.panels[a].go_fwd(h, &s);
+                cx.notify();
+            }))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                if event.modifiers.control {
+                    let dy = match event.delta {
+                        ScrollDelta::Pixels(p) => f32::from(p.y),
+                        ScrollDelta::Lines(l) => l.y,
+                    };
+                    if dy != 0. {
+                        this.settings.zoom_view(dy > 0.);
+                        this.save_settings();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.band.is_some() {
                     if event.pressed_button == Some(MouseButton::Left) {

@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.3 (2026-12-16)
+
+New
+- Five view modes: large icons, medium icons, small icons, details and simple list (names only). Choose from the View menu or Settings, and change size with Ctrl+wheel (up = bigger, down = smaller)
+- The mouse back and forward buttons (4 and 5) go to the previous and next folder
+
 ## 0.21.2 (2026-12-16)
 
 New

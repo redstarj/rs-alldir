@@ -2,6 +2,11 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("큰 아이콘", "Large icons", "大アイコン", "大图标"),
+    ("보통 아이콘", "Medium icons", "中アイコン", "中等图标"),
+    ("작은 아이콘", "Small icons", "小アイコン", "小图标"),
+    ("자세히", "Details", "詳細", "详细信息"),
+    ("간단히", "Simple list", "簡易表示", "简单列表"),
     ("시작 화면에 고정", "Pin to Start", "スタートにピン留め", "固定到“开始”屏幕"),
     ("탑재 (ISO·디스크 이미지)", "Mount (ISO / disk image)", "マウント (ISO・ディスク イメージ)", "装载 (ISO / 磁盘映像)"),
     ("추천 (간소)", "Recommended (simple)", "おすすめ (シンプル)", "推荐 (简洁)"),

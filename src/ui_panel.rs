@@ -478,7 +478,8 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
 
 pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let is_active = app.active == idx;
-    let grid = app.settings.view == "grid";
+    let grid = app.settings.is_grid();
+    let simple = app.settings.view == "simple";
     let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
     let scroll = app.panels[idx].scroll.clone();
     let list: AnyElement = if app.panels[idx].is_mypc() {
@@ -525,7 +526,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let tabs = tab_bar(app, idx, cx);
     let tools = tool_bar(app, idx, cx);
     let address = address_row(app, idx, cx);
-    let header = (!grid).then(|| column_headers(app, idx, cx));
+    let header = (!grid && !simple).then(|| column_headers(app, idx, cx));
     let t = &app.theme;
 
     div()
@@ -615,10 +616,15 @@ impl App {
 
     /// 목록의 줄들. 상위 폴더가 있으면 0번이 ".." 줄이다.
     pub(crate) fn rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let grid = self.settings.view == "grid";
+        let grid = self.settings.is_grid();
+        let (tile_w, tile_icon, thumb_w, thumb_h) = self.settings.tile();
         let is_active = self.active == idx;
         let t = self.theme.clone();
-        let shown = columns(self.panel_width, self.wanted_columns());
+        let mut shown = columns(self.panel_width, self.wanted_columns());
+        if self.settings.view == "simple" {
+            // 간단히: 이름만 보인다.
+            shown = Columns { date: false, kind: false, size: false };
+        }
         let offset = usize::from(self.panels[idx].has_parent());
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
@@ -629,7 +635,7 @@ impl App {
                     div()
                         .id(("parent", idx))
                         .when(!grid, |d| d.h(px(ROW_H)).w_full().flex().flex_row().items_center().gap_2().px(px(6.)))
-                        .when(grid, |d| d.w(px(110.)).p_2().flex().flex_col().items_center())
+                        .when(grid, |d| d.w(px(tile_w)).p_2().flex().flex_col().items_center())
                         .rounded(px(4.))
                         .border_1()
                         .border_color(rgba(0))
@@ -741,7 +747,7 @@ impl App {
             let row = div()
                 .id(("entry", idx * 10_000_000 + i))
                 .flex()
-                .when(grid, |d| d.flex_col().w(px(110.)).items_center().p_2().gap_1())
+                .when(grid, |d| d.flex_col().w(px(tile_w)).items_center().p_2().gap_1())
                 .when(!grid, |d| d.flex_row().items_center().gap_2().w_full().h(px(ROW_H)).px(px(6.)))
                 .rounded(px(4.))
                 .border_1()
@@ -819,13 +825,13 @@ impl App {
                         cx.new(|_| info.clone())
                     }
                 })
-                .when_some(thumb, |d, tp| d.child(img(tp).w(px(96.)).h(px(72.))))
+                .when_some(thumb, |d, tp| d.child(img(tp).w(px(thumb_w)).h(px(thumb_h))))
                 .when(!has_thumb, |d| {
                     d.child(
                         div()
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
-                            .child(icon(icon_kind.clone(), if grid { 32. } else { 18. })),
+                            .child(icon(icon_kind.clone(), if grid { tile_icon } else { 18. })),
                     )
                 })
                 .child(name)
