@@ -38,6 +38,9 @@ mod jobs;
 mod ops;
 mod migrate;
 mod single;
+mod session;
+mod shellnew;
+mod tip;
 mod watch;
 mod ui_panel;
 mod usn;
@@ -89,6 +92,8 @@ struct Panel {
     selected: HashSet<usize>,
     anchor: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// 아이콘 보기의 스크롤. 칸마다의 자리도 여기서 읽는다.
+    grid_scroll: gpui::ScrollHandle,
     /// 열 머리글로 고른 정렬. 비어 있으면 설정의 기본 정렬.
     sort: String,
 }
@@ -182,6 +187,7 @@ impl Panel {
             selected: HashSet::new(),
             anchor: None,
             scroll: UniformListScrollHandle::new(),
+            grid_scroll: gpui::ScrollHandle::new(),
             sort: String::new(),
         }
     }
@@ -209,7 +215,24 @@ impl Panel {
             None => self.path().display().to_string(),
         }
     }
+    /// 그 줄(칸)이 보이게 굴린다.
+    fn reveal(&self, i: usize) {
+        let child = i + usize::from(self.has_parent());
+        self.scroll.scroll_to_item(child, ScrollStrategy::Nearest);
+        self.grid_scroll.scroll_to_item(child);
+    }
+    /// 아이콘 보기에서 위(`down`이 거짓)나 아래 줄의 가장 가까운 칸. 화면 자리를 아직 모르면 None.
+    fn grid_neighbor(&self, i: usize, down: bool) -> Option<usize> {
+        let offset = usize::from(self.has_parent());
+        let here = self.grid_scroll.bounds_for_item(i + offset)?.origin;
+        let places: Vec<(f32, f32)> = (0..self.entries.len())
+            .map_while(|n| self.grid_scroll.bounds_for_item(n + offset))
+            .map(|b| (f32::from(b.origin.x), f32::from(b.origin.y)))
+            .collect();
+        Some(nearest_in_next_row(&places, (f32::from(here.x), f32::from(here.y)), down).unwrap_or(i))
+    }
     fn reload(&mut self, show_hidden: bool, sort: &str) {
+        self.grid_scroll = gpui::ScrollHandle::new();
         if self.is_mypc() {
             self.entries = mypc::items()
                 .into_iter()
@@ -264,8 +287,10 @@ impl Panel {
         let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| (i, e.name.clone())));
         let scroll = std::mem::replace(&mut self.scroll, UniformListScrollHandle::new());
+        let grid_scroll = std::mem::take(&mut self.grid_scroll);
         self.reload(show_hidden, sort);
         self.scroll = scroll;
+        self.grid_scroll = grid_scroll;
         self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
         if let Some((old, name)) = cursor {
             let last = self.entries.len().checked_sub(1);
@@ -338,6 +363,17 @@ impl Panel {
             .filter_map(|i| self.entries.get(i).map(|e| e.name.clone()))
             .collect()
     }
+    /// 압축 파일의 기본 이름(확장자 없이).
+    fn zip_default_name(&self) -> String {
+        // 메뉴를 그릴 때마다 부르므로 고른 것이 많아도 한 줄만 본다.
+        let only = match self.selected.len() {
+            0 => self.cursor,
+            1 => self.selected.iter().next().copied(),
+            _ => None,
+        };
+        let single = only.and_then(|i| self.entries.get(i)).map(|e| (e.name.as_str(), e.is_dir));
+        zip_stem(single, self.path())
+    }
     /// 실제 파일 경로 (압축 안이면 빈 벡터)
     fn selected_paths(&self) -> Vec<PathBuf> {
         // 내 PC의 줄은 지우기·옮기기 대상이 되면 안 된다.
@@ -346,6 +382,36 @@ impl Panel {
         }
         self.selected_names().iter().map(|n| self.path().join(n)).collect()
     }
+}
+
+/// 하나만 골랐으면 그 이름(파일은 확장자를 뺀다), 여럿이면 지금 폴더 이름. 드라이브 뿌리는 드라이브 글자.
+fn zip_stem(single: Option<(&str, bool)>, folder: &std::path::Path) -> String {
+    match single {
+        Some((name, true)) => name.to_string(),
+        Some((name, false)) => match name.rfind('.') {
+            Some(dot) if dot > 0 => name[..dot].to_string(),
+            _ => name.to_string(),
+        },
+        None => match folder.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => {
+                let drive: String = folder.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect();
+                if drive.is_empty() { tx("압축").to_string() } else { drive }
+            }
+        },
+    }
+}
+
+/// 칸들의 왼쪽 위 자리 가운데, `from`의 바로 윗줄(아랫줄)에서 가로로 가장 가까운 것.
+fn nearest_in_next_row(places: &[(f32, f32)], from: (f32, f32), down: bool) -> Option<usize> {
+    let beyond = |y: f32| if down { y > from.1 + 1. } else { y < from.1 - 1. };
+    let row = places.iter().map(|p| p.1).filter(|&y| beyond(y)).min_by(|a, b| (a - from.1).abs().total_cmp(&(b - from.1).abs()))?;
+    places
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| (p.1 - row).abs() <= 1.)
+        .min_by(|a, b| (a.1 .0 - from.0).abs().total_cmp(&(b.1 .0 - from.0).abs()))
+        .map(|(i, _)| i)
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -425,6 +491,12 @@ struct App {
     open_menu: Option<usize>,
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
     typeahead: (String, std::time::Instant),
+    /// 너비를 바꾸는 중인 칸: (칸 번호, 누른 x, 그때 너비).
+    resizing: Option<(usize, f32, f32)>,
+    /// 마지막으로 파일에 적은 패널·탭 목록.
+    session_saved: String,
+    /// 상태 줄의 남은 용량: (본 폴더, 값, 본 때).
+    free: (PathBuf, Option<u64>, std::time::Instant),
     /// 빈 곳에서 끌어 고르는 중인 네모. 시작점은 목록 안쪽 좌표(스크롤 무관)로 둔다.
     band: Option<Band>,
     /// 이번 왼쪽 누름이 줄에서 시작했는지. 줄이 먼저 받고 빈 곳 처리는 이 값을 보고 건너뛴다.
@@ -438,6 +510,8 @@ struct App {
     /// 설정의 바로 가기 메뉴 미리보기가 보여 줄 상황: 0 파일, 1 압축 파일.
     ctx_scene: usize,
     context_menu: Option<(f32, f32)>,
+    /// Windows 메뉴를 미리 만들어 둔 우클릭 메뉴 (자리, 빈 곳인지, 패널).
+    shell_prepared: Option<(f32, f32, bool, usize)>,
     /// 우클릭 메뉴가 빈 곳에서 열렸는지.
     context_blank: bool,
     /// 주소창 ▼ 목록: (패널, 누른 자리).
@@ -580,6 +654,60 @@ impl App {
             std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| mypc::path())
         } else {
             mypc::path()
+        }
+    }
+
+    /// 패널과 탭이 바뀌었으면 적어 둔다. 압축 파일 안을 보던 탭은 그 파일이 있는 폴더로 적는다.
+    fn save_session(&mut self) {
+        let panels: Vec<(usize, Vec<PathBuf>)> = self
+            .panels
+            .iter()
+            .map(|p| {
+                let tabs = p
+                    .tabs
+                    .iter()
+                    .map(|t| if t.archive_inner.is_some() { t.path.parent().map(PathBuf::from).unwrap_or_default() } else { t.path.clone() })
+                    .collect();
+                (p.tab, tabs)
+            })
+            .collect();
+        let text = session::encode(&panels);
+        if text != self.session_saved {
+            let file = settings::settings_path().with_file_name(session::FILE_NAME);
+            if std::fs::write(file, &text).is_ok() {
+                self.session_saved = text;
+            }
+        }
+    }
+
+    fn restore_session(&mut self) {
+        let file = settings::settings_path().with_file_name(session::FILE_NAME);
+        let Ok(text) = std::fs::read_to_string(file) else { return };
+        let (h, s) = (self.show_hidden(), self.sort());
+        for (panel, (current, tabs)) in self.panels.iter_mut().zip(session::decode(&text)) {
+            // 없어졌거나 끊긴 곳은 뺀다. 보던 탭이 빠지면 첫 탭을 본다.
+            let wanted = tabs.get(current).cloned();
+            let open: Vec<PathBuf> = tabs.into_iter().filter(|p| session::openable(p)).collect();
+            if open.is_empty() {
+                continue;
+            }
+            panel.tab = wanted.and_then(|w| open.iter().position(|p| *p == w)).unwrap_or(0);
+            panel.tabs = open.into_iter().map(|path| Tab { path, archive_inner: None, back: vec![], fwd: vec![] }).collect();
+            panel.reload(h, &s);
+        }
+    }
+
+    /// 상태 줄의 남은 용량. 폴더가 바뀌었거나 몇 초 지났을 때만 다시 묻는다.
+    fn update_free(&mut self, cx: &mut Context<Self>) {
+        let path = self.panels[self.active].path().clone();
+        if path == self.free.0 && self.free.2.elapsed() < std::time::Duration::from_secs(5) {
+            return;
+        }
+        let value = mypc::free_space(&path);
+        let changed = value != self.free.1;
+        self.free = (path, value, std::time::Instant::now());
+        if changed {
+            cx.notify();
         }
     }
 
@@ -768,7 +896,7 @@ impl App {
                 match ev {
                     shell::Event::Rename(_) => self.action("rename", cx),
                     shell::Event::Own { id, .. } => {
-                        match id { 1 => self.action("zip_create", cx), 2 => self.action("zip_extract", cx), _ => {} }
+                        match id { 1 => self.action("zip_create", cx), 2 => self.action("zip_extract", cx), 3 => self.action("zip_create_named", cx), _ => {} }
                     }
                     shell::Event::Changed => self.refresh_all(),
                     shell::Event::Failed(e) => self.status = e,
@@ -787,6 +915,35 @@ impl App {
     }
 
     /// 화면 그리기와 상관없이 주기적으로 돈다: 작업 결과, 트레이, 폴더 변경.
+    /// 우클릭 메뉴가 열리면 "Windows 메뉴 더 보기"용 셸 메뉴를 뒤에서 미리 만든다.
+    /// 화면을 그릴 때마다 부르지만 메뉴가 바뀔 때만 셸에 알린다.
+    fn prepare_shell_menu(&mut self) {
+        let now = self.context_menu.map(|(x, y)| (x, y, self.context_blank, self.active));
+        if now == self.shell_prepared {
+            return;
+        }
+        self.shell_prepared = now;
+        let Some(sh) = &self.shell else { return };
+        if now.is_none() {
+            sh.discard_prepared();
+            return;
+        }
+        let panel = &self.panels[self.active];
+        if panel.archive_inner().is_some() {
+            return;
+        }
+        let paths = if self.context_blank {
+            vec![panel.path().clone()]
+        } else {
+            panel.selected_paths()
+        };
+        // 고르지 않을 수도 있는 일이라 싼 경우만 한다: 끊긴 네트워크 드라이브는 셸 스레드를
+        // 오래 붙잡아 속성·연결 프로그램까지 밀리고, 아주 많이 고른 것은 읽는 데만 오래 걸린다.
+        if paths.len() <= 32 && paths.first().is_some_and(|p| mypc::is_local(p)) {
+            sh.prepare(paths, self.context_blank);
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.poll_channels(cx);
         // 트레이나 두 번째 실행은 Win32로 창을 보여 주므로, 처음 보일 때 한 번 배치한다.
@@ -804,6 +961,8 @@ impl App {
             }
             cx.notify();
         }
+        self.save_session();
+        self.update_free(cx);
         if self.window_now != self.window_saved {
             if let Some(state) = self.window_now {
                 winmemory::save(state);
@@ -1132,15 +1291,22 @@ impl App {
             "find_here" => self.open_search(false),
             "search_window" => self.open_search(true),
             "search_big" => self.open_search_window(cx),
-            "zip_create" => {
-                let names = self.panels[a].selected_names();
-                if names.is_empty() || self.panels[a].archive_inner().is_some() {
+            "zip_create" | "zip_create_named" => {
+                let targets = self.panels[a].selected_paths();
+                if targets.is_empty() {
                     self.status = tx("압축할 파일을 선택하세요").into();
                 } else {
-                    let stem = names[0].rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(names[0].clone());
-                    self.start_input(InputMode::ZipName, stem);
+                    let name = self.panels[a].zip_default_name();
+                    if id == "zip_create" {
+                        let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{name}.zip"));
+                        self.zip_create(targets, dest);
+                    } else {
+                        self.start_input(InputMode::ZipName, name);
+                    }
                 }
             }
+            "zip_name_ok" => self.confirm_input(cx),
+            "zip_name_cancel" => self.cancel_input(),
             "zip_extract" | "zip_extract_folder" => {
                 if self.panels[a].archive_inner().is_some() {
                     self.transfer_other(false);
@@ -1203,7 +1369,11 @@ impl App {
             "shell_menu" => {
                 let paths = self.panels[a].selected_paths();
                 if let Some(sh) = &self.shell {
-                    sh.menu(paths, false, vec![shell::OwnItem::new(1, tx("zip으로 압축 (R.S AllDir)")), shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)"))]);
+                    sh.menu(paths, false, vec![
+                        shell::OwnItem::new(1, self.menu_label("zip으로 압축", "zip_create")),
+                        shell::OwnItem::new(3, tx("R.S AllDir로 압축하기…")),
+                        shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)")),
+                    ]);
                 } else { self.status = tx("Windows에서만 쓸 수 있습니다").into(); }
             }
             "shell_verb_link" | "shell_verb_print" | "shell_verb_runas" | "shell_verb_pintohome" | "shell_verb_pintostartscreen" | "shell_verb_mount" => {
@@ -1221,6 +1391,16 @@ impl App {
                     let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{}.txt", tx("새 텍스트 파일")));
                     self.status = match std::fs::File::create_new(&dest) {
                         Ok(_) => tf!("파일 생성: {}", dest.display()),
+                        Err(e) => tf!("파일 만들기 실패: {e}"; e),
+                    };
+                    self.refresh_all();
+                }
+            }
+            _ if id.starts_with("new_ext_") => {
+                if let (Some(kind), None) = (shellnew::kinds().iter().find(|k| k.id == id), self.panels[a].archive_inner()) {
+                    let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{}.{}", tx(kind.name), kind.ext));
+                    self.status = match shellnew::create(&kind.body, &dest) {
+                        Ok(()) => tf!("파일 생성: {}", dest.display()),
                         Err(e) => tf!("파일 만들기 실패: {e}"; e),
                     };
                     self.refresh_all();
@@ -1334,7 +1514,13 @@ impl App {
                             let dest = fs_ops::unique_dest(&dir, &format!("{text}.zip"));
                             self.zip_create(targets.clone(), dest);
                         }
-                        Err(e) => self.status = e,
+                        // 창을 닫지 않고 이름을 고치게 둔다.
+                        Err(e) => {
+                            self.status = e;
+                            self.input_targets = targets;
+                            cx.notify();
+                            return;
+                        }
                     }
                 }
             }
@@ -1531,6 +1717,28 @@ impl App {
             cx.notify();
             return;
         }
+        // Ctrl+방향키는 고른 것을 두고 커서만 옮기고, Ctrl+Space로 그 줄을 고르거나 뺀다.
+        if mods.control && !mods.alt {
+            match key {
+                "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => {
+                    self.move_cursor(key, mods.shift, true);
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    let p = &mut self.panels[a];
+                    if let Some(i) = p.cursor {
+                        if !p.selected.remove(&i) {
+                            p.selected.insert(i);
+                        }
+                        p.anchor = Some(i);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if mods.control {
             match key {
                 "c" => self.action("copy", cx),
@@ -1564,32 +1772,9 @@ impl App {
             "right" if mods.alt => self.panels[a].go_fwd(h, &s),
             "up" if mods.alt => self.panels[a].go_up(h, &s),
             "enter" if mods.alt => self.action("properties", cx),
-            "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
-                let p = &mut self.panels[a];
-                if !p.entries.is_empty() {
-                    let cur = p.cursor.unwrap_or(0);
-                    let next = match key {
-                        "up" => cur.saturating_sub(1),
-                        "down" => (cur + 1).min(p.entries.len() - 1),
-                        "home" => 0,
-                        "end" => p.entries.len() - 1,
-                        "pageup" => cur.saturating_sub(20),
-                        _ => (cur + 20).min(p.entries.len() - 1),
-                    };
-                    if mods.shift {
-                        let anchor = p.anchor.unwrap_or(cur);
-                        let (lo, hi) = if anchor <= next { (anchor, next) } else { (next, anchor) };
-                        p.selected = (lo..=hi).collect();
-                    } else {
-                        p.selected.clear();
-                        p.selected.insert(next);
-                        p.anchor = Some(next);
-                    }
-                    p.cursor = Some(next);
-                    p.scroll.scroll_to_item(next + usize::from(p.has_parent()), ScrollStrategy::Nearest);
-                    self.preview_page = 0;
-                }
-            }
+            "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => self.move_cursor(key, mods.shift, false),
+            "menu" => self.keyboard_menu(),
+            "f10" if mods.shift => self.keyboard_menu(),
             "enter" => {
                 if let Some(i) = self.panels[a].cursor {
                     self.open_entry(a, i);
@@ -1631,7 +1816,7 @@ impl App {
                         p.selected.insert(i);
                         p.anchor = Some(i);
                         p.cursor = Some(i);
-                        p.scroll.scroll_to_item(i + usize::from(p.has_parent()), ScrollStrategy::Nearest);
+                        p.reveal(i);
                     }
                 }
             }
@@ -1645,6 +1830,79 @@ impl App {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+impl App {
+    /// 방향키 등으로 커서를 옮긴다. `range`(Shift)는 시작점부터 고르고, `keep`(Ctrl)은 고른 것을 그대로 둔다.
+    fn move_cursor(&mut self, key: &str, range: bool, keep: bool) {
+        let grid = self.settings.is_grid();
+        let p = &mut self.panels[self.active];
+        if p.entries.is_empty() {
+            return;
+        }
+        let grid = grid && !p.is_mypc();
+        let last = p.entries.len() - 1;
+        let cur = p.cursor.unwrap_or(0).min(last);
+        let next = match key {
+            "up" if grid => p.grid_neighbor(cur, false).unwrap_or(cur.saturating_sub(1)),
+            "down" if grid => p.grid_neighbor(cur, true).unwrap_or((cur + 1).min(last)),
+            "left" if grid => cur.saturating_sub(1),
+            "right" if grid => (cur + 1).min(last),
+            "left" | "right" => return,
+            "up" => cur.saturating_sub(1),
+            "down" => (cur + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            "pageup" => cur.saturating_sub(20),
+            _ => (cur + 20).min(last),
+        };
+        if range {
+            let anchor = p.anchor.unwrap_or(cur).min(last);
+            let span = anchor.min(next)..=anchor.max(next);
+            if !keep {
+                p.selected.clear();
+            }
+            p.selected.extend(span);
+        } else if !keep {
+            p.selected.clear();
+            p.selected.insert(next);
+            p.anchor = Some(next);
+        }
+        p.cursor = Some(next);
+        p.reveal(next);
+        self.preview_page = 0;
+    }
+
+    /// 메뉴 키·Shift+F10: 커서가 있는 줄 옆에 바로 가기 메뉴를 연다.
+    fn keyboard_menu(&mut self) {
+        let grid = self.settings.is_grid();
+        let idx = self.active;
+        let p = &mut self.panels[idx];
+        let grid = grid && !p.is_mypc();
+        if let Some(i) = p.cursor {
+            if !p.selected.contains(&i) {
+                p.selected.clear();
+                p.selected.insert(i);
+            }
+        }
+        let child = p.cursor.map(|i| i + usize::from(p.has_parent()));
+        let at = if grid {
+            let shift = p.grid_scroll.offset().y;
+            let area = p.grid_scroll.bounds();
+            child
+                .and_then(|c| p.grid_scroll.bounds_for_item(c))
+                .map(|b| point(b.origin.x + px(20.), b.origin.y + shift + px(20.)))
+                .unwrap_or_else(|| point(area.origin.x + px(20.), area.origin.y + px(20.)))
+        } else {
+            let base = p.scroll.0.borrow().base_handle.clone();
+            let area = base.bounds();
+            let row = child.map_or(0, |c| c + 1) as f32;
+            point(area.origin.x + px(60.), (area.top() + base.offset().y + px(row * ROW_H)).clamp(area.top(), area.bottom()))
+        };
+        self.open_menu = None;
+        self.context_blank = child.is_none();
+        self.context_menu = Some((f32::from(at.x), f32::from(at.y)));
     }
 }
 
@@ -1843,9 +2101,6 @@ fn ui_font(language: lang::Lang) -> Option<&'static str> {
 const PREVIEW_WIDTH: f32 = 340.;
 /// 파일 이름 칸에 남겨 둘 최소 폭.
 const NAME_WIDTH: f32 = 90.;
-const SIZE_WIDTH: f32 = 68.;
-const DATE_WIDTH: f32 = 104.;
-const TYPE_WIDTH: f32 = 88.;
 /// 칸 사이 간격 (`gap_2`).
 const COLUMN_GAP: f32 = 8.;
 /// 목록 한 줄의 높이.
@@ -1882,8 +2137,22 @@ struct Columns {
     size: bool,
 }
 
+/// 날짜·유형·크기 칸의 너비.
+#[derive(Clone, Copy)]
+struct Widths {
+    date: f32,
+    kind: f32,
+    size: f32,
+}
+
+impl Widths {
+    fn of(w: [u32; 3]) -> Self {
+        Widths { date: w[0] as f32, kind: w[1] as f32, size: w[2] as f32 }
+    }
+}
+
 /// 설정에서 켠 칸 가운데 이 패널 폭에 들어가는 것. 좁으면 유형, 날짜, 크기 순서로 감춘다.
-fn columns(panel_width: f32, wanted: Columns) -> Columns {
+fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
     let mut room = panel_width - 34. - NAME_WIDTH;
     let mut fits = |wanted: bool, width: f32| {
         let fits = wanted && room >= width + COLUMN_GAP;
@@ -1893,13 +2162,23 @@ fn columns(panel_width: f32, wanted: Columns) -> Columns {
         fits
     };
     // 자리를 먼저 잡는 순서가 남는 우선순위다.
-    let size = fits(wanted.size, SIZE_WIDTH);
-    let date = fits(wanted.date, DATE_WIDTH);
-    let kind = fits(wanted.kind, TYPE_WIDTH);
+    let size = fits(wanted.size, widths.size);
+    let date = fits(wanted.date, widths.date);
+    let kind = fits(wanted.kind, widths.kind);
     Columns { date, kind, size }
 }
 
 impl App {
+    /// 메뉴에 보일 글. 압축 항목은 만들 파일 이름을 넣어 보인다.
+    fn menu_label(&self, label: &'static str, id: &str) -> String {
+        let panel = &self.panels[self.active];
+        if id == "zip_create" && !panel.selected_paths().is_empty() {
+            let name = panel.zip_default_name();
+            return tf!("{name}.zip으로 압축하기"; name);
+        }
+        tx(label).to_string()
+    }
+
     fn context_items(&self) -> Vec<(&'static str, &'static str)> {
         let panel = &self.panels[self.active];
         let selected = panel.selected_paths();
@@ -2203,6 +2482,10 @@ impl App {
 impl App {
     /// 목록 위쪽 가장자리의 창 좌표와 스크롤 양. 없으면 아직 그리지 않은 것이다.
     fn list_geometry(&self, idx: usize) -> (Pixels, Pixels) {
+        // 아이콘 보기의 칸 자리는 창 좌표(스크롤 전)라 위쪽 기준이 0이다.
+        if self.settings.is_grid() {
+            return (px(0.), self.panels[idx].grid_scroll.offset().y);
+        }
         let base = self.panels[idx].scroll.0.borrow().base_handle.clone();
         (base.bounds().top(), base.offset().y)
     }
@@ -2212,7 +2495,7 @@ impl App {
             self.row_pressed = false;
             return;
         }
-        if self.settings.view == "grid" || self.panels[idx].is_mypc() {
+        if self.panels[idx].is_mypc() {
             return;
         }
         self.active = idx;
@@ -2238,8 +2521,21 @@ impl App {
         let (top, scrolled) = self.list_geometry(band.panel);
         let cur_y = position.y - top - scrolled;
         let (y0, y1) = if band.start.y < cur_y { (band.start.y, cur_y) } else { (cur_y, band.start.y) };
+        let grid = self.settings.is_grid();
         let panel = &mut self.panels[band.panel];
         let offset = usize::from(panel.has_parent());
+        if grid {
+            let (x0, x1) = if band.start.x < position.x { (band.start.x, position.x) } else { (position.x, band.start.x) };
+            panel.selected = band.base;
+            for n in 0..panel.entries.len() {
+                let Some(b) = panel.grid_scroll.bounds_for_item(n + offset) else { break };
+                if b.left() < x1 && b.right() > x0 && b.top() < y1 && b.bottom() > y0 {
+                    panel.selected.insert(n);
+                    panel.cursor = Some(n);
+                }
+            }
+            return;
+        }
         let row = f32::from(px(ROW_H));
         let first = (f32::from(y0).max(0.) / row).floor() as usize;
         let last = (f32::from(y1).max(0.) / row).floor() as usize;
@@ -2276,6 +2572,7 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_shell_menu();
         let t = self.theme.clone();
 
         let mut dropdown: Option<AnyElement> = self.open_menu.map(|mi| {
@@ -2295,7 +2592,7 @@ impl Render for App {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(tx(label))
+                        .child(self.menu_label(label, id))
                         .into_any_element()
                 })
                 .collect();
@@ -2412,7 +2709,9 @@ impl Render for App {
                 // egui판의 빈 곳 메뉴와 같은 항목. 빈 id는 구분선이다.
                 let mut list = Vec::new();
                 if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text"), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
+                    list.extend([("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")]);
+                    list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
+                    list.extend([("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
                 }
                 list.extend([("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", "")]);
                 list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
@@ -2438,7 +2737,7 @@ impl Render for App {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(tx(label))
+                        .child(self.menu_label(label, id))
                         .into_any_element()
                 })
                 .collect();
@@ -2636,7 +2935,67 @@ impl Render for App {
                 .into_any_element()
         });
 
-        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path | InputMode::SettingsFind) {
+        let zip_dialog: Option<AnyElement> = (self.input_mode == InputMode::ZipName).then(|| {
+            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                ui_panel::small_button(&t, id).child(label).on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+            };
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(10.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("R.S AllDir로 압축하기")))
+                        .child(div().child(tf!("{}개를 압축합니다", self.input_targets.len())))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .bg(t.input_bg)
+                                        .border_1()
+                                        .border_color(t.accent)
+                                        .child(input_line(&self.input, &t)),
+                                )
+                                .child(".zip"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .child(button("zip_name_ok", tx("압축하기 (Enter)"), cx))
+                                .child(button("zip_name_cancel", tx("취소 (Esc)"), cx)),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path | InputMode::SettingsFind | InputMode::ZipName) {
             let label = match self.input_mode {
                 InputMode::Search => tx("검색"),
                 InputMode::Rename => tx("이름 변경"),
@@ -2673,7 +3032,7 @@ impl Render for App {
             let total = self.panels[self.active].entries.len();
             // 왼쪽: 알림이 있으면 알림, 없으면 항목·선택 수. 오른쪽: 색인 상태(흐리게).
             let message = if self.status.is_empty() {
-                if selected > 0 { tf!("{}개 · 선택: {}개", total, selected) } else { tf!("{}개", total) }
+                tf!("{}개", total)
             } else {
                 self.status.clone()
             };
@@ -2694,6 +3053,12 @@ impl Render for App {
                 .when(self.settings.index_on && !self.indexing.is_scanning() && self.indexing.len() >= self.settings.index_limit, |d| {
                     d.child(div().text_color(t.danger).child(tx("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)")))
                 })
+                .when(selected > 0, |d| {
+                    let panel = &self.panels[self.active];
+                    let bytes: u64 = panel.selected.iter().filter_map(|&i| panel.entries.get(i)).filter(|e| !e.is_dir).map(|e| e.size).sum();
+                    d.child(div().child(tf!("선택 {}개 · {}", selected, fmt_size(bytes))))
+                })
+                .when_some(self.free.1, |d, free| d.child(div().text_color(t.muted).child(tf!("남은 공간 {}", fmt_size(free)))))
                 .child(div().text_color(t.muted).child(index))
                 .into_any_element()
         };
@@ -2767,6 +3132,15 @@ impl Render for App {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((column, from, width)) = this.resizing {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.settings.col_widths[column] = (width + from - f32::from(event.position.x)).clamp(40., 400.) as u32;
+                    } else {
+                        this.resizing = None;
+                        this.save_settings();
+                    }
+                    cx.notify();
+                }
                 if this.band.is_some() {
                     if event.pressed_button == Some(MouseButton::Left) {
                         this.move_band(event.position);
@@ -2779,6 +3153,9 @@ impl Render for App {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 this.row_pressed = false;
+                if this.resizing.take().is_some() {
+                    this.save_settings();
+                }
                 BAND_ACTIVE.store(false, Ordering::SeqCst);
                 if let Some(band) = this.band.take() {
                     // 움직이지 않고 떼면 줄을 한 번 누른 것이다(이름 칸이 아닌 곳도 탐색기처럼 선택된다).
@@ -2819,6 +3196,7 @@ impl Render for App {
             .when_some(settings_overlay, |d, p| d.child(p))
             .when_some(search_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
+            .when_some(zip_dialog, |d, p| d.child(p))
     }
 }
 
@@ -2909,12 +3287,16 @@ fn main() {
                         open_menu: None,
                         typeahead: (String::new(), std::time::Instant::now()),
                         band: None,
+                        resizing: None,
+                        session_saved: String::new(),
+                        free: (PathBuf::new(), None, std::time::Instant::now()),
                         row_pressed: false,
                         on_name_text: false,
                         suppress_click: false,
                         menu_closed: None,
                         ctx_scene: 0,
                         context_menu: None,
+                        shell_prepared: None,
                         context_blank: false,
                         path_popup: None,
                         popup_closed: None,
@@ -2973,6 +3355,9 @@ fn main() {
                     app.apply_theme();
                     let n = app.settings.panel_count;
                     app.set_panel_count(n);
+                    if app.settings.start_in == "last" {
+                        app.restore_session();
+                    }
                     if app.settings.tray {
                         app.tray_rx = Some(tray::start());
                     }
@@ -3047,8 +3432,28 @@ fn set_autostart(on: bool) {
 
 #[cfg(test)]
 mod sort_tests {
+    use super::{nearest_in_next_row, zip_stem};
     // `use super::*`는 gpui의 `test` 매크로까지 들여온다.
     use super::{sort_entries, sort_mark, toggled_sort, Entry};
+
+    #[test]
+    fn a_new_zip_is_named_after_the_one_item_or_the_folder() {
+        let folder = std::path::Path::new(r"C:\work\resale-radar");
+        assert_eq!(zip_stem(None, folder), "resale-radar");
+        assert_eq!(zip_stem(Some(("v1.2", true)), folder), "v1.2");
+        assert_eq!(zip_stem(Some(("a.tar.gz", false)), folder), "a.tar");
+        assert_eq!(zip_stem(Some((".env", false)), folder), ".env");
+        assert_eq!(zip_stem(None, std::path::Path::new(r"D:\")), "D");
+    }
+
+    #[test]
+    fn grid_up_and_down_go_to_the_closest_tile_of_the_next_row() {
+        let places = [(0., 0.), (100., 0.), (200., 0.), (0., 80.), (100., 80.)];
+        assert_eq!(nearest_in_next_row(&places, (100., 0.), true), Some(4));
+        assert_eq!(nearest_in_next_row(&places, (200., 0.), true), Some(4));
+        assert_eq!(nearest_in_next_row(&places, (100., 80.), false), Some(1));
+        assert_eq!(nearest_in_next_row(&places, (0., 80.), true), None);
+    }
 
     #[test]
     fn numbers_in_names_sort_by_value() {
@@ -3081,14 +3486,15 @@ mod sort_tests {
 
 #[cfg(test)]
 mod column_tests {
-    use super::{columns, fmt_local, Columns};
+    use super::{Widths, columns, fmt_local, Columns};
 
+    const STD: Widths = Widths { date: 104., kind: 88., size: 68. };
     const ALL: Columns = Columns { date: true, kind: true, size: true };
 
     #[test]
     fn narrow_panels_drop_type_then_date_then_size() {
         let shown = |width| {
-            let c = columns(width, ALL);
+            let c = columns(width, ALL, STD);
             (c.date, c.kind, c.size)
         };
         assert_eq!(shown(470.), (true, true, true));
@@ -3099,9 +3505,9 @@ mod column_tests {
 
     #[test]
     fn a_column_switched_off_leaves_room_for_the_others() {
-        let c = columns(313., Columns { size: false, ..ALL });
+        let c = columns(313., Columns { size: false, ..ALL }, STD);
         assert_eq!((c.date, c.kind, c.size), (true, false, false));
-        let c = columns(470., Columns { date: false, ..ALL });
+        let c = columns(470., Columns { date: false, ..ALL }, STD);
         assert_eq!((c.date, c.kind, c.size), (false, true, true));
     }
 

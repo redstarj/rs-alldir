@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir-gpui"
-version = "0.21.3"
+version = "0.21.4"
 edition = "2021"
 
 # 0.17.1의 업데이트는 `rs-alldir.exe`가 든 압축만 설치한다.
@@ -58,6 +58,9 @@ windows = { version = "0.61", features = [
     "Win32_System_Time",
     "Win32_Graphics_Gdi",
 ] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [profile.release]
 strip = true

@@ -182,6 +182,7 @@ pub const MENUS: &[MenuDef] = &[
             ("되돌리기 (Ctrl+Z)", "undo"),
             ("", ""),
             ("zip으로 압축", "zip_create"),
+            ("R.S AllDir로 압축하기…", "zip_create_named"),
             ("여기에 압축 풀기", "zip_extract"),
             ("이름 폴더에 압축 풀기", "zip_extract_folder"),
             ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
@@ -269,6 +270,7 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("반대 패널로 복사 (F5)", "copy_other"),
     ("반대 패널로 이동 (F6)", "move_other"),
     ("zip으로 압축", "zip_create"),
+    ("R.S AllDir로 압축하기…", "zip_create_named"),
     ("여기에 압축 풀기", "zip_extract"),
     ("이름 폴더에 압축 풀기", "zip_extract_folder"),
     ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
@@ -288,7 +290,7 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
 
 /// 추천 간소 구성: 자주 쓰는 것만, 자체 기능과 Windows 기능을 함께. "-"는 구분선.
 pub const SIMPLE_LAYOUT: &[&str] = &[
-    "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "zip_extract", "-", "copy_path", "fav_add", "-",
+    "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "zip_create_named", "zip_extract", "-", "copy_path", "fav_add", "-",
     "shell_verb_link", "shell_verb_print", "shell_verb_runas", "properties", "shell_menu",
 ];
 
@@ -311,7 +313,7 @@ pub fn context_group(id: &str) -> u8 {
     match id {
         "open" | "edit" => 0,
         "copy" | "cut" | "paste" | "copy_other" | "move_other" => 1,
-        "zip_create" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => 2,
+        "zip_create" | "zip_create_named" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => 2,
         "fav_add" | "reveal" | "copy_path" => 3,
         "new_folder" | "rename" | "batch_rename" | "undo" | "delete" => 4,
         _ => 5,

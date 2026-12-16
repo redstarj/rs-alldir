@@ -407,7 +407,7 @@ impl App {
                 let language = lang::Lang::parse(&s.language);
                 let languages = ["ko", "en", "ja", "zh"]
                     .map(|code| pick(lang::Lang::parse(code).name(), lang::Lang::parse(code) == language, format!("language={code}")));
-                let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
+                let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더")), ("last", tx("마지막으로 연 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
                 vec![
                     card(&t, lang::t("settings.language"), vec![row(&t, "Language", "", choices(&t, languages.to_vec(), cx))]),
                     card(&t, tx("시작"), vec![row(&t, tx("처음 열 곳"), tx("프로그램을 켤 때와 새 패널이 처음 보여 줄 곳"), choices(&t, starts.to_vec(), cx))]),
@@ -758,7 +758,9 @@ impl App {
     pub(crate) fn ordered_context_items(&self) -> Vec<(&'static str, &'static str)> {
         let mut items = theme::CONTEXT_ITEMS.to_vec();
         if !self.settings.context_order.is_empty() {
-            items.sort_by_key(|(_, id)| self.settings.context_order.iter().position(|x| x == id).unwrap_or(usize::MAX));
+            // 저장해 둔 순서에 없는 새 항목은 짝이 되는 항목 바로 뒤에 둔다.
+            let place = |id: &str| self.settings.context_order.iter().position(|x| x == id);
+            items.sort_by_key(|(_, id)| place(id).or_else(|| (*id == "zip_create_named").then(|| place("zip_create")).flatten()).unwrap_or(usize::MAX));
         }
         items.sort_by_key(|(_, id)| *id == "shell_menu");
         items

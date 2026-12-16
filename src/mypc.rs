@@ -70,6 +70,49 @@ pub fn drive_roots() -> Vec<String> {
     }
 }
 
+/// 이 PC에 꽂힌 드라이브의 경로인지(네트워크 드라이브와 `\\서버` 경로는 아니다).
+pub fn is_local(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let text = path.to_string_lossy();
+        let mut chars = text.chars();
+        let (Some(letter), Some(':')) = (chars.next(), chars.next()) else { return false };
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        // SAFETY: 0으로 끝나는 문자열이다. 2 이동식, 3 고정, 6 램 디스크.
+        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+/// 그 경로가 있는 로컬 드라이브의 남은 용량. 네트워크는 묻다가 멈출 수 있어 None.
+pub fn free_space(path: &Path) -> Option<u64> {
+    if !is_local(path) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let root: Vec<u16> = format!("{}\\", path.to_string_lossy().chars().take(2).collect::<String>()).encode_utf16().chain([0]).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: 세 출력 자리는 모두 u64다.
+        (unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(windows)]
 fn drives() -> Vec<(PathBuf, Item)> {
     #[link(name = "kernel32")]

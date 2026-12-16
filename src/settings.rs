@@ -23,6 +23,8 @@ pub struct Settings {
     pub col_date: bool,
     pub col_type: bool,
     pub col_size: bool,
+    /// 날짜·유형·크기 칸의 너비.
+    pub col_widths: [u32; 3],
     pub sort: String,
     pub view: String,
     pub ntfs_index: bool,
@@ -74,6 +76,7 @@ impl Default for Settings {
             col_date: true,
             col_type: true,
             col_size: true,
+            col_widths: [104, 88, 68],
             sort: "name".into(),
             view: "list".into(),
             ntfs_index: false,
@@ -239,6 +242,7 @@ impl Settings {
         line("col_date", bool_text(self.col_date));
         line("col_type", bool_text(self.col_type));
         line("col_size", bool_text(self.col_size));
+        line("col_widths", &self.col_widths.map(|w| w.to_string()).join(","));
         line("sort", &self.sort);
         line("view", &self.view);
         line("ntfs_index", bool_text(self.ntfs_index));
@@ -375,6 +379,13 @@ impl Settings {
                 "col_date" => set_bool(&mut s.col_date, value),
                 "col_type" => set_bool(&mut s.col_type, value),
                 "col_size" => set_bool(&mut s.col_size, value),
+                "col_widths" => {
+                    for (slot, part) in s.col_widths.iter_mut().zip(value.split(',')) {
+                        if let Ok(w) = part.trim().parse::<u32>() {
+                            *slot = w.clamp(40, 400);
+                        }
+                    }
+                }
                 "sort" if !value.is_empty() => s.sort = value.into(),
                 "view" if !value.is_empty() => s.view = value.into(),
                 "ntfs_index" => set_bool(&mut s.ntfs_index, value),
@@ -403,7 +414,7 @@ impl Settings {
                         s.font_size = n.clamp(10, 20);
                     }
                 }
-                "start_in" if matches!(value, "pc" | "home") => s.start_in = value.into(),
+                "start_in" if matches!(value, "pc" | "home" | "last") => s.start_in = value.into(),
                 "accent" if value.is_empty() || crate::theme::parse_hex(value).is_some() => s.accent = value.into(),
                 _ => {}
             }
@@ -437,6 +448,7 @@ mod tests {
             col_date: false,
             col_type: false,
             col_size: false,
+            col_widths: [120, 90, 70],
             sort: "modified".into(),
             view: "grid".into(),
             ntfs_index: false,

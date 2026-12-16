@@ -66,6 +66,24 @@ pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
     places
 }
 
+/// 여기에 파일을 끌어다 놓으면 `dest` 폴더로 들어간다. 패널 전체보다 먼저 받는다.
+fn drop_target(d: Stateful<Div>, t: &Theme, dest: PathBuf, cx: &mut Context<App>) -> Stateful<Div> {
+    let (over_bg, over_line) = (t.hover_bg, t.accent);
+    let outside = dest.clone();
+    d.drag_over::<DragPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
+        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
+        .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
+            cx.stop_propagation();
+            this.drop_internal(drag.paths.clone(), dest.clone(), window.modifiers());
+            cx.notify();
+        }))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            cx.stop_propagation();
+            this.transfer(paths.paths().to_vec(), outside.clone(), false);
+            cx.notify();
+        }))
+}
+
 fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let panel = &app.panels[idx];
@@ -110,6 +128,17 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
                     this.panels[idx].tab = ti;
                     let (h, s) = (this.show_hidden(), this.sort());
                     this.panels[idx].reload(h, &s);
+                    cx.notify();
+                }))
+                .map(|d| {
+                    if tab.archive_inner.is_some() || crate::mypc::is(&tab.path) { d } else { drop_target(d, t, tab.path.clone(), cx) }
+                })
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.active = idx;
+                    if this.panels[idx].tabs.len() > 1 {
+                        this.close_tab(idx, ti);
+                    }
                     cx.notify();
                 }))
                 .child(icon(winicons::Kind::Folder, 16.))
@@ -264,6 +293,7 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
                 }
                 for (n, (name, target)) in all.into_iter().enumerate().skip(skipped) {
                     let last = n + 1 == panel_crumb_count(panel);
+                    let folder = (!crate::mypc::is(&target)).then(|| target.clone());
                     bar = bar.child(
                         div()
                             .id(("crumb", idx * 1000 + n))
@@ -273,6 +303,10 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
                             .cursor_pointer()
                             .when(last, |d| d.font_weight(FontWeight::BOLD))
                             .hover(move |s| s.bg(hover))
+                            .map(|d| match folder {
+                                Some(folder) => drop_target(d, t, folder, cx),
+                                None => d,
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // 빈 곳 누름(주소 고치기)으로 넘어가지 않게 한다.
                                 cx.stop_propagation();
@@ -426,11 +460,28 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
     )
 }
 
+/// 칸 왼쪽 가장자리의 손잡이. 왼쪽으로 끌면 그 칸이 넓어진다.
+fn grip(idx: usize, column: usize, width: f32, cx: &mut Context<App>) -> impl IntoElement {
+    div()
+        .id(("grip", idx * 10 + column))
+        .absolute()
+        .left(px(-8.))
+        .top(px(0.))
+        .w(px(8.))
+        .h_full()
+        .cursor_col_resize()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.resizing = Some((column, f32::from(event.position.x), width));
+        }))
+}
+
 /// 열 머리글: 누르면 그 기준으로 정렬, 다시 누르면 반대 순서.
 fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let sort = app.panels[idx].effective_sort(&app.settings.sort).to_string();
-    let shown = columns(app.panel_width, app.wanted_columns());
+    let w = Widths::of(app.settings.col_widths);
+    let shown = columns(app.panel_width, app.wanted_columns(), w);
     let head = |key: &'static str, id: &'static str, label: &'static str, cx: &mut Context<App>| {
         let mark = sort_mark(&sort, key);
         div()
@@ -459,9 +510,9 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
             .px(px(7.))
             .text_size(px(12.5))
             .child(div().flex_1().flex().child(plain(tx("이름"))))
-            .when(shown.date, |d| d.child(div().w(px(DATE_WIDTH)).child(plain(tx("사용 가능")))))
-            .when(shown.kind, |d| d.child(div().w(px(TYPE_WIDTH)).child(plain(tx("종류")))))
-            .when(shown.size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(plain(tx("전체 크기")))));
+            .when(shown.date, |d| d.child(div().w(px(w.date)).child(plain(tx("사용 가능")))))
+            .when(shown.kind, |d| d.child(div().w(px(w.kind)).child(plain(tx("종류")))))
+            .when(shown.size, |d| d.child(div().w(px(w.size)).flex().justify_end().child(plain(tx("전체 크기")))));
     }
     div()
         .flex()
@@ -471,9 +522,18 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
         .px(px(7.))
         .text_size(px(12.5))
         .child(div().flex_1().flex().child(head("name", "colname", tx("이름"), cx)))
-        .when(shown.date, |d| d.child(div().w(px(DATE_WIDTH)).child(head("date", "coldate", tx("수정한 날짜"), cx))))
-        .when(shown.kind, |d| d.child(div().w(px(TYPE_WIDTH)).child(head("ext", "colkind", tx("유형"), cx))))
-        .when(shown.size, |d| d.child(div().w(px(SIZE_WIDTH)).flex().justify_end().child(head("size", "colsize", tx("크기"), cx))))
+        .when(shown.date, |d| {
+            let cell = head("date", "coldate", tx("수정한 날짜"), cx);
+            d.child(div().relative().w(px(w.date)).child(grip(idx, 0, w.date, cx)).child(cell))
+        })
+        .when(shown.kind, |d| {
+            let cell = head("ext", "colkind", tx("유형"), cx);
+            d.child(div().relative().w(px(w.kind)).child(grip(idx, 1, w.kind, cx)).child(cell))
+        })
+        .when(shown.size, |d| {
+            let cell = head("size", "colsize", tx("크기"), cx);
+            d.child(div().relative().w(px(w.size)).flex().justify_end().child(grip(idx, 2, w.size, cx)).child(cell))
+        })
 }
 
 pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
@@ -482,6 +542,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let simple = app.settings.view == "simple";
     let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
     let scroll = app.panels[idx].scroll.clone();
+    let grid_scroll = app.panels[idx].grid_scroll.clone();
     let list: AnyElement = if app.panels[idx].is_mypc() {
         // 내 PC는 줄이 적다. 전부 그리고, 폴더 / 장치 및 드라이브 / 네트워크 위치로 묶어 제목을 단다.
         let rows = app.rows(idx, 0..count, cx);
@@ -515,7 +576,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_col().children(children).into_any_element()
     } else if grid {
         let rows = app.rows(idx, 0..count, cx);
-        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_row().flex_wrap().content_start().children(rows).into_any_element()
+        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_row().flex_wrap().content_start().track_scroll(&grid_scroll).children(rows).into_any_element()
     } else {
         // 보이는 줄만 만든다.
         uniform_list(("list", idx), count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.rows(idx, range, cx)))
@@ -543,18 +604,11 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .border_color(if is_active { t.selected_bg } else { t.border })
         .bg(t.panel_bg)
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
-            // 탐색기처럼: 같은 드라이브면 이동, 다른 드라이브면 복사. Ctrl은 복사, Shift는 이동.
-            // 두 번 눌러 연 그 누름에서 시작한 끌기는 놓아도 옮기지 않는다.
-            if this.opened_by_press || drag.paths.is_empty() || this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
+            if this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
                 return;
             }
             let dest = this.panels[idx].path().clone();
-            if drag.paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
-                return;
-            }
-            let mods = window.modifiers();
-            let same_drive = drag.paths[0].components().next() == dest.components().next();
-            this.transfer(drag.paths.clone(), dest, !mods.control && (mods.shift || same_drive));
+            this.drop_internal(drag.paths.clone(), dest, window.modifiers());
             cx.notify();
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
@@ -601,6 +655,35 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
 }
 
 impl App {
+    /// 패널의 `ti`번째 탭을 닫는다. 보고 있던 탭은 그대로 보인다.
+    fn close_tab(&mut self, idx: usize, ti: usize) {
+        let (h, s) = (self.show_hidden(), self.sort());
+        let panel = &mut self.panels[idx];
+        panel.tabs.remove(ti);
+        let was_current = panel.tab == ti;
+        if panel.tab > ti {
+            panel.tab -= 1;
+        }
+        panel.tab = panel.tab.min(panel.tabs.len() - 1);
+        if was_current {
+            panel.reload(h, &s);
+        }
+    }
+
+    /// 앱 안에서 끌어다 놓기. 탐색기처럼 같은 드라이브면 이동, 다른 드라이브면 복사, Ctrl은 복사, Shift는 이동.
+    fn drop_internal(&mut self, paths: Vec<PathBuf>, dest: PathBuf, mods: Modifiers) {
+        // 두 번 눌러 연 그 누름에서 시작한 끌기는 놓아도 옮기지 않는다.
+        if self.opened_by_press || paths.is_empty() {
+            return;
+        }
+        // 자기 자신 위에 놓았거나 이미 그 폴더에 있으면 할 일이 없다.
+        if paths.contains(&dest) || paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
+            return;
+        }
+        let same_drive = paths[0].components().next() == dest.components().next();
+        self.transfer(paths, dest, !mods.control && (mods.shift || same_drive));
+    }
+
     pub(crate) fn go_to_place(&mut self, idx: usize, path: PathBuf) {
         self.active = idx;
         self.cancel_input();
@@ -620,7 +703,8 @@ impl App {
         let (tile_w, tile_icon, thumb_w, thumb_h) = self.settings.tile();
         let is_active = self.active == idx;
         let t = self.theme.clone();
-        let mut shown = columns(self.panel_width, self.wanted_columns());
+        let w = Widths::of(self.settings.col_widths);
+        let mut shown = columns(self.panel_width, self.wanted_columns(), w);
         if self.settings.view == "simple" {
             // 간단히: 이름만 보인다.
             shown = Columns { date: false, kind: false, size: false };
@@ -629,8 +713,10 @@ impl App {
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
         let mut rows = Vec::with_capacity(range.len());
+        let folder = self.panels[idx].archive_inner().is_none().then(|| self.panels[idx].path().clone());
         for item in range {
             if item < offset {
+                let up = folder.as_ref().and_then(|f| f.parent()).map(PathBuf::from);
                 rows.push(
                     div()
                         .id(("parent", idx))
@@ -648,6 +734,10 @@ impl App {
                             this.panels[idx].go_up(h, &s);
                             cx.notify();
                         }))
+                        .map(|d| match up {
+                            Some(up) => drop_target(d, &t, up, cx),
+                            None => d,
+                        })
                         .child(icon(winicons::Kind::Folder, 18.))
                         .child("..")
                         .into_any_element(),
@@ -700,6 +790,8 @@ impl App {
                 },
                 None => entry.name.clone(),
             };
+            let middle = (entry.is_dir && self.panels[idx].archive_inner().is_none()).then(|| full.clone());
+            let drop_into = (entry.is_dir && folder.is_some()).then(|| full.clone());
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let pressed = full.clone();
             let drag = DragPaths {
@@ -732,15 +824,29 @@ impl App {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(
+                    // 아이콘 보기에서는 칸 폭 안에서 가운데에 두고, 넘치면 줄인다.
+                    .when(grid, |d| d.w_full().justify_center())
+                    .child({
+                        let room = if grid {
+                            tile_w - 18.
+                        } else {
+                            let cells = [(shown.date, w.date), (shown.kind, w.kind), (shown.size, w.size)];
+                            self.panel_width - 64. - cells.iter().filter(|c| c.0).map(|c| c.1 + 8.).sum::<f32>()
+                        };
+                        let full_name = tip::overflows(&shown_name, crate::settings::font_px(), room).then(|| SharedString::from(shown_name.clone()));
+                        let (bg, fg, border) = (t.menu_bg, t.text, t.border);
                         div()
+                            .id(("name", idx * 10_000_000 + i))
                             .min_w(px(0.))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
-                            .child(shown_name.clone()),
-                    )
+                            .when_some(full_name, |d, text| {
+                                d.tooltip(move |_, cx| cx.new(|_| tip::Tip { text: text.clone(), bg, fg, border }).into())
+                            })
+                            .child(shown_name.clone())
+                    })
                     .into_any_element()
             };
             let has_thumb = thumb.is_some();
@@ -776,7 +882,7 @@ impl App {
                         // 줄의 나머지 어디서든 끌면 탐색기처럼 네모로 여러 줄을 고른다. 그냥 누르면 그 줄을 고른다.
                         let blank = !std::mem::take(&mut this.on_name_text);
                         this.suppress_click = false;
-                        if blank && !grid && !renaming && !(event.click_count >= 2 && this.last_press.as_ref() == Some(&pressed)) {
+                        if blank && !renaming && !(event.click_count >= 2 && this.last_press.as_ref() == Some(&pressed)) {
                             this.row_pressed = false;
                             this.last_press = Some(pressed.clone());
                             this.opened_by_press = false;
@@ -825,7 +931,32 @@ impl App {
                         cx.new(|_| info.clone())
                     }
                 })
-                .when_some(thumb, |d, tp| d.child(img(tp).w(px(thumb_w)).h(px(thumb_h))))
+                .when_some(middle, |d, folder| {
+                    d.on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        // 가운데 버튼: 폴더를 새 탭에 열되 지금 탭에 머문다(브라우저처럼).
+                        cx.stop_propagation();
+                        this.panels[idx].tabs.push(Tab { path: folder.clone(), archive_inner: None, back: vec![], fwd: vec![] });
+                        this.status = tx("새 탭에 열었습니다").into();
+                        cx.notify();
+                    }))
+                })
+                .map(|d| match drop_into {
+                    Some(dest) => drop_target(d, &t, dest, cx),
+                    None => d,
+                })
+                // 그림 미리보기도 아이콘처럼 잡고 끌면 파일 끌기다.
+                .when_some(thumb, |d, tp| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .w(px(thumb_w))
+                            .h(px(thumb_h))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
+                            .child(img(tp).w(px(thumb_w)).h(px(thumb_h))),
+                    )
+                })
                 .when(!has_thumb, |d| {
                     d.child(
                         div()
@@ -837,9 +968,9 @@ impl App {
                 .child(name)
                 .when(!grid, |d| {
                     let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
-                    d.when(shown.date, |d| d.child(cell(DATE_WIDTH).child(date_text)))
-                        .when(shown.kind, |d| d.child(cell(TYPE_WIDTH).child(kind_text)))
-                        .when(shown.size, |d| d.child(cell(SIZE_WIDTH).flex().justify_end().child(size_text)))
+                    d.when(shown.date, |d| d.child(cell(w.date).child(date_text)))
+                        .when(shown.kind, |d| d.child(cell(w.kind).child(kind_text)))
+                        .when(shown.size, |d| d.child(cell(w.size).flex().justify_end().child(size_text)))
                 });
             rows.push(row.into_any_element());
         }

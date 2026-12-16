@@ -41,6 +41,11 @@ pub enum Request {
     Menu { paths: Vec<PathBuf>, background: bool, own: Vec<OwnItem> },
     /// 셸 확장을 미리 읽어 둔다. 처음 Windows 메뉴를 열 때의 긴 지연을 줄이려고 시작할 때 한 번 보낸다.
     Warm(PathBuf),
+    /// 우클릭 메뉴를 띄우지 않고 미리 만들어 둔다. 셸이 항목을 채우는 데 1초 가까이 걸려서,
+    /// 앱의 메뉴가 열릴 때 보내 두면 "Windows 메뉴 더 보기"를 고를 때 바로 뜬다.
+    Prepare { paths: Vec<PathBuf>, background: bool },
+    /// 미리 만든 메뉴를 버린다 (앱의 메뉴를 그냥 닫았을 때).
+    Discard,
     /// 속성 창.
     Properties(Vec<PathBuf>),
     /// 셸 명령 하나(`print`, `link`, `runas`, `pintohome` 등)를 그 파일들에 실행한다.
@@ -121,6 +126,14 @@ impl Shell {
         self.send(Request::Menu { paths, background, own });
     }
 
+    pub fn prepare(&self, paths: Vec<PathBuf>, background: bool) {
+        self.send(Request::Prepare { paths, background });
+    }
+
+    pub fn discard_prepared(&self) {
+        self.send(Request::Discard);
+    }
+
     pub fn properties(&self, paths: Vec<PathBuf>) {
         self.send(Request::Properties(paths));
     }
@@ -140,6 +153,12 @@ impl Shell {
     pub fn reveal(&self, path: PathBuf) {
         self.send(Request::Reveal(path));
     }
+}
+
+/// 뒤에 새 준비나 버리기가 이미 와 있으면 그 준비는 건너뛴다 (우클릭을 연달아 한 경우).
+fn superseded(request: &Request, later: &[Request]) -> bool {
+    matches!(request, Request::Prepare { .. })
+        && later.iter().any(|r| matches!(r, Request::Prepare { .. } | Request::Discard))
 }
 
 /// 커서가 그 창(자식 창 포함) 위에 있는지.
@@ -213,7 +232,7 @@ mod sys {
         CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
         DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW, InsertMenuW, PostMessageW,
         RegisterClassExW, SetForegroundWindow, TrackPopupMenuEx, TranslateMessage, WindowFromPoint,
-        GA_ROOT, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL,
+        GA_ROOT, HMENU, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL,
         TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_DRAWITEM, WM_INITMENUPOPUP,
         WM_LBUTTONUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSEXW, WS_POPUP,
     };
@@ -311,7 +330,12 @@ mod sys {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            while let Ok(request) = inbox.try_recv() {
+            let mut pending: Vec<Request> = inbox.try_iter().collect();
+            while !pending.is_empty() {
+                let request = pending.remove(0);
+                if super::superseded(&request, &pending) {
+                    continue;
+                }
                 let event = match handle(hwnd, &request) {
                     Ok(event) => event,
                     Err(e) => Some(Event::Failed(e.message())),
@@ -320,6 +344,7 @@ mod sys {
                     let _ = outbox.send(event);
                     wake();
                 }
+                pending.extend(inbox.try_iter());
             }
         }
     }
@@ -381,6 +406,39 @@ mod sys {
             let folder: IShellFolder = SHGetDesktopFolder()?.BindToObject(pidl.0, None)?;
             folder.CreateViewObject(hwnd)
         }
+    }
+
+    /// 항목을 채워 둔 셸 메뉴.
+    struct Built {
+        menu: IContextMenu,
+        popup: HMENU,
+    }
+
+    impl Built {
+        fn new(hwnd: HWND, paths: &[PathBuf], background: bool) -> windows::core::Result<Built> {
+            let menu = match paths.first() {
+                Some(dir) if background => background_menu(hwnd, dir)?,
+                _ => items_menu(hwnd, paths)?,
+            };
+            // SAFETY: 만든 메뉴는 `Drop`이 없앤다.
+            let built = Built { popup: unsafe { CreatePopupMenu()? }, menu };
+            unsafe {
+                built.menu.QueryContextMenu(built.popup, 0, 1, 0x7FFF, CMF_NORMAL | CMF_CANRENAME).ok()?;
+            }
+            Ok(built)
+        }
+    }
+
+    impl Drop for Built {
+        fn drop(&mut self) {
+            // SAFETY: `new`에서 만든 메뉴를 한 번만 없앤다.
+            let _ = unsafe { DestroyMenu(self.popup) };
+        }
+    }
+
+    thread_local! {
+        /// 미리 만들어 둔 메뉴와 그 대상.
+        static PREPARED: RefCell<Option<(Vec<PathBuf>, bool, Built)>> = const { RefCell::new(None) };
     }
 
     fn window_under_cursor_is(hwnd: HWND) -> bool {
@@ -525,15 +583,15 @@ mod sys {
         background: bool,
         own: &[OwnItem],
     ) -> windows::core::Result<Option<Event>> {
-        let menu = match paths.first() {
-            Some(dir) if background => background_menu(hwnd, dir)?,
-            _ => items_menu(hwnd, paths)?,
+        // 같은 대상으로 미리 만든 것이 있으면 그것을 쓴다.
+        let built = match PREPARED.take() {
+            Some((p, b, built)) if p == paths && b == background => built,
+            _ => Built::new(hwnd, paths, background)?,
         };
-        // SAFETY: 메뉴는 이 함수에서 만들고 없앤다.
+        let (menu, popup) = (built.menu.clone(), built.popup);
+        // SAFETY: 메뉴는 `built`가 이 함수 끝까지 살려 둔다.
         unsafe {
-            let popup = CreatePopupMenu()?;
             let shown = (|| {
-                menu.QueryContextMenu(popup, 0, 1, 0x7FFF, CMF_NORMAL | CMF_CANRENAME).ok()?;
                 // 통합 메뉴: 자체 기능을 맨 위에, 구분선 아래에 Windows 셸 항목.
                 if !own.is_empty() {
                     let _ = InsertMenuW(popup, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
@@ -593,7 +651,6 @@ mod sys {
                 Ok(Some(Event::Changed))
             })();
             OPEN_MENU.with(|m| *m.borrow_mut() = None);
-            let _ = DestroyMenu(popup);
             shown
         }
     }
@@ -660,6 +717,12 @@ mod sys {
                     }
                 }
             }
+            Request::Prepare { paths, background } => {
+                // 만들지 못해도 조용히 넘어간다: 메뉴를 열 때 다시 만들고 그때 알린다.
+                let built = Built::new(hwnd, paths, *background).ok();
+                PREPARED.set(built.map(|b| (paths.clone(), *background, b)));
+            }
+            Request::Discard => PREPARED.set(None),
             Request::Properties(paths) => run_verb(hwnd, paths, "properties")?,
             Request::Verb(paths, verb) => {
                 run_verb(hwnd, paths, verb)?;
@@ -744,6 +807,17 @@ mod sys {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_latest_prepared_menu_is_built() {
+        let prepare = || Request::Prepare { paths: vec![PathBuf::from("a")], background: false };
+        let menu = Request::Menu { paths: vec![PathBuf::from("a")], background: false, own: vec![] };
+        assert!(superseded(&prepare(), &[prepare()]));
+        assert!(superseded(&prepare(), &[Request::Discard]));
+        // 바로 고른 메뉴는 준비한 것을 그대로 쓴다.
+        assert!(!superseded(&prepare(), &[menu.clone()]));
+        assert!(!superseded(&menu, &[Request::Discard]));
+    }
 
     #[test]
     #[ignore = "Windows 셸을 실제로 부른다: 직접 실행"]

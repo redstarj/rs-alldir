@@ -1,8 +1,8 @@
 //! 실행취소 스택: 이름변경·이동·복사·삭제(휴지통)를 되돌린다.
 //!
 //! 0.17 `app/transfer.rs`의 `Undo`를 독립 모듈로 옮겼다. 차이점:
-//! - 휴지통으로 보낸 것은 여기서 복원하지 않는다. [`UndoEntry::restorable`]이 `false`이고,
-//!   되돌리기를 시도하면 [`UndoReport::not_restorable`]로 표시해 돌려준다(휴지통에서 직접 복원).
+//! - 휴지통으로 보낸 것은 이 모듈이 아니라 앱이 [`UndoStack::pop`]으로 꺼내 `ops::restore`로 되돌린다.
+//!   이 모듈의 [`UndoStack::undo`]는 [`UndoReport::not_restorable`]로 표시만 한다.
 //! - 복사 되돌리기(복사본 지우기)는 기본이 영구 삭제다. 휴지통으로 보내려면
 //!   [`UndoStack::undo_with`]에 지우는 함수를 넘긴다(예: `|p| fs_ops::delete_trash(p)`).
 

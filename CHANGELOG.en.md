@@ -2,6 +2,23 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.4 (2026-12-16)
+
+New
+- "Compress to name.zip" creates the zip right away without asking. One item gives its own name, several give the current folder name. Use "Compress with R.S AllDir…" to type a name (custom menu profiles need it added in Settings)
+- Drag files onto a folder, a tab, a part of the address or ".." to move or copy them
+- Arrow keys and rubber-band selection work in icon views
+- Ctrl+↑↓ (move without changing the selection) and Ctrl+Space, the Menu key and Shift+F10, middle click (folder opens in a new tab, tab closes)
+- Drag the left edge of the date, type or size column to resize it
+- "Last opened folder" as a start location in Settings
+- Selected size and free space in the status bar; a tooltip for cut-off names
+- New Word, Excel, PowerPoint, Hangul and zip files from the empty-area menu (installed formats only)
+- Program icon
+
+Fixed
+- "More Windows options" appears faster: the menu is prepared in the background on right-click, so it opens at once when picked about a second later (about a third faster when picked immediately). Opening it from the File menu, on network drives, or with more than 32 items selected is unchanged
+- Long names overflowed their tile in icon views
+
 ## 0.21.3 (2026-12-16)
 
 New
