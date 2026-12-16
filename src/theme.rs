@@ -282,6 +282,26 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("Windows 메뉴 더 보기", "shell_menu"),
 ];
 
+/// 추천 간소 구성: 자주 쓰는 것만, 자체 기능과 Windows 기능을 함께. "-"는 구분선.
+pub const SIMPLE_LAYOUT: &[&str] = &[
+    "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "zip_extract", "-", "copy_path", "fav_add", "-",
+    "shell_verb_link", "shell_verb_print", "shell_verb_runas", "properties", "shell_menu",
+];
+
+/// 커스텀 메뉴에서만 넣을 수 있는 항목: Windows 셸 기능과 자주 쓰는 명령.
+pub const EXTRA_ITEMS: &[(&str, &str)] = &[
+    ("바로 가기 만들기", "shell_verb_link"),
+    ("인쇄", "shell_verb_print"),
+    ("관리자 권한으로 실행", "shell_verb_runas"),
+    ("빠른 실행에 고정", "shell_verb_pintohome"),
+    ("시작 화면에 고정", "shell_verb_pintostartscreen"),
+    ("탑재 (ISO·디스크 이미지)", "shell_verb_mount"),
+    ("새 텍스트 파일", "new_text"),
+    ("터미널 열기", "terminal"),
+    ("새로 고침", "refresh"),
+    ("모두 선택 (Ctrl+A)", "select_all"),
+];
+
 /// 바로 가기 메뉴 항목이 속한 묶음. 이웃한 두 항목의 묶음이 다르면 사이에 구분선을 긋는다.
 pub fn context_group(id: &str) -> u8 {
     match id {

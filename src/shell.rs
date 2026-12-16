@@ -39,8 +39,12 @@ pub enum Request {
     /// 탐색기의 우클릭 메뉴를 마우스 자리에 띄운다.
     /// `background`면 `paths[0]` 폴더 빈 곳의 메뉴이고, `own`은 맨 위에 얹을 자체 항목이다.
     Menu { paths: Vec<PathBuf>, background: bool, own: Vec<OwnItem> },
+    /// 셸 확장을 미리 읽어 둔다. 처음 Windows 메뉴를 열 때의 긴 지연을 줄이려고 시작할 때 한 번 보낸다.
+    Warm(PathBuf),
     /// 속성 창.
     Properties(Vec<PathBuf>),
+    /// 셸 명령 하나(`print`, `link`, `runas`, `pintohome` 등)를 그 파일들에 실행한다.
+    Verb(Vec<PathBuf>, &'static str),
     /// 연결 프로그램 선택 창.
     OpenWith(PathBuf),
     /// 탐색기를 열어 그 파일이 선택된 상태로 보여 준다.
@@ -119,6 +123,14 @@ impl Shell {
 
     pub fn properties(&self, paths: Vec<PathBuf>) {
         self.send(Request::Properties(paths));
+    }
+
+    pub fn warm(&self, dir: PathBuf) {
+        self.send(Request::Warm(dir));
+    }
+
+    pub fn verb(&self, paths: Vec<PathBuf>, verb: &'static str) {
+        self.send(Request::Verb(paths, verb));
     }
 
     pub fn open_with(&self, path: PathBuf) {
@@ -586,7 +598,9 @@ mod sys {
         }
     }
 
-    fn properties(hwnd: HWND, paths: &[PathBuf]) -> windows::core::Result<()> {
+    fn run_verb(hwnd: HWND, paths: &[PathBuf], verb: &str) -> windows::core::Result<()> {
+        let verb_a: Vec<u8> = verb.bytes().chain(Some(0)).collect();
+        let verb_w: Vec<u16> = verb.encode_utf16().chain(Some(0)).collect();
         let menu = items_menu(hwnd, paths)?;
         // SAFETY: 명령을 부르기 전에 메뉴를 한 번 채워야 한다.
         unsafe {
@@ -595,7 +609,7 @@ mod sys {
             let mut at = POINT::default();
             let _ = GetCursorPos(&mut at);
             let result = filled.and_then(|()| {
-                invoke(&menu, hwnd, PCSTR(b"properties\0".as_ptr()), w!("properties"), at)
+                invoke(&menu, hwnd, PCSTR(verb_a.as_ptr()), PCWSTR(verb_w.as_ptr()), at)
             });
             let _ = DestroyMenu(popup);
             result
@@ -635,7 +649,22 @@ mod sys {
             Request::Menu { paths, background, own } => {
                 return show_menu(hwnd, paths, *background, own)
             }
-            Request::Properties(paths) => properties(hwnd, paths)?,
+            Request::Warm(dir) => {
+                if let Ok(menu) = items_menu(hwnd, std::slice::from_ref(dir)) {
+                    // SAFETY: 메뉴는 여기서 만들고 바로 없앤다.
+                    unsafe {
+                        if let Ok(popup) = CreatePopupMenu() {
+                            let _ = menu.QueryContextMenu(popup, 0, 1, 0x7FFF, CMF_NORMAL | CMF_CANRENAME);
+                            let _ = DestroyMenu(popup);
+                        }
+                    }
+                }
+            }
+            Request::Properties(paths) => run_verb(hwnd, paths, "properties")?,
+            Request::Verb(paths, verb) => {
+                run_verb(hwnd, paths, verb)?;
+                return Ok(Some(Event::Changed));
+            }
             Request::OpenWith(path) => {
                 // rundll32는 뒤의 글자 전체를 경로로 읽으므로 따옴표를 붙이지 않는다.
                 start(

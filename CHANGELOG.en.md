@@ -2,6 +2,21 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.2 (2026-12-16)
+
+New
+- "This PC" is grouped into Folders / Devices and drives / Network locations, each item with the same icon as Explorer
+- Drag from empty space (beside a name, the date/type/size columns, or below the list) to select several rows with a rubber band. Dragging a file out starts only on the file name or icon, and clicking anywhere on a row selects or opens it
+- Context menu profiles: Default, Recommended (compact) and Custom 1-3. Custom lets you reorder items, add separators, and add Windows items (Create shortcut, Print, Run as administrator, Pin to Quick access, Pin to Start, Mount)
+- Font size setting (Small, Normal, Large, Extra large); the default text is a little smaller
+- Type-ahead (type the start of a name to jump to it), Alt+Left/Right/Up (back, forward, up) and Alt+Enter (properties), Home/End in search results
+- Name sorting compares numbers by value like Explorer (1, 2, ... 9, 10)
+
+Fixed
+- Only the window frame showed at startup and the content appeared later: reading the index cache and starting folder watching now happen in the background
+- A menu closes when you click elsewhere, and moving over another title switches menus while one is open. The dropdown opens right under its title
+- Removed the Graphics setting and the alternating row colors
+
 ## 0.21.1 (2026-12-16)
 
 New

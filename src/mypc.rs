@@ -21,6 +21,8 @@ pub struct Item {
     pub kind: String,
     pub total: u64,
     pub free: u64,
+    /// 묶음: 0 알려진 폴더, 1 장치 및 드라이브, 2 네트워크 위치.
+    pub group: u8,
 }
 
 /// 줄 하나가 드라이브(`C:\` 같은 뿌리)인지.
@@ -42,7 +44,7 @@ pub fn items() -> Vec<(PathBuf, Item)> {
     ] {
         let path = home.join(dir);
         if path.is_dir() {
-            out.push((path, Item { label: label.into(), kind: tx("시스템 폴더").into(), total: 0, free: 0 }));
+            out.push((path, Item { label: label.into(), kind: tx("시스템 폴더").into(), total: 0, free: 0, group: 0 }));
         }
     }
     out.extend(drives());
@@ -137,7 +139,7 @@ fn drives() -> Vec<(PathBuf, Item)> {
         let shown = if label.is_empty() { name.to_string() } else { label };
         let item = (
             PathBuf::from(format!("{letter}:\\")),
-            Item { label: format!("{shown} ({letter}:)"), kind: kind_text.into(), total, free },
+            Item { label: format!("{shown} ({letter}:)"), kind: kind_text.into(), total, free, group: if kind == DRIVE_REMOTE { 2 } else { 1 } },
         );
         if kind == DRIVE_REMOTE { network.push(item) } else { local.push(item) }
     }
@@ -147,7 +149,7 @@ fn drives() -> Vec<(PathBuf, Item)> {
 
 #[cfg(not(windows))]
 fn drives() -> Vec<(PathBuf, Item)> {
-    vec![(PathBuf::from("/"), Item { label: "/".into(), kind: "drive".into(), total: 0, free: 0 })]
+    vec![(PathBuf::from("/"), Item { label: "/".into(), kind: "drive".into(), total: 0, free: 0, group: 1 })]
 }
 
 #[cfg(test)]

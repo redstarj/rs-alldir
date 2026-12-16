@@ -173,8 +173,8 @@ impl SearchView {
         let parent = |f: &Found| f.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.results.sort_by(|a, b| {
             let order = match column {
-                Column::Name => name(a).cmp(&name(b)),
-                Column::Path => parent(a).cmp(&parent(b)).then_with(|| name(a).cmp(&name(b))),
+                Column::Name => crate::natural_cmp(&name(a), &name(b)),
+                Column::Path => crate::natural_cmp(&parent(a), &parent(b)).then_with(|| crate::natural_cmp(&name(a), &name(b))),
                 Column::Size => a.size.cmp(&b.size),
                 Column::Date => a.secs.cmp(&b.secs),
             };
@@ -495,13 +495,14 @@ impl Render for SearchView {
 
         div()
             .size_full()
+            .text_size(px(crate::settings::font_px()))
             .flex()
             .flex_col()
             .gap_2()
             .p_2()
             .bg(t.bg)
             .text_color(t.text)
-            .text_size(px(13.))
+            .text_size(px(crate::settings::font_px()))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let handled = match event.keystroke.key.as_str() {
                     "down" => {

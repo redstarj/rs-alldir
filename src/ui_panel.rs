@@ -39,7 +39,7 @@ fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool
         .justify_center()
         .rounded(px(6.))
         .font_family(winicons::FONT)
-        .text_size(px(15.))
+        .text_size(px(crate::settings::font_px()))
         .text_color(if enabled { t.text } else { t.border })
         .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
         .child(glyph)
@@ -481,7 +481,38 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let grid = app.settings.view == "grid";
     let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
     let scroll = app.panels[idx].scroll.clone();
-    let list: AnyElement = if grid {
+    let list: AnyElement = if app.panels[idx].is_mypc() {
+        // 내 PC는 줄이 적다. 전부 그리고, 폴더 / 장치 및 드라이브 / 네트워크 위치로 묶어 제목을 단다.
+        let rows = app.rows(idx, 0..count, cx);
+        let groups: Vec<u8> = app.panels[idx].entries.iter().map(|e| e.pc.as_ref().map_or(0, |p| p.group)).collect();
+        let t = app.theme.clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (n, row) in rows.into_iter().enumerate() {
+            if n == 0 || groups[n] != groups[n - 1] {
+                let total = groups.iter().filter(|g| **g == groups[n]).count();
+                let title = match groups[n] {
+                    0 => tx("폴더"),
+                    1 => tx("장치 및 드라이브"),
+                    _ => tx("네트워크 위치"),
+                };
+                children.push(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px(px(6.))
+                        .pt(px(if n == 0 { 2. } else { 12. }))
+                        .pb(px(4.))
+                        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(format!("{title} ({total})")))
+                        .child(div().flex_1().h(px(1.)).bg(t.border))
+                        .into_any_element(),
+                );
+            }
+            children.push(row);
+        }
+        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_col().children(children).into_any_element()
+    } else if grid {
         let rows = app.rows(idx, 0..count, cx);
         div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_row().flex_wrap().content_start().children(rows).into_any_element()
     } else {
@@ -544,6 +575,14 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                 .min_h(px(0.))
                 .flex()
                 .flex_col()
+                // 빈 곳에서 끌어 여러 줄을 고른다. 줄에서 시작한 누름은 줄이 row_pressed로 알린다.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.start_band(idx, event.position, event.modifiers, None);
+                        cx.notify();
+                    }),
+                )
                 // 빈 곳의 우클릭. 줄의 우클릭은 여기까지 오지 않는다.
                 .on_mouse_down(
                     MouseButton::Right,
@@ -583,7 +622,6 @@ impl App {
         let offset = usize::from(self.panels[idx].has_parent());
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
-        let stripe = if t.name == "dark" { rgba(0xffffff09) } else { rgba(0x0000000a) };
         let mut rows = Vec::with_capacity(range.len());
         for item in range {
             if item < offset {
@@ -641,8 +679,9 @@ impl App {
                 None if shown.kind => winicons::type_name(&winicons::Kind::of(&entry.name, entry.is_dir)),
                 None => String::new(),
             };
-            let icon_kind = if pc.is_some() && crate::mypc::is_drive(std::path::Path::new(&entry.name)) {
-                winicons::Kind::Drive
+            let icon_kind = if let Some(item) = &pc {
+                // 알려진 폴더와 드라이브는 탐색기와 같은 그 자리의 아이콘. 네트워크는 묻다가 멈출 수 있어 기본 아이콘.
+                if item.group == 2 { winicons::Kind::Stock(9) } else { winicons::Kind::Path(entry.name.clone()) }
             } else {
                 winicons::Kind::of(&entry.name, entry.is_dir)
             };
@@ -681,7 +720,22 @@ impl App {
                     .child(input_line(&self.input, &t))
                     .into_any_element()
             } else {
-                div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown_name.clone()).into_any_element()
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
+                            .child(shown_name.clone()),
+                    )
+                    .into_any_element()
             };
             let has_thumb = thumb.is_some();
             let row = div()
@@ -693,7 +747,6 @@ impl App {
                 .border_1()
                 .border_color(if cursor && !selected { t.selected_bg } else { rgba(0) })
                 .cursor_pointer()
-                .when(!grid && item % 2 == 1 && !selected, |d| d.bg(stripe))
                 .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
                 .when(!selected, |d| d.hover(move |s| s.border_color(hover_line)))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -701,6 +754,9 @@ impl App {
                         ClickEvent::Mouse(m) => (m.up.click_count, m.up.modifiers),
                         _ => (1, Modifiers::default()),
                     };
+                    if this.suppress_click {
+                        return;
+                    }
                     // 그냥 두 번 누르기는 누를 때 이미 처리했다.
                     if this.opened_by_press || (count >= 2 && !mods.control && !mods.shift) {
                         return;
@@ -710,6 +766,22 @@ impl App {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        // 파일 이름(과 아이콘) 위에서 누른 끌기만 파일 끌어내기다.
+                        // 줄의 나머지 어디서든 끌면 탐색기처럼 네모로 여러 줄을 고른다. 그냥 누르면 그 줄을 고른다.
+                        let blank = !std::mem::take(&mut this.on_name_text);
+                        this.suppress_click = false;
+                        if blank && !grid && !renaming && !(event.click_count >= 2 && this.last_press.as_ref() == Some(&pressed)) {
+                            this.row_pressed = false;
+                            this.last_press = Some(pressed.clone());
+                            this.opened_by_press = false;
+                            this.start_band(idx, event.position, event.modifiers, Some(i));
+                            this.row_pressed = true;
+                            // 움직이지 않고 떼면 마우스를 뗄 때 그 줄을 누른 것으로 처리한다(바깥 누름 처리와 겹치지 않게 클릭은 무시).
+                            this.suppress_click = true;
+                            cx.notify();
+                            return;
+                        }
+                        this.row_pressed = true;
                         let same = this.last_press.as_ref() == Some(&pressed);
                         this.last_press = Some(pressed.clone());
                         this.opened_by_press = press_opens(event.click_count, event.modifiers, same);
@@ -739,12 +811,23 @@ impl App {
                 .on_drag(drag, {
                     let app = cx.entity().downgrade();
                     move |info: &DragPaths, _position, _, cx| {
+                        if crate::BAND_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+                            // 빈 곳에서 시작한 끌기는 파일을 끌어내지 않는다.
+                            return cx.new(|_| DragPaths { paths: vec![], label: String::new() });
+                        }
                         crate::watch_drag_out(app.clone(), info.paths.clone(), cx);
                         cx.new(|_| info.clone())
                     }
                 })
                 .when_some(thumb, |d, tp| d.child(img(tp).w(px(96.)).h(px(72.))))
-                .when(!has_thumb, |d| d.child(icon(icon_kind.clone(), if grid { 32. } else { 18. })))
+                .when(!has_thumb, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
+                            .child(icon(icon_kind.clone(), if grid { 32. } else { 18. })),
+                    )
+                })
                 .child(name)
                 .when(!grid, |d| {
                     let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);

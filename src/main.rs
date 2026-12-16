@@ -94,6 +94,46 @@ struct Panel {
 }
 
 /// `sort`는 "name"·"size"·"date"·"ext", 거꾸로면 뒤에 "_desc". 폴더는 늘 앞에 둔다.
+/// 탐색기처럼 이름을 비교한다: 대소문자를 무시하고, 숫자 덩어리는 크기로 비교한다(2 < 10).
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let mut run = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(&c) = it.peek() {
+                        if !c.is_ascii_digit() {
+                            break;
+                        }
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (m, n) = (run(&mut x), run(&mut y));
+                let (mt, nt) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let order = mt.len().cmp(&nt.len()).then_with(|| mt.cmp(nt)).then_with(|| m.len().cmp(&n.len()));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(p), Some(q)) => {
+                let order = p.to_lowercase().cmp(q.to_lowercase());
+                if order != Ordering::Equal {
+                    return order;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
 fn sort_entries(entries: &mut [Entry], sort: &str) {
     let (key, desc) = match sort.strip_suffix("_desc") {
         Some(key) => (key, true),
@@ -105,7 +145,7 @@ fn sort_entries(entries: &mut [Entry], sort: &str) {
         if dir_first != std::cmp::Ordering::Equal {
             return dir_first;
         }
-        let by_name = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let by_name = natural_cmp(&a.name, &b.name);
         let order = match key {
             "size" => a.size.cmp(&b.size),
             "date" => a.modified.cmp(&b.modified),
@@ -367,6 +407,9 @@ struct DragPaths {
 }
 impl Render for DragPaths {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if self.label.is_empty() {
+            return div().size_0();
+        }
         div().px_2().py_1().bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
     }
 }
@@ -380,6 +423,18 @@ struct App {
     focus: FocusHandle,
     weak: Option<WeakEntity<App>>,
     open_menu: Option<usize>,
+    /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
+    typeahead: (String, std::time::Instant),
+    /// 빈 곳에서 끌어 고르는 중인 네모. 시작점은 목록 안쪽 좌표(스크롤 무관)로 둔다.
+    band: Option<Band>,
+    /// 이번 왼쪽 누름이 줄에서 시작했는지. 줄이 먼저 받고 빈 곳 처리는 이 값을 보고 건너뛴다.
+    row_pressed: bool,
+    /// 이번 누름이 줄의 파일 이름이나 아이콘 위였는지(아니면 빈 곳으로 보고 네모 선택을 시작한다).
+    on_name_text: bool,
+    /// 빈 곳 끌기로 시작한 누름이라 뒤따르는 클릭을 무시한다.
+    suppress_click: bool,
+    /// 메뉴 밖을 눌러 방금 닫은 메뉴(번호, 때). 같은 제목을 눌러 닫는 동작이 다시 여는 동작과 겹치지 않게 한다.
+    menu_closed: Option<(usize, std::time::Instant)>,
     /// 설정의 바로 가기 메뉴 미리보기가 보여 줄 상황: 0 파일, 1 압축 파일.
     ctx_scene: usize,
     context_menu: Option<(f32, f32)>,
@@ -813,8 +868,8 @@ impl App {
             let o = match col {
                 1 => a.size.cmp(&b.size),
                 2 => a.secs.cmp(&b.secs),
-                3 => dir(a).cmp(&dir(b)).then_with(|| name(a).cmp(&name(b))),
-                _ => name(a).cmp(&name(b)),
+                3 => crate::natural_cmp(&dir(a), &dir(b)).then_with(|| crate::natural_cmp(&name(a), &name(b))),
+                _ => crate::natural_cmp(&name(a), &name(b)),
             };
             if asc { o } else { o.reverse() }
         });
@@ -1151,6 +1206,12 @@ impl App {
                     sh.menu(paths, false, vec![shell::OwnItem::new(1, tx("zip으로 압축 (R.S AllDir)")), shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)"))]);
                 } else { self.status = tx("Windows에서만 쓸 수 있습니다").into(); }
             }
+            "shell_verb_link" | "shell_verb_print" | "shell_verb_runas" | "shell_verb_pintohome" | "shell_verb_pintostartscreen" | "shell_verb_mount" => {
+                let verb = match id { "shell_verb_link" => "link", "shell_verb_print" => "print", "shell_verb_runas" => "runas", "shell_verb_pintostartscreen" => "pintostartscreen", "shell_verb_mount" => "mount", _ => "pintohome" };
+                let paths = self.panels[a].selected_paths();
+                if paths.is_empty() { self.status = tx("파일을 먼저 선택하세요").into(); }
+                else if let Some(sh) = &self.shell { sh.verb(paths, verb); }
+            }
             "properties" => { if let Some(sh) = &self.shell { sh.properties(self.panels[a].selected_paths()); } }
             "open_with" => { if let (Some(sh), Some(path)) = (&self.shell, self.panels[a].selected_paths().into_iter().next()) { sh.open_with(path); } }
             "compare_preview" => { self.settings.compare_preview = !self.settings.compare_preview; self.save_settings(); }
@@ -1328,6 +1389,8 @@ impl App {
         let next = match (key, self.search_sel) {
             ("up", Some(i)) => i.saturating_sub(1),
             ("down", Some(i)) => (i + 1).min(last),
+            ("home", _) => 0,
+            ("end", _) => last,
             ("pageup", Some(i)) => i.saturating_sub(8),
             ("pagedown", Some(i)) => (i + 8).min(last),
             ("up" | "pageup", None) => last,
@@ -1493,6 +1556,11 @@ impl App {
         }
 
         match key {
+            // Alt+←/→/↑: 탐색기처럼 뒤로, 앞으로, 위로. Alt+Enter: 속성.
+            "left" if mods.alt => self.panels[a].go_back(h, &s),
+            "right" if mods.alt => self.panels[a].go_fwd(h, &s),
+            "up" if mods.alt => self.panels[a].go_up(h, &s),
+            "enter" if mods.alt => self.action("properties", cx),
             "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
                 let p = &mut self.panels[a];
                 if !p.entries.is_empty() {
@@ -1539,6 +1607,31 @@ impl App {
             "f2" => self.action("rename", cx),
             "f5" => self.action("copy_other", cx),
             "f6" => self.action("move_other", cx),
+            // 글자를 치면 그 이름으로 시작하는 줄로 간다. 같은 글자를 거듭 치면 다음 줄로 넘어간다.
+            _ if !mods.alt && ks.key_char.as_deref().is_some_and(|c| c.chars().count() == 1 && !c.trim().is_empty()) => {
+                let typed = ks.key_char.clone().unwrap_or_default().to_lowercase();
+                let now = std::time::Instant::now();
+                if now.duration_since(self.typeahead.1).as_millis() > 1000 {
+                    self.typeahead.0.clear();
+                }
+                self.typeahead.1 = now;
+                let repeated = !self.typeahead.0.is_empty() && self.typeahead.0.chars().all(|c| typed.starts_with(c));
+                self.typeahead.0.push_str(&typed);
+                let word = if repeated { typed.clone() } else { self.typeahead.0.clone() };
+                let p = &mut self.panels[a];
+                let n = p.entries.len();
+                if n > 0 {
+                    let start = p.cursor.map_or(0, |c| if repeated { c + 1 } else { c });
+                    let found = (0..n).map(|k| (start + k) % n).find(|&i| p.entries[i].name.to_lowercase().starts_with(&word));
+                    if let Some(i) = found {
+                        p.selected.clear();
+                        p.selected.insert(i);
+                        p.anchor = Some(i);
+                        p.cursor = Some(i);
+                        p.scroll.scroll_to_item(i + usize::from(p.has_parent()), ScrollStrategy::Nearest);
+                    }
+                }
+            }
             "escape" => {
                 self.open_menu = None;
                 self.context_menu = None;
@@ -1757,6 +1850,27 @@ const ROW_H: f32 = 28.;
 /// 메뉴 막대 높이.
 const MENU_H: f32 = 30.;
 
+/// 빈 곳 끌기가 진행 중인지. 줄에서 시작한 끌기(파일 끌어내기)와 구별하는 데 쓴다.
+static BAND_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 빈 곳에서 끌어 여러 줄을 고르는 네모.
+#[derive(Clone)]
+struct Band {
+    panel: usize,
+    /// 시작한 곳: x는 창 좌표, y는 목록 안쪽 좌표.
+    start: Point<Pixels>,
+    /// 지금 마우스 자리 (창 좌표).
+    cur: Point<Pixels>,
+    /// Ctrl을 누르고 시작했을 때 먼저 골라 둔 줄.
+    base: HashSet<usize>,
+    /// 줄 위에서 시작했으면 그 줄. 움직이지 않고 떼면 그 줄을 누른 것으로 친다.
+    row: Option<usize>,
+    moved: bool,
+    /// 누른 자리(창 좌표).
+    origin: Point<Pixels>,
+    mods: Modifiers,
+}
+
 /// 이름 옆에 붙는 칸.
 #[derive(Clone, Copy)]
 struct Columns {
@@ -1861,7 +1975,6 @@ impl App {
                     .gap_3()
                     .cursor_pointer()
                     .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
-                    .when(!selected && i % 2 == 1, |d| d.bg(t.header_bg))
                     .hover(|s| s.bg(if selected { t.selected_bg } else { t.hover_bg }))
                     // 한 번 누르면 고르기(미리보기), 두 번 누르면 그 위치로 간다.
                     .on_mouse_down(
@@ -2084,10 +2197,130 @@ impl App {
     }
 }
 
+impl App {
+    /// 목록 위쪽 가장자리의 창 좌표와 스크롤 양. 없으면 아직 그리지 않은 것이다.
+    fn list_geometry(&self, idx: usize) -> (Pixels, Pixels) {
+        let base = self.panels[idx].scroll.0.borrow().base_handle.clone();
+        (base.bounds().top(), base.offset().y)
+    }
+
+    fn start_band(&mut self, idx: usize, position: Point<Pixels>, mods: Modifiers, row: Option<usize>) {
+        if self.row_pressed {
+            self.row_pressed = false;
+            return;
+        }
+        if self.settings.view == "grid" || self.panels[idx].is_mypc() {
+            return;
+        }
+        self.active = idx;
+        self.cancel_input();
+        self.open_menu = None;
+        let base = if mods.control || mods.shift { self.panels[idx].selected.clone() } else { HashSet::new() };
+        if !(mods.control || mods.shift) {
+            self.panels[idx].selected.clear();
+            self.panels[idx].cursor = None;
+        }
+        let (top, scrolled) = self.list_geometry(idx);
+        BAND_ACTIVE.store(true, Ordering::SeqCst);
+        self.band = Some(Band { panel: idx, start: point(position.x, position.y - top - scrolled), cur: position, base, row, moved: false, origin: position, mods });
+    }
+
+    fn move_band(&mut self, position: Point<Pixels>) {
+        let Some(band) = self.band.as_mut() else { return };
+        band.cur = position;
+        if (f32::from(position.x) - f32::from(band.origin.x)).abs() > 3. || (f32::from(position.y) - f32::from(band.origin.y)).abs() > 3. {
+            band.moved = true;
+        }
+        let band = band.clone();
+        let (top, scrolled) = self.list_geometry(band.panel);
+        let cur_y = position.y - top - scrolled;
+        let (y0, y1) = if band.start.y < cur_y { (band.start.y, cur_y) } else { (cur_y, band.start.y) };
+        let panel = &mut self.panels[band.panel];
+        let offset = usize::from(panel.has_parent());
+        let row = f32::from(px(ROW_H));
+        let first = (f32::from(y0).max(0.) / row).floor() as usize;
+        let last = (f32::from(y1).max(0.) / row).floor() as usize;
+        panel.selected = band.base;
+        for r in first..=last {
+            if r >= offset && r - offset < panel.entries.len() {
+                panel.selected.insert(r - offset);
+                panel.cursor = Some(r - offset);
+            }
+        }
+    }
+
+    /// 끌어 고르는 네모를 그린다.
+    fn band_overlay(&self) -> Option<AnyElement> {
+        let band = self.band.as_ref()?;
+        let (top, scrolled) = self.list_geometry(band.panel);
+        let start = point(band.start.x, band.start.y + top + scrolled);
+        let (left, right) = if start.x < band.cur.x { (start.x, band.cur.x) } else { (band.cur.x, start.x) };
+        let (up, down) = if start.y < band.cur.y { (start.y, band.cur.y) } else { (band.cur.y, start.y) };
+        Some(
+            div()
+                .absolute()
+                .left(left)
+                .top(up)
+                .w(right - left)
+                .h(down - up)
+                .border_1()
+                .border_color(self.theme.text)
+                .bg(Rgba { a: 0.22, ..self.theme.text })
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.clone();
 
+        let mut dropdown: Option<AnyElement> = self.open_menu.map(|mi| {
+            let items: Vec<AnyElement> = theme::MENUS[mi]
+                .items
+                .iter()
+                .enumerate()
+                .map(|(ii, (label, id))| {
+                    let id = *id;
+                    if id.is_empty() {
+                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                    }
+                    div()
+                        .id(("menuitem", mi * 100 + ii))
+                        .px_3()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                        .child(tx(label))
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .absolute()
+                .top(px(MENU_H - 4.))
+                .left(px(0.))
+                .min_w(px(220.))
+                .whitespace_nowrap()
+                .rounded(px(10.))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .py_1()
+                .bg(t.menu_bg)
+                .border_1()
+                .border_color(t.border)
+                .occlude()
+                // 메뉴 밖을 누르면 닫는다. 맨 위 메뉴 줄은 제목을 누르는 쪽이 여닫는다.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.menu_closed = this.open_menu.map(|m| (m, std::time::Instant::now()));
+                    this.open_menu = None;
+                    cx.notify();
+                }))
+                .children(items)
+                .into_any_element()
+        });
         let mut menu_bar: Vec<AnyElement> = Vec::new();
         for (mi, menu) in theme::MENUS.iter().enumerate() {
             menu_bar.push(
@@ -2098,10 +2331,24 @@ impl Render for App {
                     .cursor_pointer()
                     .when(self.open_menu == Some(mi), |d| d.bg(t.selected_bg))
                     .hover(|s| s.bg(t.hover_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_menu = if this.open_menu == Some(mi) { None } else { Some(mi) };
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        // 열려 있던 같은 제목을 누르면 닫기만 한다(바깥 누름 처리가 먼저 닫아 둔다).
+                        let just_closed = this.menu_closed.take().is_some_and(|(m, at)| m == mi && at.elapsed().as_millis() < 300);
+                        this.open_menu = if just_closed || this.open_menu == Some(mi) { None } else { Some(mi) };
                         cx.notify();
                     }))
+                    // 하나라도 열려 있으면 다른 제목 위로 마우스를 옮기는 것만으로 그 메뉴가 열린다.
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && this.open_menu.is_some() && this.open_menu != Some(mi) {
+                            this.open_menu = Some(mi);
+                            cx.notify();
+                        }
+                    }))
+                    .relative()
+                    .when(self.open_menu == Some(mi), |d| match dropdown.take() {
+                        Some(menu) => d.child(deferred(menu).with_priority(1)),
+                        None => d,
+                    })
                     .child(match menu.title { "파일" => lang::t("menu.file"), "편집" => lang::t("menu.edit"), "보기" => lang::t("menu.view"), "설정" => lang::t("menu.settings"), _ => lang::t("menu.help") })
                     .into_any_element(),
             );
@@ -2156,50 +2403,6 @@ impl Render for App {
             .child(ui_panel::global_tool(&t, "view", if self.settings.view == "grid" { winicons::LIST } else { winicons::PICTURES }).on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
             .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH).on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
 
-        let dropdown: Option<AnyElement> = self.open_menu.map(|mi| {
-            let items: Vec<AnyElement> = theme::MENUS[mi]
-                .items
-                .iter()
-                .enumerate()
-                .map(|(ii, (label, id))| {
-                    let id = *id;
-                    if id.is_empty() {
-                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
-                    }
-                    div()
-                        .id(("menuitem", mi * 100 + ii))
-                        .px_3()
-                        .py_1()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_bg))
-                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(tx(label))
-                        .into_any_element()
-                })
-                .collect();
-            div()
-                .absolute()
-                .top(px(MENU_H))
-                .left(px((mi * 64) as f32))
-                .rounded(px(10.))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .py_1()
-                .bg(t.menu_bg)
-                .border_1()
-                .border_color(t.border)
-                .occlude()
-                // 메뉴 밖을 누르면 닫는다. 맨 위 메뉴 줄은 제목을 누르는 쪽이 여닫는다.
-                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    if event.position.y > px(MENU_H) {
-                        this.open_menu = None;
-                        cx.notify();
-                    }
-                }))
-                .children(items)
-                .into_any_element()
-        });
 
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
             let entries: Vec<(&'static str, &'static str)> = if self.context_blank {
@@ -2536,12 +2739,36 @@ impl Render for App {
             .when_some(ui_font(lang::current()), |d, font| d.font_family(font))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.band.is_some() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.move_band(event.position);
+                    } else {
+                        this.band = None;
+                        BAND_ACTIVE.store(false, Ordering::SeqCst);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.row_pressed = false;
+                BAND_ACTIVE.store(false, Ordering::SeqCst);
+                if let Some(band) = this.band.take() {
+                    // 움직이지 않고 떼면 줄을 한 번 누른 것이다(이름 칸이 아닌 곳도 탐색기처럼 선택된다).
+                    if !band.moved {
+                        if let Some(i) = band.row {
+                            this.click(band.panel, i, 1, band.mods, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
             .bg(t.bg)
             .text_color(t.text)
-            .text_size(px(15.))
+            .text_size(px(crate::settings::font_px()))
             .child(div().flex().flex_row().items_center().h(px(MENU_H)).flex_shrink_0().px_1().children(menu_bar))
             .child(search_row)
             .child(
@@ -2559,7 +2786,7 @@ impl Render for App {
             .when_some(if preview_bottom { preview_panel_bottom } else { None }, |d, p| d.child(p))
             .child(bottom)
             .child(ime_canvas)
-            .when_some(dropdown, |d, p| d.child(p))
+            .when_some(self.band_overlay(), |d, p| d.child(p))
             .when_some(context, |d, p| d.child(p))
             .when_some(path_popup, |d, p| d.child(p))
             .when_some(settings_overlay, |d, p| d.child(p))
@@ -2634,6 +2861,7 @@ fn main() {
                 cx.new(|cx| {
                     let settings = settings::load();
                     lang::set_current(lang::Lang::parse(&settings.language));
+                    settings::FONT_SIZE.store(settings.font_size, Ordering::Relaxed);
                     let shortcuts0 = settings.shortcuts.clone();
                     let home = std::env::var("USERPROFILE")
                         .map(PathBuf::from)
@@ -2652,6 +2880,12 @@ fn main() {
                         focus,
                         weak: None,
                         open_menu: None,
+                        typeahead: (String::new(), std::time::Instant::now()),
+                        band: None,
+                        row_pressed: false,
+                        on_name_text: false,
+                        suppress_click: false,
+                        menu_closed: None,
                         ctx_scene: 0,
                         context_menu: None,
                         context_blank: false,
@@ -2680,7 +2914,7 @@ fn main() {
                         hit_scroll: gpui::ScrollHandle::new(),
                         hit_preview: None,
                         hit_ticket: 0,
-                        indexing: indexing::Indexing::new(
+                        indexing: indexing::Indexing::new_background(
                             home.clone(),
                             settings::settings_path().with_file_name(index_cache::CACHE_FILE_NAME),
                             index_options(&settings::load()),
@@ -2698,7 +2932,11 @@ fn main() {
                         quit_requested: false,
                         keymap: keymap::Keymap::from_pairs(&shortcuts0).0,
                         undo: undo::UndoStack::default(),
-                        shell: shell::Shell::start(|| {}),
+                        shell: shell::Shell::start(|| {}).inspect(|sh| {
+                            if let Some(home) = std::env::var_os("USERPROFILE") {
+                                sh.warm(PathBuf::from(home));
+                            }
+                        }),
                         hotkeys: None,
                         thumbs: thumbs::ThumbCache::default(),
                         archive_pw: None,
@@ -2784,6 +3022,13 @@ fn set_autostart(on: bool) {
 mod sort_tests {
     // `use super::*`는 gpui의 `test` 매크로까지 들여온다.
     use super::{sort_entries, sort_mark, toggled_sort, Entry};
+
+    #[test]
+    fn numbers_in_names_sort_by_value() {
+        let mut v = vec!["10월", "1월", "2월", "11월", "9월", "a10", "A2", "file01", "file1"];
+        v.sort_by(|a, b| crate::natural_cmp(a, b));
+        assert_eq!(v, ["1월", "2월", "9월", "10월", "11월", "A2", "a10", "file1", "file01"]);
+    }
 
     fn names(sort: &str) -> Vec<String> {
         let e = |name: &str, is_dir: bool, size: u64, modified: u64| Entry { name: name.into(), is_dir, size, modified, pc: None };

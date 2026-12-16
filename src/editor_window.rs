@@ -258,11 +258,12 @@ impl Render for EditorView {
         });
         div()
             .size_full()
+            .text_size(px(crate::settings::font_px()))
             .flex()
             .flex_col()
             .bg(t.bg)
             .text_color(t.text)
-            .text_size(px(13.))
+            .text_size(px(crate::settings::font_px()))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control && event.keystroke.key == "s" {
                     cx.stop_propagation();

@@ -417,6 +417,7 @@ impl App {
                 let themes = [("light", tx("밝게")), ("dark", tx("어둡게")), ("system", tx("시스템 따라가기"))]
                     .map(|(value, label)| pick(label, s.theme == value || (value == "dark" && !matches!(s.theme.as_str(), "light" | "system")), format!("theme={value}")));
                 let views = [("list", tx("목록")), ("grid", tx("격자"))].map(|(value, label)| pick(label, (s.view == "grid") == (value == "grid"), format!("view={value}")));
+                let sizes = [(11, tx("작게")), (12, tx("보통")), (13, tx("크게")), (15, tx("아주 크게"))].map(|(n, label)| pick(label, s.font_size == n, format!("font_size={n}")));
                 let mut swatches = div().flex().flex_row().gap_2();
                 for hex in ACCENTS {
                     let shown = theme::parse_hex(if hex.is_empty() { "c83c46" } else { hex }).unwrap_or(t.selected_bg);
@@ -441,6 +442,7 @@ impl App {
                         tx("테마"),
                         vec![
                             row(&t, tx("테마"), tx("색상은 실행 파일 옆 theme.txt로 바꿀 수 있습니다."), choices(&t, themes.to_vec(), cx)),
+                            row(&t, tx("글자 크기"), tx("메뉴와 목록, 설정 글자에 모두 적용됩니다"), choices(&t, sizes.to_vec(), cx)),
                             row(&t, tx("강조 색"), tx("선택한 줄, 단추, 스위치에 쓰는 색"), swatches.into_any_element()),
                         ],
                     ),
@@ -453,11 +455,6 @@ impl App {
                             row(&t, tx("유형 칸"), "", switch(&t, "col_type", s.col_type, cx)),
                             row(&t, tx("크기 칸"), "", switch(&t, "col_size", s.col_size, cx)),
                         ],
-                    ),
-                    card(
-                        &t,
-                        tx("그래픽"),
-                        vec![row(&t, tx("그래픽 방식"), tx("GPUI판은 DirectX 11로만 그립니다. Vulkan·DirectX 12·OpenGL은 고를 수 없습니다."), div().child("DirectX 11").into_any_element())],
                     ),
                 ]
             }
@@ -581,8 +578,49 @@ impl App {
                 ));
                 vec![card(&t, tx("검색할 곳"), places), card(&t, tx("색인"), index), card(&t, tx("검색에서 뺄 폴더"), excluded)]
             }
+            MENU_PAGE if s.context_profile == 4 => {
+                let items: Vec<Item> = vec![
+                    plain(self.context_profile_choices(cx)),
+                    note(&t, tx("자주 쓰는 기능만 모은 구성입니다. 복사·붙여넣기·이름 변경·삭제·압축에 Windows 기능(바로 가기 만들기, 인쇄, 관리자 권한으로 실행, 속성)을 함께 넣었습니다. 고쳐 쓰려면 커스텀을 고르세요.")),
+                ];
+                vec![card(&t, tx("우클릭 메뉴"), items)]
+            }
+            MENU_PAGE if (1..=3).contains(&s.context_profile) => {
+                let n = s.context_profile;
+                let list = &s.context_custom[n - 1];
+                let profiles = self.context_profile_choices(cx);
+                let mut items: Vec<Item> = vec![
+                    plain(profiles),
+                    note(&t, tx("▲▼로 순서를 바꾸고 ✕로 뺍니다. ─ 단추는 그 아래에 구분선을 넣습니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다.")),
+                ];
+                for (i, id) in list.iter().enumerate() {
+                    let title = if id == "-" { format!("────  {}", tx("구분선")) } else { Self::catalog_item(id).map_or(id.clone(), |(label, _)| tx(label).to_string()) };
+                    items.push(row(
+                        &t,
+                        title,
+                        "",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
+                            .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
+                            .when(id != "-", |d| d.child(button(&t, "─", &format!("cx_sep:{i}"), cx)))
+                            .child(button(&t, "✕", &format!("cx_del:{i}"), cx))
+                            .into_any_element(),
+                    ));
+                }
+                let mut addable: Vec<Item> = Vec::new();
+                for (label, id) in Self::catalog().filter(|(_, id)| !list.iter().any(|x| x == id)) {
+                    addable.push(row(&t, tx(label), "", button(&t, tx("추가"), &format!("cx_add:{id}"), cx)));
+                }
+                addable.push(row(&t, format!("────  {}", tx("구분선")), "", button(&t, tx("추가"), "cx_add:-", cx)));
+                addable.push(row(&t, tx("기본 메뉴와 같은 구성으로 되돌리기"), "", button(&t, tx("되돌리기"), "cx_reset", cx)));
+                vec![card(&t, tx("우클릭 메뉴"), items), card(&t, tx("넣을 수 있는 항목"), addable)]
+            }
             MENU_PAGE => {
-                let mut items: Vec<Item> = vec![note(&t, tx("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다. Windows 메뉴 더 보기는 항상 맨 아래입니다."))];
+                let mut items: Vec<Item> = vec![plain(self.context_profile_choices(cx)), note(&t, tx("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다. Windows 메뉴 더 보기는 항상 맨 아래입니다."))];
                 for (label, id) in self.ordered_context_items() {
                     let shown = !s.context_hidden.iter().any(|h| h == id);
                     items.push(row(
@@ -702,6 +740,19 @@ impl App {
         }
     }
 
+    /// 우클릭 메뉴 구성 고르기: 기본, 커스텀 1~3.
+    fn context_profile_choices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.context_profile;
+        let labels = [
+            (0, tx("기본").to_string()),
+            (4, tx("추천 (간소)").to_string()),
+            (1, format!("{} 1", tx("커스텀"))),
+            (2, format!("{} 2", tx("커스텀"))),
+            (3, format!("{} 3", tx("커스텀"))),
+        ];
+        choices(&self.theme, labels.into_iter().map(|(n, label)| (label, on == n, format!("ctx_profile:{n}"))).collect(), cx)
+    }
+
     /// 우클릭 메뉴 항목을 저장한 순서대로. Windows 기본 메뉴는 늘 맨 아래다.
     pub(crate) fn ordered_context_items(&self) -> Vec<(&'static str, &'static str)> {
         let mut items = theme::CONTEXT_ITEMS.to_vec();
@@ -716,6 +767,33 @@ impl App {
     /// 묶음이 바뀌는 곳에 구분선(빈 글)을 넣는다. 설정의 미리보기도 같은 함수를 쓴다.
     pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
         let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        let fits = |id: &str| match id {
+            "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
+            "zip_add" => has_file,
+            "edit" => has_file && !in_archive,
+            _ => true,
+        };
+        if (1..=4).contains(&self.settings.context_profile) {
+            // 커스텀·추천: 늘어놓은 그대로. 구분선은 앞뒤·겹침만 정리한다.
+            let list: Vec<String> = if self.settings.context_profile == 4 {
+                theme::SIMPLE_LAYOUT.iter().map(|s| s.to_string()).collect()
+            } else {
+                self.settings.context_custom[self.settings.context_profile - 1].clone()
+            };
+            for id in &list {
+                if id == "-" {
+                    if out.last().is_some_and(|(_, last)| !last.is_empty()) {
+                        out.push(("", ""));
+                    }
+                } else if let Some((label, id)) = Self::catalog_item(id).filter(|(_, id)| fits(id)) {
+                    out.push((label, id));
+                }
+            }
+            while out.last().is_some_and(|(_, id)| id.is_empty()) {
+                out.pop();
+            }
+            return out;
+        }
         let mut last: Option<u8> = None;
         for (label, id) in self.ordered_context_items() {
             if self.settings.context_hidden.iter().any(|h| h == id) {
@@ -736,6 +814,30 @@ impl App {
             }
             last = Some(group);
             out.push((label, id));
+        }
+        out
+    }
+
+    /// 커스텀 메뉴에 넣을 수 있는 모든 항목: 기본 항목과 추가 항목.
+    pub(crate) fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+        theme::CONTEXT_ITEMS.iter().chain(theme::EXTRA_ITEMS.iter()).copied()
+    }
+
+    pub(crate) fn catalog_item(id: &str) -> Option<(&'static str, &'static str)> {
+        Self::catalog().find(|(_, i)| *i == id)
+    }
+
+    /// 커스텀 메뉴를 기본 메뉴와 같은 구성으로 채운다.
+    fn default_custom_layout() -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut last: Option<u8> = None;
+        for (_, id) in theme::CONTEXT_ITEMS {
+            let group = theme::context_group(id);
+            if last.is_some_and(|g| g != group) {
+                out.push("-".into());
+            }
+            last = Some(group);
+            out.push(id.to_string());
         }
         out
     }
@@ -763,6 +865,10 @@ impl App {
                 }
                 "view" => self.settings.view = value.into(),
                 "start" => self.settings.start_in = value.into(),
+                "font_size" => {
+                    self.settings.font_size = value.parse().unwrap_or(12);
+                    settings::FONT_SIZE.store(self.settings.font_size, std::sync::atomic::Ordering::Relaxed);
+                }
                 "accent" => {
                     self.settings.accent = value.into();
                     self.apply_theme();
@@ -866,6 +972,33 @@ impl App {
                         self.indexing.toggle_drive(PathBuf::from(drive));
                     } else if let Some(rule) = id.strip_prefix("unexclude:") {
                         self.indexing.toggle_excluded(rule.to_string());
+                    } else if let Some(n) = id.strip_prefix("ctx_profile:") {
+                        let n: usize = n.parse().unwrap_or(0).min(4);
+                        self.settings.context_profile = n;
+                        // 처음 고르는 커스텀은 기본 구성으로 시작해, 빼고 바꾸는 쪽으로 만든다.
+                        if (1..=3).contains(&n) && self.settings.context_custom[n - 1].is_empty() {
+                            self.settings.context_custom[n - 1] = Self::default_custom_layout();
+                        }
+                    } else if id == "cx_reset" {
+                        let n = self.settings.context_profile;
+                        if n > 0 {
+                            self.settings.context_custom[n - 1] = Self::default_custom_layout();
+                        }
+                    } else if let Some((verb, arg)) = id.strip_prefix("cx_").and_then(|r| r.split_once(':')) {
+                        let n = self.settings.context_profile;
+                        if n > 0 {
+                            let list = &mut self.settings.context_custom[n - 1];
+                            match (verb, arg.parse::<usize>()) {
+                                ("up", Ok(i)) if i > 0 && i < list.len() => list.swap(i, i - 1),
+                                ("down", Ok(i)) if i + 1 < list.len() => list.swap(i, i + 1),
+                                ("del", Ok(i)) if i < list.len() => {
+                                    list.remove(i);
+                                }
+                                ("sep", Ok(i)) if i < list.len() => list.insert(i + 1, "-".into()),
+                                ("add", _) => list.push(arg.to_string()),
+                                _ => {}
+                            }
+                        }
                     } else if let Some(n) = id.strip_prefix("ctx_scene:") {
                         self.ctx_scene = n.parse().unwrap_or(0);
                     } else if let Some(item) = id.strip_prefix("ctx_hide:") {

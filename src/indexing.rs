@@ -73,6 +73,8 @@ pub struct Indexing {
     next_cursors: Option<Vec<Cursor>>,
     /// 상태 줄에 한 번 보여 줄 말.
     pub note: Option<String>,
+    /// 시작할 때 캐시를 뒤에서 읽는 중이면 그 결과를 받을 통로.
+    starting: Option<Receiver<(Index, bool)>>,
 }
 
 fn lines(path: &Path) -> Vec<String> {
@@ -111,6 +113,15 @@ fn write_mark(file: &Path, (scope, all_readable, cursors): Mark) {
 
 impl Indexing {
     pub fn new(home: PathBuf, cache_file: PathBuf, options: Options) -> Self {
+        Self::build(home, cache_file, options, false)
+    }
+
+    /// 켤 때 화면을 막지 않도록 캐시 읽기와 감시 시작을 뒤에서 한다. 끝나면 `drain`이 이어받는다.
+    pub fn new_background(home: PathBuf, cache_file: PathBuf, options: Options) -> Self {
+        Self::build(home, cache_file, options, true)
+    }
+
+    fn build(home: PathBuf, cache_file: PathBuf, options: Options, background: bool) -> Self {
         let drives = lines(&cache_file.with_file_name(DRIVES_FILE)).into_iter().map(PathBuf::from).collect();
         let excluded = lines(&cache_file.with_file_name(EXCLUDED_FILE));
         let mut this = Self {
@@ -137,8 +148,23 @@ impl Indexing {
             next_cursors: None,
             all_readable: false,
             note: None,
+            starting: None,
         };
-        if this.options.on {
+        if this.options.on && background {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (cache, home, drives, excluded) = (this.cache_file.clone(), this.home.clone(), this.drives.clone(), this.excluded.clone());
+            std::thread::spawn(move || {
+                let mut index = Index::default();
+                let loaded = load_cache(&cache, &home, |path, size, secs| {
+                    let root = drives.iter().find(|r| path.starts_with(r) && !path.starts_with(&home)).map_or(&home, |r| r);
+                    if !indexer::excluded(&excluded, root, path) {
+                        index.insert(path, size, secs);
+                    }
+                });
+                let _ = tx.send((index, loaded));
+            });
+            this.starting = Some(rx);
+        } else if this.options.on {
             let loaded = this.load();
             this.watch();
             match this.checkpoint().filter(|_| loaded) {
@@ -215,6 +241,7 @@ impl Indexing {
     }
 
     fn scan(&mut self) {
+        self.starting = None;
         // 읽기 전에 위치를 잡아야 읽는 동안의 변화가 다음에 다시 반영된다.
         self.next_cursors = usn::cursors(&self.volumes());
         self.cursors = None;
@@ -266,6 +293,7 @@ impl Indexing {
         let was_on = self.options.on;
         self.options = options;
         if !self.options.on {
+            self.starting = None;
             self.index = Index::default();
             self.rx = None;
             self.watcher = None;
@@ -325,6 +353,25 @@ impl Indexing {
     /// 스캔과 감시에서 온 것을 색인에 반영한다. 화면을 다시 그려야 하면 true.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
+        if let Some(rx) = &self.starting {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                result => {
+                    let (index, loaded) = result.unwrap_or((Index::default(), false));
+                    self.starting = None;
+                    self.index = index;
+                    self.watch();
+                    match self.checkpoint().filter(|_| loaded) {
+                        Some(saved) => {
+                            self.all_readable = saved.all_readable;
+                            self.catch_up(saved.cursors);
+                        }
+                        None => self.scan(),
+                    }
+                    changed = true;
+                }
+            }
+        }
         let started = Instant::now();
         while let Some(rx) = &self.rx {
             if started.elapsed() > DRAIN_BUDGET {
@@ -467,7 +514,7 @@ impl Indexing {
     }
 
     pub fn is_scanning(&self) -> bool {
-        self.rx.is_some() && !self.quiet
+        (self.rx.is_some() && !self.quiet) || self.starting.is_some()
     }
 
     /// 이름 조건에 종류와 드라이브 조건을 더해 찾는다. `kinds`는 `kinds::Kind::bit`를 모은 값(0이면 전부),

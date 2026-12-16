@@ -42,6 +42,9 @@ pub struct Settings {
     pub favorites: Vec<PathBuf>,
     pub context_hidden: Vec<String>,
     pub context_order: Vec<String>,
+    /// 우클릭 메뉴 구성: 0 기본, 1~3 커스텀. 커스텀은 항목 번호와 구분선("-")을 직접 늘어놓는다.
+    pub context_profile: usize,
+    pub context_custom: [Vec<String>; 3],
     /// (명령 이름, 단축키 표기) 쌍.
     pub shortcuts: Vec<(String, String)>,
     pub language: String,
@@ -56,6 +59,8 @@ pub struct Settings {
     pub start_in: String,
     /// 강조 색 `RRGGBB`. 비면 테마 기본.
     pub accent: String,
+    /// 글자 크기(px). 11 작게, 12 보통, 13 크게, 15 아주 크게.
+    pub font_size: u32,
 }
 
 impl Default for Settings {
@@ -85,6 +90,8 @@ impl Default for Settings {
             favorites: Vec::new(),
             context_hidden: Vec::new(),
             context_order: Vec::new(),
+            context_profile: 0,
+            context_custom: Default::default(),
             shortcuts: Vec::new(),
             language: "ko".into(),
             close_to_tray: true,
@@ -94,6 +101,7 @@ impl Default for Settings {
             single_click: false,
             start_in: "pc".into(),
             accent: String::new(),
+            font_size: 12,
         }
     }
 }
@@ -138,6 +146,13 @@ pub fn settings_path() -> PathBuf {
 }
 
 /// 저장된 설정을 읽는다. 파일이 없거나 읽을 수 없으면 기본값.
+/// 화면 전체 기본 글자 크기. 설정을 읽거나 바꿀 때 맞춘다.
+pub static FONT_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(12);
+
+pub fn font_px() -> f32 {
+    FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
 pub fn load() -> Settings {
     match std::fs::read_to_string(settings_path()) {
         Ok(text) => Settings::parse(&text),
@@ -221,6 +236,7 @@ impl Settings {
         line("single_click", bool_text(self.single_click));
         line("start_in", &self.start_in);
         line("accent", &self.accent);
+        line("font_size", &self.font_size.to_string());
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
         }
@@ -229,6 +245,12 @@ impl Settings {
         }
         for item in &self.context_order {
             line("context_order", item);
+        }
+        line("context_profile", &self.context_profile.to_string());
+        for (n, list) in self.context_custom.iter().enumerate() {
+            for item in list {
+                line(&format!("context_custom{}", n + 1), item);
+            }
         }
         for (action, key) in &self.shortcuts {
             // 명령 이름과 단축키는 탭으로 나눈다 (둘 다 '='를 품을 수 있다).
@@ -243,6 +265,7 @@ impl Settings {
         let mut seen_favorites = false;
         let mut seen_hidden = false;
         let mut seen_order = false;
+        let mut seen_custom = [false; 3];
         let mut seen_shortcuts = false;
         for raw in text.lines() {
             let line = raw.trim_start();
@@ -270,6 +293,23 @@ impl Settings {
                     }
                     if !value.is_empty() {
                         s.context_hidden.push(value.to_string());
+                    }
+                    continue;
+                }
+                "context_profile" => {
+                    if let Ok(n) = value.trim().parse::<usize>() {
+                        s.context_profile = n.min(4);
+                    }
+                    continue;
+                }
+                "context_custom1" | "context_custom2" | "context_custom3" => {
+                    let n = usize::from(key.as_bytes()[14] - b'1');
+                    if !seen_custom[n] {
+                        s.context_custom[n].clear();
+                        seen_custom[n] = true;
+                    }
+                    if !value.is_empty() {
+                        s.context_custom[n].push(value.to_string());
                     }
                     continue;
                 }
@@ -334,6 +374,11 @@ impl Settings {
                 "compare_preview" => set_bool(&mut s.compare_preview, value),
                 "show_ext" => set_bool(&mut s.show_ext, value),
                 "single_click" => set_bool(&mut s.single_click, value),
+                "font_size" => {
+                    if let Ok(n) = value.trim().parse::<u32>() {
+                        s.font_size = n.clamp(10, 20);
+                    }
+                }
                 "start_in" if matches!(value, "pc" | "home") => s.start_in = value.into(),
                 "accent" if value.is_empty() || crate::theme::parse_hex(value).is_some() => s.accent = value.into(),
                 _ => {}
@@ -384,6 +429,8 @@ mod tests {
             favorites: vec![PathBuf::from(r"C:\Users\a b\문서"), PathBuf::from(r"D:\자료")],
             context_hidden: vec!["open".into(), "zip".into()],
             context_order: vec!["zip".into(), "open".into()],
+            context_profile: 2,
+            context_custom: [vec![], vec!["open".into(), "-".into(), "shell_verb_print".into()], vec![]],
             shortcuts: vec![("settings".into(), "Ctrl+,".into()), ("search".into(), "Ctrl+Shift+F".into())],
             language: "ja".into(),
             close_to_tray: false,
@@ -393,6 +440,7 @@ mod tests {
             single_click: true,
             start_in: "home".into(),
             accent: "1f6fcb".into(),
+            font_size: 14,
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
     }

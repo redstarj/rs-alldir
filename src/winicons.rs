@@ -27,6 +27,10 @@ pub enum Kind {
     Drive,
     /// 소문자 확장자 (없으면 빈 글).
     File(String),
+    /// 실제 경로의 아이콘(알려진 폴더, 드라이브). 파일에 직접 묻는다.
+    Path(String),
+    /// Windows 기본 아이콘 번호(SIID).
+    Stock(i32),
 }
 
 impl Kind {
@@ -74,7 +78,7 @@ fn load_type_name(kind: &Kind) -> String {
     const TYPE_NAME: u32 = 0x400; // SHGFI_TYPENAME
     const BY_ATTRIBUTES: u32 = 0x10;
     let (name, attributes) = match kind {
-        Kind::Folder | Kind::Drive => ("folder".to_string(), 0x10),
+        Kind::Folder | Kind::Drive | Kind::Path(_) | Kind::Stock(_) => ("folder".to_string(), 0x10),
         Kind::File(ext) if ext.is_empty() => ("file".to_string(), 0x80),
         Kind::File(ext) => (format!("file.{ext}"), 0x80),
     };
@@ -182,6 +186,23 @@ fn load(kind: &Kind) -> Option<(u32, u32, Vec<u8>)> {
             let mut info: sys::StockIconInfo = unsafe { std::mem::zeroed() };
             info.size = std::mem::size_of::<sys::StockIconInfo>() as u32;
             if unsafe { sys::SHGetStockIconInfo(id, ICON, &mut info) } != 0 {
+                return None;
+            }
+            info.icon
+        }
+        Kind::Stock(id) => {
+            let mut info: sys::StockIconInfo = unsafe { std::mem::zeroed() };
+            info.size = std::mem::size_of::<sys::StockIconInfo>() as u32;
+            if unsafe { sys::SHGetStockIconInfo(*id, ICON, &mut info) } != 0 {
+                return None;
+            }
+            info.icon
+        }
+        Kind::Path(path) => {
+            let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            let mut info: sys::FileInfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<sys::FileInfo>() as u32;
+            if unsafe { sys::SHGetFileInfoW(name.as_ptr(), 0, &mut info, size, ICON) } == 0 {
                 return None;
             }
             info.icon
