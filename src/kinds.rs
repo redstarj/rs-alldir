@@ -62,9 +62,10 @@ pub fn name_in(mask: u8, name: &str) -> bool {
     of_name(name).is_some_and(|kind| mask & kind.bit() != 0)
 }
 
-/// 폴더인지 확인할 가치가 있는 이름인지 (확장명이 없는 이름). 파일 하나하나를 읽지 않으려는 거름망.
+/// 폴더인지 확인할 가치가 있는 이름인지. 파일 하나하나를 읽지 않으려는 거름망이라
+/// 알려진 파일 확장명이 붙은 이름만 빼고, "my.folder" 같은 점 있는 폴더 이름은 후보로 둔다.
 pub fn may_be_folder(name: &str) -> bool {
-    Path::new(name).extension().is_none()
+    of_name(name).is_none()
 }
 
 #[cfg(test)]
@@ -99,6 +100,8 @@ mod tests {
     #[test]
     fn folder_prefilter_skips_names_with_extensions() {
         assert!(may_be_folder("Documents"));
+        assert!(may_be_folder("my.folder"));
         assert!(!may_be_folder("a.txt"));
+        assert!(!may_be_folder("backup.zip"));
     }
 }

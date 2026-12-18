@@ -495,7 +495,7 @@ impl App {
                         &t,
                         tx("백그라운드"),
                         vec![
-                            row(&t, tx("트레이에 상주"), tx("다시 켜면 적용됩니다"), switch(&t, "tray", s.tray, cx)),
+                            row(&t, tx("트레이에 상주"), tx("아이콘을 더블클릭하면 창을 엽니다"), switch(&t, "tray", s.tray, cx)),
                             row(&t, tx("닫으면 트레이로 숨기기"), "", switch(&t, "close_to_tray", s.close_to_tray, cx)),
                         ],
                     ),
@@ -956,7 +956,18 @@ impl App {
                         self.status = e;
                     }
                 }
-                "tray" => self.settings.tray = !self.settings.tray,
+                "tray" => {
+                    self.settings.tray = !self.settings.tray;
+                    // 다시 켤 때까지 기다리지 않고 바로 반영한다. 예전에는
+                    // 켠 뒤 창을 닫으면 아이콘 없이 숨기만 해 다시 열 길이 없었다.
+                    if self.settings.tray {
+                        if self.tray.is_none() {
+                            self.tray = Some(crate::tray::Tray::start());
+                        }
+                    } else {
+                        self.stop_tray();
+                    }
+                }
                 "autostart" => {
                     self.settings.autostart = !self.settings.autostart;
                     set_autostart(self.settings.autostart);
@@ -983,13 +994,14 @@ impl App {
                             self.settings.context_custom[n - 1] = Self::default_custom_layout();
                         }
                     } else if id == "cx_reset" {
+                        // 4는 추천 구성이라 커스텀 목록이 없다 (context_custom은 1~3뿐).
                         let n = self.settings.context_profile;
-                        if n > 0 {
+                        if (1..=3).contains(&n) {
                             self.settings.context_custom[n - 1] = Self::default_custom_layout();
                         }
                     } else if let Some((verb, arg)) = id.strip_prefix("cx_").and_then(|r| r.split_once(':')) {
                         let n = self.settings.context_profile;
-                        if n > 0 {
+                        if (1..=3).contains(&n) {
                             let list = &mut self.settings.context_custom[n - 1];
                             match (verb, arg.parse::<usize>()) {
                                 ("up", Ok(i)) if i > 0 && i < list.len() => list.swap(i, i - 1),

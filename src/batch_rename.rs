@@ -170,7 +170,7 @@ pub fn plan(items: &[PathBuf], rules: &Rules) -> Vec<Planned> {
         let target = key(&p.to);
         if doubled.contains(&target) {
             p.problem = Some(crate::lang::tx("새 이름이 서로 겹칩니다.").into());
-        } else if !sources.contains(&target) && p.to.exists() {
+        } else if !sources.contains(&target) && p.to.symlink_metadata().is_ok() {
             p.problem = Some(crate::lang::tx("같은 이름이 이미 있습니다.").into());
         }
     }
@@ -194,7 +194,7 @@ pub fn apply_pairs(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     let step = |from: &Path, to: &Path, done: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
         // rename은 있는 파일을 덮어쓰므로 먼저 확인한다.
-        if to.exists() {
+        if to.symlink_metadata().is_ok() {
             return Err(tf!("이름 변경 실패: {} — 같은 이름이 이미 있습니다.", from.display()));
         }
         std::fs::rename(from, to).map_err(|e| tf!("이름 변경 실패: {} — {e}", from.display(); e))?;

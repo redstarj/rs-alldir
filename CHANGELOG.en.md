@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.5 (2026-12-18)
+
+New
+- Edit inside an archive (zip/cbz): add files and folders (drag and drop, paste, copy/move from the other panel), delete entries, rename, and create a new folder. Name clashes get a number so both are kept, and deletion asks first because it cannot be undone. 7z/cb7 and password-protected zips stay read-only, with the reason shown
+- Tray icon right-click menu: Open, Search, Check for updates, Quit. Double-click opens the window
+- Turning "Stay in tray" on or off in Settings applies at once, without restarting
+
+Fixed
+- Audit fixes: archive entry names such as `.. ` or `.. .`, reserved names (CON, COM1, …) and forbidden characters can no longer escape the extraction folder; extracting onto a broken symlink no longer overwrites its target; previews of archives with duplicated entry names no longer accumulate copies; cancelling or skipping during flat extraction is no longer reported as done; "This PC" is back in the address drop-down; a Settings action under the recommended context-menu profile can no longer crash the program
+
 ## 0.21.4 (2026-12-16)
 
 New

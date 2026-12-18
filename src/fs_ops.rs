@@ -88,6 +88,9 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
         return Err(tf!("대상 폴더가 없습니다: {}", dest.display()));
     }
     let mut items = Vec::new();
+    // 같은 배치에서 이미 잡힌 대상 이름(소문자). 서로 다른 폴더의 같은 이름 파일을
+    // 한꺼번에 복사하면 디스크에는 아직 없어서, 이걸 보지 않으면 정책(둘 다 두기·건너뛰기)이 깨진다.
+    let mut planned: std::collections::HashSet<String> = std::collections::HashSet::new();
     for src in srcs {
         let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return Err(tf!("드라이브 전체는 복사하거나 옮길 수 없습니다: {}", src.display()));
@@ -101,8 +104,36 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
         }
         let target = dest.join(&name);
         let mut new_name = None;
-        if target.symlink_metadata().is_ok() {
-            let keep_both = || unique_dest_styled(dest, &name, style).file_name().map(|n| n.to_string_lossy().into_owned());
+        if planned.contains(&name.to_lowercase()) && !same_folder && matches!(conflict, Conflict::Skip) {
+            continue;
+        }
+        if target.symlink_metadata().is_ok() || planned.contains(&name.to_lowercase()) {
+            let keep_both = || {
+                let first = unique_dest_styled(dest, &name, style);
+                let first_name = first.file_name().map(|n| n.to_string_lossy().into_owned());
+                if !planned.contains(&first_name.as_deref().unwrap_or_default().to_lowercase()) {
+                    return first_name;
+                }
+                // 디스크에는 없지만 이 배치에서 잡힌 이름이면 번호를 올려 피한다.
+                let (stem, ext) = match name.rsplit_once('.') {
+                    Some((s, e)) if !s.is_empty() && !src.is_dir() => (s.to_string(), format!(".{e}")),
+                    _ => (name.clone(), String::new()),
+                };
+                for n in 1..10000 {
+                    let mark = match style {
+                        NameStyle::Number => format!(" ({n})"),
+                        NameStyle::Copy => {
+                            let word = crate::lang::tx("복사본");
+                            if n == 1 { format!(" - {word}") } else { format!(" - {word} ({n})") }
+                        }
+                    };
+                    let cand = format!("{stem}{mark}{ext}");
+                    if !planned.contains(&cand.to_lowercase()) && dest.join(&cand).symlink_metadata().is_err() {
+                        return Some(cand);
+                    }
+                }
+                first_name
+            };
             if same_folder {
                 new_name = keep_both();
             } else {
@@ -119,6 +150,7 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
                 }
             }
         }
+        planned.insert(new_name.as_deref().unwrap_or(&name).to_lowercase());
         items.push(Item { from: native(src), to_dir: native(dest), name: new_name });
     }
     Ok(items)
@@ -134,6 +166,11 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     }
     if name.ends_with('.') || name.ends_with(' ') {
         return Err(crate::lang::tx("이름은 점이나 빈칸으로 끝날 수 없습니다.").into());
+    }
+    // Windows 예약 이름은 확장명이 붙어도 장치가 된다 (CON, CON.txt, COM1 ...).
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9") {
+        return Err(crate::lang::tx("Windows 예약 이름은 쓸 수 없습니다.").into());
     }
     Ok(())
 }
@@ -327,5 +364,43 @@ mod tests {
         assert_eq!(plan().len(), 1);
         assert_eq!(plan()[0].name, None);
         assert_eq!(Conflict::parse("newer"), Conflict::Newer);
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rsalldir_fsops_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["a", "b", "dest"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn reserved_windows_names_are_refused() {
+        for bad in ["CON", "con.txt", "COM1", "lpt9.log", "NUL"] {
+            assert!(validate_name(bad).is_err(), "{bad}");
+        }
+        for good in ["console.txt", "com10.txt", "a.txt"] {
+            assert!(validate_name(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn same_name_twice_in_one_batch_follows_the_conflict_policy() {
+        let d = temp("dup");
+        std::fs::write(d.join("a/f.txt"), "a").unwrap();
+        std::fs::write(d.join("b/f.txt"), "b").unwrap();
+        let srcs = [d.join("a/f.txt"), d.join("b/f.txt")];
+        let keep = plan_transfer(&srcs, &d.join("dest"), Conflict::KeepBoth, false, NameStyle::Number).unwrap();
+        assert_eq!(keep.len(), 2);
+        assert_eq!(keep[0].name, None);
+        assert_eq!(keep[1].name.as_deref(), Some("f (1).txt"));
+        let skip = plan_transfer(&srcs, &d.join("dest"), Conflict::Skip, false, NameStyle::Number).unwrap();
+        assert_eq!(skip.len(), 1);
     }
 }

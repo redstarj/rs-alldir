@@ -118,7 +118,9 @@ impl Theme {
     /// 실행 파일 옆 theme.txt가 있으면 읽어 덮어씀. `preset = light|dark` 지원.
     pub fn load() -> Self {
         let mut theme = Theme::dark();
-        let Ok(text) = std::fs::read_to_string("theme.txt") else {
+        let beside_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("theme.txt")));
+        let Some(path) = beside_exe else { return theme };
+        let Ok(text) = std::fs::read_to_string(path) else {
             return theme;
         };
         for line in text.lines() {

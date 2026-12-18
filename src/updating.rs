@@ -48,6 +48,7 @@ impl App {
             match restarted {
                 Ok(_) => {
                     self.quit_requested = true;
+                    self.stop_tray();
                     cx.quit();
                 }
                 Err(e) => self.update = update::Flow::Installed(Err(e.to_string())),

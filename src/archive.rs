@@ -72,29 +72,73 @@ pub fn decode_name(raw: &[u8]) -> String {
     }
 }
 
-/// 사용자가 준 `inner`를 정리한다 ('\\'→'/', 빈 조각·'.' 제거). '..'가 있으면 거절.
+/// 사용자가 준 `inner`를 정리한다 ('\\'→'/', 빈 조각·'.' 제거).
+/// `..`는 물론 Windows가 `..`로 접는 변형(`.. `, `.. .` 등)과
+/// 예약 이름·금지 문자가 든 조각도 거절한다 (`safe_path`와 같은 기준).
 fn clean_inner(inner: &str) -> Result<String, String> {
-    let mut parts = Vec::new();
-    for part in inner.replace('\\', "/").split('/') {
-        match part {
-            "" | "." => {}
-            ".." => return Err(tf!("잘못된 압축 내부 경로: {inner}"; inner)),
-            _ => parts.push(part.to_string()),
-        }
+    let cleaned: Vec<String> = inner
+        .replace('\\', "/")
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(|p| p.to_string())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(String::new());
     }
-    Ok(parts.join("/"))
+    let joined = cleaned.join("/");
+    match safe_path(&joined) {
+        Some(p) if p == joined => Ok(joined),
+        _ => Err(tf!("잘못된 압축 내부 경로: {inner}"; inner)),
+    }
+}
+
+/// Windows 예약 장치 이름인지. 확장명이 붙어도(`CON.txt`),
+/// 줄기 끝 빈칸·점이 있어도(`COM1 .txt`), 위첨자 숫자(`COM¹`)여도 장치로 본다.
+fn is_reserved_name(comp: &str) -> bool {
+    let stem = comp.split('.').next().unwrap_or(comp).trim_end_matches([' ', '.']);
+    let stem: String = stem
+        .chars()
+        .map(|c| match c {
+            '¹' => '1',
+            '²' => '2',
+            '³' => '3',
+            c => c.to_ascii_uppercase(),
+        })
+        .collect();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
 }
 
 /// 압축 항목 이름이 안전한 상대 경로인지 검사하고 정리한다.
 /// 상위 폴더로 나가거나(`..`) 절대 경로·드라이브(`C:`)·ADS(`:`)인 이름은 None으로 걸러낸다.
+/// Windows는 조각 끝의 빈칸·점을 지우고 보므로 `.. `·`.. .`·`...` 같은 변형도
+/// `..`/`.`/빈 이름으로 접혀 탈출·덮어쓰기가 된다. 그런 조각과 예약 이름,
+/// 금지 문자(`< > : " | ? *`와 제어 문자)가 든 조각도 함께 걸러낸다.
 fn safe_path(name: &str) -> Option<String> {
     let name = name.replace('\\', "/");
-    if name.starts_with('/') || name.contains('\0') {
+    if name.starts_with('/') {
         return None;
     }
     let comps: Vec<&str> = name.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
-    if comps.is_empty() || comps.iter().any(|c| *c == ".." || c.contains(':')) {
+    if comps.is_empty() {
         return None;
+    }
+    for c in &comps {
+        // 끝 빈칸·점은 Windows가 지운다: `.. `→`..`, `...`→빈 이름, `file.`→`file`(충돌).
+        // 앞 빈칸만 있는 ` ..`도 같은 것으로 보고 거절한다.
+        if c.ends_with(' ') || c.ends_with('.') || matches!(c.trim_matches(' '), "." | "..") {
+            return None;
+        }
+        if c.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch)) {
+            return None;
+        }
+        if is_reserved_name(c) {
+            return None;
+        }
     }
     Some(comps.join("/"))
 }
@@ -435,9 +479,14 @@ pub fn read_pw(path: &Path, inner: &str, max: u64, pw: Option<&str>) -> Result<V
     if e.size > max {
         return Err(tf!("파일이 너무 큽니다 ({} MB 넘음)", max / 1_000_000));
     }
+    // 같은 이름 항목이 여럿이면 첫 번째만 읽는다. 경로만으로 고르면
+    // 중복 항목 내용이 뒤에 계속 붙어 크기가 불어나고 내용도 섞인다.
+    let target_idx = e.idx;
     let mut buf = Vec::new();
     let mut sink = |r: &Raw, rd: &mut dyn Read| -> Result<(), String> {
-        rd.take(max + 1).read_to_end(&mut buf).map(|_| ()).map_err(|err| {
+        // 누적 크기도 상한을 넘지 않게 남은 만큼만 읽는다.
+        let room = (max + 1).saturating_sub(buf.len() as u64);
+        rd.take(room).read_to_end(&mut buf).map(|_| ()).map_err(|err| {
             if r.encrypted {
                 crate::lang::tx(PW_WRONG).to_string()
             } else {
@@ -445,7 +494,7 @@ pub fn read_pw(path: &Path, inner: &str, max: u64, pw: Option<&str>) -> Result<V
             }
         })
     };
-    visit(path, &raws, pw, &|r| r.path == inner, &mut sink)?;
+    visit(path, &raws, pw, &|r| r.idx == target_idx, &mut sink)?;
     if buf.len() as u64 > max {
         return Err(crate::lang::tx("파일이 너무 큽니다").to_string());
     }
@@ -458,9 +507,11 @@ pub fn read(path: &Path, inner: &str, max: u64) -> Result<Vec<u8>, String> {
 }
 
 /// 이름이 겹치면 "이름 (1).확장자" 식으로 빈 이름을 찾는다.
+/// 깨진 심링크도 있는 것으로 본다: `exists()`는 링크를 따라가 false가 되어
+/// 그 자리에 쓰면 링크 대상(폴더 밖일 수 있다)을 덮어쓴다.
 fn resolve_conflict(dest_dir: &Path, file_name: &str) -> PathBuf {
     let candidate = dest_dir.join(file_name);
-    if !candidate.exists() {
+    if candidate.symlink_metadata().is_err() {
         return candidate;
     }
     let path = Path::new(file_name);
@@ -473,7 +524,7 @@ fn resolve_conflict(dest_dir: &Path, file_name: &str) -> PathBuf {
             None => format!("{stem} ({n})"),
         };
         let candidate = dest_dir.join(new_name);
-        if !candidate.exists() {
+        if candidate.symlink_metadata().is_err() {
             return candidate;
         }
         n += 1;
@@ -565,68 +616,370 @@ pub fn extract_to(path: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, 
     extract_to_pw(path, inner, dest_dir, None)
 }
 
-/// 고른 파일·폴더를 `dest` zip 하나로 묶는다. 폴더는 재귀로 넣고,
-/// 항목 이름은 각 원본의 부모 폴더 기준 상대 경로다. 링크는 따라가지 않는다.
-/// 이미 있는 `dest`는 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
-/// zip에 파일을 더한다. 사본에 쓴 다음 바꿔치기해서, 중간에 실패해도 원본은 그대로다.
-/// 같은 이름이 있으면 번호를 붙여 둘 다 둔다. 암호가 걸린 압축 파일은 받지 않는다. 폴더는 건너뛴다.
-pub fn add_to_zip(zip_path: &Path, files: &[PathBuf]) -> Result<usize, String> {
-    let fail = |e: String| tf!("압축 파일에 넣지 못했습니다: {e}"; e);
-    let mut names = HashSet::new();
-    {
-        let file = File::open(zip_path).map_err(|e| fail(e.to_string()))?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| fail(e.to_string()))?;
-        for i in 0..archive.len() {
-            let entry = archive.by_index_raw(i).map_err(|e| fail(e.to_string()))?;
-            if entry.encrypted() {
-                return Err(crate::lang::tx("암호가 걸린 압축 파일에는 넣을 수 없습니다.").into());
-            }
-            names.insert(decode_name(entry.name_raw()).to_lowercase());
+/// 안에서 고칠 수 없는 압축 파일이면 그 까닭. 고칠 수 있으면 None.
+/// 화면이 먼저 알려 주려고 쓴다. 실제 고치기 함수들도 같은 검사를 한다.
+/// 7z 계열은 읽기 전용으로 두고, 암호가 걸린 zip은 암호를 벗기지 않도록 거절한다.
+pub fn edit_blocked(path: &Path) -> Option<String> {
+    match kind_of(path) {
+        Some(Kind::SevenZ) => Some(
+            crate::lang::tx("7z 압축 파일은 안에서 바꿀 수 없습니다 (읽기 전용). 풀어서 고친 뒤 다시 압축하세요.").into(),
+        ),
+        Some(Kind::Zip) if needs_password(path) => Some(
+            crate::lang::tx("암호가 걸린 압축 파일은 안에서 바꿀 수 없습니다. 암호를 풀어 다시 압축한 뒤 고치세요.").into(),
+        ),
+        Some(Kind::Zip) => None,
+        None => Some(crate::lang::tx("zip 파일만 안에서 바꿀 수 있습니다.").into()),
+    }
+}
+
+fn edit_err(e: impl std::fmt::Display) -> String {
+    tf!("압축 파일을 고치지 못했습니다: {e}"; e)
+}
+
+/// 재작성할 때 항목 하나를 어떻게 할지.
+enum Keep {
+    /// 원래 이름 그대로.
+    Same,
+    /// 빼고 쓴다 (삭제).
+    Drop,
+    /// 이 이름으로 쓴다 (이름 변경). 폴더면 끝의 '/'는 쓰기 쪽이 붙인다.
+    As(String),
+}
+
+/// zip 항목 하나의 정보. `raw`는 원래 이름(CP949면 풀어 읽은 글자),
+/// `path`는 안전 검사를 통과한 정리된 경로다. 위험한 이름이면 None이고,
+/// 그런 항목은 목록에 안 보이지만 고칠 때 조용히 지우지 않고 그대로 옮긴다.
+struct Meta {
+    idx: usize,
+    raw: String,
+    path: Option<String>,
+    is_dir: bool,
+}
+
+fn zip_metas(ar: &mut zip::ZipArchive<File>) -> Result<Vec<Meta>, String> {
+    let mut out = Vec::with_capacity(ar.len());
+    for idx in 0..ar.len() {
+        let f = ar.by_index_raw(idx).map_err(edit_err)?;
+        if f.encrypted() {
+            return Err(crate::lang::tx(
+                "암호가 걸린 압축 파일은 안에서 바꿀 수 없습니다. 암호를 풀어 다시 압축한 뒤 고치세요.",
+            )
+            .into());
+        }
+        let raw = decode_name(f.name_raw());
+        let is_dir = f.is_dir() || raw.ends_with('/') || raw.ends_with('\\');
+        out.push(Meta { idx, path: safe_path(&raw), raw, is_dir });
+    }
+    Ok(out)
+}
+
+/// 같은 폴더에 임시 파일을 새로 만든다. 이름이 겹치면 다른 번호로 다시 시도한다.
+fn create_temp(zip_path: &Path) -> Result<(PathBuf, File), String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = zip_path.as_os_str().to_owned();
+        name.push(format!(".{}-{n}.tmp", std::process::id()));
+        let temp = PathBuf::from(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(edit_err(e)),
         }
     }
-    let mut temp = zip_path.as_os_str().to_owned();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    let temp = PathBuf::from(temp);
-    if temp.exists() {
-        return Err(fail(tf!("임시 파일이 남아 있습니다: {}", temp.display())));
+    Err(edit_err(crate::lang::tx("임시 파일을 만들 수 없습니다")))
+}
+
+/// zip을 임시 파일에 다시 쓴 다음 원본과 바꿔치기한다.
+/// 중간에 실패하면 임시 파일만 지우고 원본은 그대로다.
+/// 남기는 항목은 압축된 바이트를 그대로 옮기므로 다시 압축하지 않고,
+/// 이 프로그램이 풀 수 없는 압축 방식의 항목도 그대로 남는다.
+/// `plan`은 항목 목록과 원본·쓰기 쪽을 받아 `copy_entries`로 남길 것을 쓰고
+/// 더 넣을 것을 쓰면 된다. 마지막 인수는 임시 파일 경로다(자기 자신을 넣지 않게).
+fn rewrite_zip<T>(
+    zip_path: &Path,
+    plan: impl FnOnce(&[Meta], &mut zip::ZipArchive<File>, &mut zip::ZipWriter<File>, &Path) -> Result<T, String>,
+) -> Result<T, String> {
+    if kind_of(zip_path) != Some(Kind::Zip) {
+        return Err(edit_blocked(zip_path).unwrap_or_default());
     }
-    let written = (|| -> Result<usize, String> {
-        std::fs::copy(zip_path, &temp).map_err(|e| e.to_string())?;
-        let file = std::fs::OpenOptions::new().read(true).write(true).open(&temp).map_err(|e| e.to_string())?;
-        let mut writer = zip::ZipWriter::new_append(file).map_err(|e| e.to_string())?;
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .large_file(true);
+    let mut src = open_zip(zip_path)?;
+    let metas = zip_metas(&mut src)?;
+    let comment = src.comment().to_vec();
+    let (temp, file) = create_temp(zip_path)?;
+    let written = (|| -> Result<T, String> {
+        let mut writer = zip::ZipWriter::new(file);
+        writer.set_raw_comment(comment.into_boxed_slice());
+        let out = plan(&metas, &mut src, &mut writer, &temp)?;
+        let file = writer.finish().map_err(edit_err)?;
+        file.sync_all().map_err(edit_err)?;
+        Ok(out)
+    })();
+    // 윈도우에서는 열어 둔 파일을 바꿔치기할 수 없어 먼저 닫는다.
+    drop(src);
+    match written {
+        Ok(out) => {
+            if let Ok(meta) = std::fs::metadata(zip_path) {
+                let _ = std::fs::set_permissions(&temp, meta.permissions());
+            }
+            match std::fs::rename(&temp, zip_path) {
+                Ok(()) => Ok(out),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&temp);
+                    Err(edit_err(e))
+                }
+            }
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
+}
+
+/// `keeps`대로 항목들을 새 zip에 옮긴다. 파일은 압축된 채로, 폴더는 이름과 날짜만 옮긴다.
+fn copy_entries(
+    src: &mut zip::ZipArchive<File>,
+    writer: &mut zip::ZipWriter<File>,
+    metas: &[Meta],
+    keeps: &[Keep],
+) -> Result<(), String> {
+    for (meta, keep) in metas.iter().zip(keeps) {
+        let name = match keep {
+            Keep::Drop => continue,
+            Keep::Same => meta.raw.replace('\\', "/"),
+            Keep::As(name) => name.clone(),
+        };
+        let entry = src.by_index_raw(meta.idx).map_err(edit_err)?;
+        if meta.is_dir {
+            let mut options = zip::write::SimpleFileOptions::default()
+                .unix_permissions(entry.unix_mode().unwrap_or(0o755));
+            if let Some(mtime) = entry.last_modified().filter(|m| m.is_valid()) {
+                options = options.last_modified_time(mtime);
+            }
+            writer.add_directory(name.trim_end_matches('/'), options).map_err(edit_err)?;
+        } else {
+            writer.raw_copy_file_rename(entry, name).map_err(edit_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// 이미 있는 이름들(소문자로 바꾼 전체 경로와 그 상위 폴더들).
+/// 폴더 항목이 따로 없어도 파일 경로에서 폴더가 있는 것으로 본다.
+fn taken_names(metas: &[Meta]) -> HashSet<String> {
+    let mut taken = HashSet::new();
+    for meta in metas {
+        let Some(path) = &meta.path else { continue };
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            taken.insert(prefix.to_lowercase());
+        }
+    }
+    taken
+}
+
+/// `inner_dir` 아래 `name`이 겹치면 "이름 (2).확장자" 식으로 빈 이름을 찾아 전체 경로를 돌려준다.
+fn numbered_name(taken: &mut HashSet<String>, inner_dir: &str, name: &str, is_dir: bool) -> String {
+    let join = |n: &str| if inner_dir.is_empty() { n.to_string() } else { format!("{inner_dir}/{n}") };
+    let mut candidate = name.to_string();
+    let mut n = 2;
+    while !taken.insert(join(&candidate).to_lowercase()) {
+        candidate = match name.rsplit_once('.') {
+            Some((stem, ext)) if !is_dir && !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{name} ({n})"),
+        };
+        n += 1;
+    }
+    join(&candidate)
+}
+
+/// 원본 파일·폴더를 `dest` 자리(압축 안 전체 경로)에 쓴다. 폴더는 재귀로 넣고 링크는 따라가지 않는다.
+/// 고치는 중인 zip 자신과 임시 파일은 건너뛴다 (zip이 든 폴더를 통째로 넣을 때).
+fn write_source(
+    writer: &mut zip::ZipWriter<File>,
+    source: &Path,
+    dest: &str,
+    skip: &[&Path],
+) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(source).map_err(edit_err)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let same = |p: &Path| {
+        source == p
+            || (source.file_name() == p.file_name()
+                && matches!(
+                    (std::fs::canonicalize(source), std::fs::canonicalize(p)),
+                    (Ok(a), Ok(b)) if a == b
+                ))
+    };
+    if skip.iter().any(|p| same(p)) {
+        return Ok(());
+    }
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    if meta.is_dir() {
+        writer.add_directory(dest, options).map_err(edit_err)?;
+        let mut children: Vec<PathBuf> = std::fs::read_dir(source)
+            .map_err(edit_err)?
+            .map(|e| e.map(|e| e.path()).map_err(edit_err))
+            .collect::<Result<_, _>>()?;
+        children.sort();
+        for child in children {
+            let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !name.is_empty() {
+                write_source(writer, &child, &format!("{dest}/{name}"), skip)?;
+            }
+        }
+    } else if meta.is_file() {
+        writer.start_file(dest, options).map_err(edit_err)?;
+        let mut input = File::open(source).map_err(edit_err)?;
+        std::io::copy(&mut input, writer).map_err(edit_err)?;
+    }
+    Ok(())
+}
+
+/// zip 안 `inner_dir` 폴더에 파일·폴더를 넣는다. 폴더는 재귀로 넣고,
+/// 같은 이름이 있으면 번호를 붙여 둘 다 둔다. 넣은 개수를 돌려준다.
+pub fn add_to_zip_at(zip_path: &Path, inner_dir: &str, files: &[PathBuf]) -> Result<usize, String> {
+    let inner = clean_inner(inner_dir)?;
+    if files.is_empty() {
+        return Err(crate::lang::tx("넣을 파일이 없습니다").into());
+    }
+    for source in files {
+        if source.file_name().is_none() || source.symlink_metadata().is_err() {
+            return Err(tf!("넣을 파일이 없습니다: {}", source.display()));
+        }
+    }
+    rewrite_zip(zip_path, |metas, src, writer, temp| {
+        copy_entries(src, writer, metas, &vec_same(metas.len()))?;
+        let mut taken = taken_names(metas);
         let mut added = 0;
         for source in files {
-            if source == zip_path || source == &temp || source.is_dir() {
+            if source == zip_path || source == temp {
                 continue;
             }
-            let original = source.file_name().ok_or_else(|| source.display().to_string())?.to_string_lossy().into_owned();
-            let parts = Path::new(&original);
-            let stem = parts.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let ext = parts.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            let mut name = original.clone();
-            let mut n = 2;
-            while !names.insert(name.to_lowercase()) {
-                name = format!("{stem} ({n}){ext}");
-                n += 1;
-            }
-            let mut input = File::open(source).map_err(|e| e.to_string())?;
-            writer.start_file(name, options).map_err(|e| e.to_string())?;
-            std::io::copy(&mut input, &mut writer).map_err(|e| e.to_string())?;
+            let name = source.file_name().unwrap().to_string_lossy().into_owned();
+            let is_dir = source.is_dir() && !source.is_symlink();
+            let dest = numbered_name(&mut taken, &inner, &name, is_dir);
+            write_source(writer, source, &dest, &[zip_path, temp])?;
             added += 1;
         }
-        writer.finish().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, zip_path).map_err(|e| e.to_string())?;
+        if added == 0 {
+            return Err(crate::lang::tx("넣을 파일이 없습니다").into());
+        }
         Ok(added)
-    })();
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        fail(e)
     })
 }
 
+fn vec_same(n: usize) -> Vec<Keep> {
+    (0..n).map(|_| Keep::Same).collect()
+}
+
+/// zip 맨 위에 파일·폴더를 넣는다.
+pub fn add_to_zip(zip_path: &Path, files: &[PathBuf]) -> Result<usize, String> {
+    add_to_zip_at(zip_path, "", files)
+}
+
+/// 대소문자를 가리지 않고 `path`가 `target` 자신이거나 그 아래인지.
+/// 목록이 대소문자만 다른 이름을 하나로 합쳐 보이므로 삭제·이름 변경도 그렇게 맞춘다.
+fn at_or_under(path: &str, target: &str) -> bool {
+    let (path, target) = (path.to_lowercase(), target.to_lowercase());
+    path == target || path.starts_with(&format!("{target}/"))
+}
+
+/// zip 안의 파일·폴더들을 지운다. 폴더는 아래까지 함께 지운다. 지운 개수를 돌려준다.
+/// 휴지통이 없어 되돌릴 수 없으므로 화면 쪽에서 먼저 묻는다.
+pub fn delete_from_zip(zip_path: &Path, inners: &[String]) -> Result<usize, String> {
+    let mut targets = Vec::new();
+    for inner in inners {
+        let inner = clean_inner(inner)?;
+        if inner.is_empty() {
+            return Err(crate::lang::tx("지울 항목을 고르세요").into());
+        }
+        targets.push(inner);
+    }
+    if targets.is_empty() {
+        return Err(crate::lang::tx("지울 항목을 고르세요").into());
+    }
+    rewrite_zip(zip_path, |metas, src, writer, _temp| {
+        for target in &targets {
+            if !metas.iter().any(|m| m.path.as_deref().is_some_and(|p| at_or_under(p, target))) {
+                return Err(tf!("압축 파일 안에 없습니다: {inner}"; inner = target));
+            }
+        }
+        let keeps: Vec<Keep> = metas
+            .iter()
+            .map(|m| match &m.path {
+                Some(p) if targets.iter().any(|t| at_or_under(p, t)) => Keep::Drop,
+                _ => Keep::Same,
+            })
+            .collect();
+        copy_entries(src, writer, metas, &keeps)?;
+        Ok(targets.len())
+    })
+}
+
+/// zip 안 항목 하나의 이름을 바꾼다. 폴더면 아래 항목들의 경로도 함께 바뀐다.
+/// `new_name`은 이름 하나만 받는다 (다른 폴더로 옮기기는 안 된다).
+pub fn rename_in_zip(zip_path: &Path, inner: &str, new_name: &str) -> Result<(), String> {
+    crate::fs_ops::validate_name(new_name)?;
+    let inner = clean_inner(inner)?;
+    if inner.is_empty() {
+        return Err(crate::lang::tx("이름을 바꿀 항목을 고르세요").into());
+    }
+    let parent = inner.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let new_full = if parent.is_empty() { new_name.to_string() } else { format!("{parent}/{new_name}") };
+    let depth = inner.split('/').count();
+    rewrite_zip(zip_path, |metas, src, writer, _temp| {
+        if !metas.iter().any(|m| m.path.as_deref().is_some_and(|p| at_or_under(p, &inner))) {
+            return Err(tf!("압축 파일 안에 없습니다: {inner}"; inner));
+        }
+        // 대소문자만 바꾸는 것은 겹침이 아니다.
+        if new_full.to_lowercase() != inner.to_lowercase() && taken_names(metas).contains(&new_full.to_lowercase()) {
+            return Err(tf!("같은 이름이 이미 있습니다: {new_name}"; new_name));
+        }
+        let keeps: Vec<Keep> = metas
+            .iter()
+            .map(|m| match &m.path {
+                Some(p) if at_or_under(p, &inner) => {
+                    let rest: Vec<&str> = p.split('/').skip(depth).collect();
+                    if rest.is_empty() {
+                        Keep::As(new_full.clone())
+                    } else {
+                        Keep::As(format!("{new_full}/{}", rest.join("/")))
+                    }
+                }
+                _ => Keep::Same,
+            })
+            .collect();
+        copy_entries(src, writer, metas, &keeps)
+    })
+}
+
+/// zip 안 `inner_dir` 아래에 새 폴더를 만든다. 겹치면 번호를 붙이고 실제 이름을 돌려준다.
+pub fn new_folder_in_zip(zip_path: &Path, inner_dir: &str, name: &str) -> Result<String, String> {
+    crate::fs_ops::validate_name(name)?;
+    let inner = clean_inner(inner_dir)?;
+    rewrite_zip(zip_path, |metas, src, writer, _temp| {
+        copy_entries(src, writer, metas, &vec_same(metas.len()))?;
+        let mut taken = taken_names(metas);
+        let dest = numbered_name(&mut taken, &inner, name, true);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.add_directory(&dest, options).map_err(edit_err)?;
+        Ok(dest.rsplit('/').next().unwrap_or(&dest).to_string())
+    })
+}
+
+/// 고른 파일·폴더를 `dest` zip 하나로 묶는다. 폴더는 재귀로 넣고,
+/// 항목 이름은 각 원본의 부모 폴더 기준 상대 경로다. 링크는 따라가지 않는다.
+/// 이미 있는 `dest`는 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
 pub fn create_zip(sources: &[PathBuf], dest: &Path) -> Result<(), String> {
     if sources.is_empty() {
         return Err(crate::lang::tx("압축할 파일이 없습니다").to_string());
@@ -875,6 +1228,57 @@ mod tests {
     }
 
     #[test]
+    fn safe_path_rejects_windows_dot_space_reserved_and_forbidden_variants() {
+        for bad in [
+            "../escape.txt",
+            ".. /escape.txt",
+            ".. ./escape.txt",
+            " .. /escape.txt",
+            ".../escape.txt",
+            "a/.. /escape.txt",
+            "a/. ./escape.txt",
+            "CON",
+            "con.txt",
+            "a/COM1 .txt",
+            "LPT9",
+            "COM¹.txt",
+            "a<b.txt",
+            "a>b.txt",
+            "a\"b.txt",
+            "a|b.txt",
+            "a?b.txt",
+            "a*b.txt",
+            "a:b.txt",
+            "file.",
+            "file ",
+            "dir./file.txt",
+        ] {
+            assert_eq!(safe_path(bad), None, "{bad:?}");
+            assert!(clean_inner(bad).is_err(), "{bad:?}");
+        }
+        for good in ["a.txt", "img/one.png", ".hidden", "..hidden", "file..txt", "console.txt", "com10.txt"] {
+            assert_eq!(safe_path(good).as_deref(), Some(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn reading_a_duplicated_entry_does_not_accumulate_copies() {
+        let d = temp_dir("dup_read");
+        let z = d.join("dup.zip");
+        // 이름 표기만 다르고 정리하면 같은 경로가 되는 항목 둘.
+        make_zip(&z, &[("a.txt", b"first"), ("./a.txt", b"second-copy")]);
+        assert_eq!(read(&z, "a.txt", 100).unwrap(), b"first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_conflict_treats_a_broken_symlink_as_taken() {
+        let d = temp_dir("broken_link");
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("a.txt")).unwrap();
+        assert_eq!(resolve_conflict(&d, "a.txt"), d.join("a (1).txt"));
+    }
+
+    #[test]
     fn a_plain_zip_still_works_through_the_old_api() {
         let d = temp_dir("zip_plain");
         let z = d.join("a.cbz");
@@ -885,5 +1289,118 @@ mod tests {
         let out = d.join("out");
         let all = extract_to(&z, "", &out).unwrap();
         assert_eq!(std::fs::read(all.join("img").join("one.png")).unwrap(), b"1");
+    }
+
+    fn names_in(z: &Path, inner: &str) -> Vec<String> {
+        list(z, inner).unwrap().into_iter().map(|i| i.name).collect()
+    }
+
+    #[test]
+    fn adding_into_a_folder_inside_the_zip_keeps_the_rest() {
+        let d = temp_dir("edit_add");
+        let z = d.join("p.zip");
+        make_zip(&z, &[("a.txt", b"one"), ("img/one.png", b"1"), ("img/keep.txt", b"k")]);
+        std::fs::write(d.join("one.png"), "new").unwrap();
+        std::fs::create_dir_all(d.join("pack/deep")).unwrap();
+        std::fs::write(d.join("pack/deep/x.txt"), "x").unwrap();
+        // 폴더와 파일 함께, 겹치는 이름은 번호를 붙인다.
+        assert_eq!(add_to_zip_at(&z, "img", &[d.join("one.png"), d.join("pack")]).unwrap(), 2);
+        assert_eq!(names_in(&z, "img"), vec!["pack", "keep.txt", "one (2).png", "one.png"]);
+        assert_eq!(read(&z, "img/one.png", 100).unwrap(), b"1");
+        assert_eq!(read(&z, "img/one (2).png", 100).unwrap(), b"new");
+        assert_eq!(read(&z, "img/pack/deep/x.txt", 100).unwrap(), b"x");
+        assert_eq!(read(&z, "a.txt", 100).unwrap(), b"one");
+        // 없는 파일은 원본을 건드리지 않고 거절한다.
+        let before = std::fs::read(&z).unwrap();
+        assert!(add_to_zip_at(&z, "img", &[d.join("없음.txt")]).is_err());
+        assert_eq!(std::fs::read(&z).unwrap(), before);
+    }
+
+    #[test]
+    fn deleting_and_renaming_inside_the_zip() {
+        let d = temp_dir("edit_del_rename");
+        let z = d.join("p.zip");
+        make_zip(
+            &z,
+            &[("a.txt", b"one"), ("img/one.png", b"1"), ("img/deep/two.png", b"2"), ("empty/", b"")],
+        );
+        rename_in_zip(&z, "img", "사진").unwrap();
+        assert_eq!(read(&z, "사진/deep/two.png", 100).unwrap(), b"2");
+        rename_in_zip(&z, "a.txt", "A.txt").unwrap(); // 대소문자만 바꾸기
+        assert!(names_in(&z, "").contains(&"A.txt".to_string()));
+        // 겹치는 이름과 없는 항목은 원본 그대로 거절한다.
+        let before = std::fs::read(&z).unwrap();
+        assert!(rename_in_zip(&z, "A.txt", "사진").is_err());
+        assert!(rename_in_zip(&z, "없음.txt", "b.txt").is_err());
+        assert!(rename_in_zip(&z, "A.txt", "../b.txt").is_err());
+        assert!(delete_from_zip(&z, &["없음".to_string()]).is_err());
+        assert_eq!(std::fs::read(&z).unwrap(), before);
+        // 폴더 삭제는 아래까지, 빈 폴더도 지운다.
+        assert_eq!(delete_from_zip(&z, &["사진/deep".to_string(), "empty".to_string()]).unwrap(), 2);
+        assert_eq!(names_in(&z, ""), vec!["사진", "A.txt"]);
+        assert_eq!(names_in(&z, "사진"), vec!["one.png"]);
+        // 마지막 항목까지 지우면 빈 zip이 남는다.
+        delete_from_zip(&z, &["사진".to_string(), "A.txt".to_string()]).unwrap();
+        assert!(list(&z, "").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_folder_inside_the_zip_gets_a_number_when_taken() {
+        let d = temp_dir("edit_new_folder");
+        let z = d.join("p.zip");
+        make_zip(&z, &[("img/one.png", b"1")]);
+        assert_eq!(new_folder_in_zip(&z, "img", "새 폴더").unwrap(), "새 폴더");
+        assert_eq!(new_folder_in_zip(&z, "img", "새 폴더").unwrap(), "새 폴더 (2)");
+        assert!(names_in(&z, "img").contains(&"새 폴더".to_string()));
+        assert_eq!(read(&z, "img/one.png", 100).unwrap(), b"1");
+    }
+
+    #[test]
+    fn encrypted_zips_and_7z_refuse_edits_and_stay_untouched() {
+        let d = temp_dir("edit_blocked");
+        std::fs::write(d.join("x.txt"), "x").unwrap();
+        let secret = d.join("secret.zip");
+        make_zip_aes(&secret, &[("s.txt", b"top")], "열쇠1");
+        assert!(edit_blocked(&secret).is_some());
+        let before = std::fs::read(&secret).unwrap();
+        assert!(add_to_zip_at(&secret, "", &[d.join("x.txt")]).is_err());
+        assert!(delete_from_zip(&secret, &["s.txt".to_string()]).is_err());
+        assert!(rename_in_zip(&secret, "s.txt", "t.txt").is_err());
+        assert!(new_folder_in_zip(&secret, "", "새 폴더").is_err());
+        assert_eq!(std::fs::read(&secret).unwrap(), before);
+        assert_eq!(read_pw(&secret, "s.txt", 100, Some("열쇠1")).unwrap(), b"top");
+
+        let seven = d.join("p.7z");
+        make_7z(&seven, &[("a.txt", b"hello")], None, false);
+        assert!(edit_blocked(&seven).is_some());
+        let before = std::fs::read(&seven).unwrap();
+        assert!(add_to_zip_at(&seven, "", &[d.join("x.txt")]).is_err());
+        assert!(delete_from_zip(&seven, &["a.txt".to_string()]).is_err());
+        assert!(rename_in_zip(&seven, "a.txt", "b.txt").is_err());
+        assert_eq!(std::fs::read(&seven).unwrap(), before);
+
+        let plain = d.join("p.zip");
+        make_zip(&plain, &[("a.txt", b"one")]);
+        assert!(edit_blocked(&plain).is_none());
+    }
+
+    #[test]
+    fn rewriting_keeps_the_archive_comment_and_other_entries() {
+        let d = temp_dir("edit_comment");
+        let z = d.join("p.zip");
+        {
+            let mut w = zip::ZipWriter::new(File::create(&z).unwrap());
+            w.set_comment("메모");
+            let opt = zip::write::SimpleFileOptions::default();
+            w.start_file("a.txt", opt).unwrap();
+            w.write_all(b"one").unwrap();
+            w.start_file("b.txt", opt).unwrap();
+            w.write_all(b"two").unwrap();
+            w.finish().unwrap();
+        }
+        delete_from_zip(&z, &["b.txt".to_string()]).unwrap();
+        let ar = zip::ZipArchive::new(File::open(&z).unwrap()).unwrap();
+        assert_eq!(ar.comment(), "메모".as_bytes());
+        assert_eq!(read(&z, "a.txt", 100).unwrap(), b"one");
     }
 }

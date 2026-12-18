@@ -151,7 +151,15 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let Some(name) = entry.name().strip_prefix("rs-alldir/").map(str::to_string) else { continue };
-        let plain = Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        // Windows는 이름 끝의 점·공백을 떼어 내므로 ".. " 같은 조각이 ".."가 될 수 있다.
+        // ':'는 ADS, 예약 이름(CON 등)은 장치가 된다. 그런 조각이 하나라도 있으면 받지 않는다.
+        let plain = !name.is_empty()
+            && name.split('/').all(|c| {
+                !c.is_empty()
+                    && !c.ends_with(['.', ' '])
+                    && !c.chars().any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (ch as u32) < 0x20)
+                    && !matches!(c.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
+            });
         let license = name.starts_with("pdfium-licenses/") && !entry.is_dir() && plain && !name.contains('\\');
         let target = if name == PROGRAM {
             exe.to_path_buf()
@@ -332,7 +340,7 @@ mod tests {
         let zip = package(&dir, &[("rs-alldir/README.md", "new readme")]);
         assert!(apply(&zip, &dir.join("my.exe")).is_err());
         assert_eq!(read(&dir, "README.md"), "old readme");
-        let zip = package(&dir, &[("rs-alldir/../escape.txt", "x"), ("rs-alldir/pdfium-licenses/../../escape.txt", "x"), ("rs-alldir/rs-alldir.exe", "new exe")]);
+        let zip = package(&dir, &[("rs-alldir/../escape.txt", "x"), ("rs-alldir/pdfium-licenses/../../escape.txt", "x"), ("rs-alldir/pdfium-licenses/.. /.. /escape.txt", "x"), ("rs-alldir/pdfium-licenses/x.txt:evil", "x"), ("rs-alldir/rs-alldir.exe", "new exe")]);
         apply(&zip, &dir.join("my.exe")).unwrap();
         assert!(!dir.parent().unwrap().join("escape.txt").exists() && !dir.join("escape.txt").exists());
         std::fs::write(&zip, "not a zip").unwrap();

@@ -530,6 +530,8 @@ struct App {
     input: input::TextInput,
     /// 입력을 시작할 때 고른 대상. 도중에 선택이 바뀌어도 이것만 바꾼다.
     input_targets: Vec<PathBuf>,
+    /// 이름 변경·새 폴더 입력이 압축 파일 안에서 시작됐으면 (zip 경로, 내부 폴더).
+    input_archive: Option<(PathBuf, String)>,
     job_rx: Option<Receiver<jobs::JobDone>>,
     search_rx: Option<Receiver<(String, Vec<search::SearchHit>)>>,
     watch: Option<watch::Watch>,
@@ -557,12 +559,16 @@ struct App {
     panel_width: f32,
     /// 숨긴 채 연 창. GPUI는 `activate_window`를 부를 때에야 저장한 크기를 적용한다.
     place_on_show: Option<AnyWindowHandle>,
+    /// 주 창의 GPUI 핸들. 트레이에서 열 때 앞으로 가져오는 데 쓴다.
+    window_handle: Option<AnyWindowHandle>,
     window_saved: Option<winstate::WindowState>,
     confirm_delete: Option<(Vec<PathBuf>, bool)>,
+    /// 압축 안에서 지우기 전에 물을 때의 (zip 경로, 내부 경로들). 휴지통이 없어 항상 묻는다.
+    confirm_archive_delete: Option<(PathBuf, Vec<String>)>,
     show_settings: bool,
     settings_page: usize,
     theme_checked: std::time::Instant,
-    tray_rx: Option<Receiver<tray::Event>>,
+    tray: Option<tray::Tray>,
     quit_requested: bool,
     keymap: keymap::Keymap,
     undo: undo::UndoStack,
@@ -812,10 +818,6 @@ impl App {
     }
 
     fn paste_into(&mut self, panel: usize) {
-        if self.panels[panel].archive_inner().is_some() {
-            self.status = tx("압축 파일 안에는 붙여넣을 수 없습니다").into();
-            return;
-        }
         // 시스템 클립보드 우선, 없으면 내부 클립보드
         let (paths, cut) = match clipboard::read() {
             Ok(Some(files)) if !files.paths.is_empty() => (files.paths, files.cut),
@@ -823,6 +825,14 @@ impl App {
         };
         if paths.is_empty() {
             self.status = tx("붙여넣을 것이 없습니다").into();
+            return;
+        }
+        if let Some(inner) = self.panels[panel].archive_inner().map(|x| x.to_string()) {
+            let zip = self.panels[panel].path().clone();
+            if self.add_to_archive(paths, zip, inner, cut) && cut {
+                self.clipboard.clear();
+                let _ = clipboard::write(&clipboard::Files { paths: vec![], cut: false });
+            }
             return;
         }
         let dest = self.panels[panel].path().clone();
@@ -836,8 +846,13 @@ impl App {
     fn transfer_other(&mut self, move_it: bool) {
         let a = self.active;
         let other = (a + 1) % self.panels.len();
-        if self.panels[other].archive_inner().is_some() {
-            self.status = tx("압축 파일 안으로는 복사할 수 없습니다").into();
+        if let Some(inner) = self.panels[other].archive_inner().map(|x| x.to_string()) {
+            if self.panels[a].archive_inner().is_some() {
+                self.status = tx("압축 파일끼리는 바로 옮길 수 없습니다. 풀어서 넣으세요.").into();
+                return;
+            }
+            let zip = self.panels[other].path().clone();
+            self.add_to_archive(self.panels[a].selected_paths(), zip, inner, move_it);
             return;
         }
         let dest = self.panels[other].path().clone();
@@ -852,6 +867,29 @@ impl App {
     /// 설정에서 색인 관련 값이 바뀌면 부른다.
     fn apply_index_options(&mut self) {
         self.indexing.set_options(index_options(&self.settings));
+    }
+
+    /// 숨겨 둔 주 창을 다시 보이게 하고 앞으로 가져온다.
+    /// Win32로 보이는 것만으로는 GPUI가 저장한 크기 적용·포커스를 안 하므로
+    /// `activate_window`까지 이어서 부른다.
+    fn show_main_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(hwnd) = tray::main_window() {
+            tray::show_window(hwnd);
+        }
+        self.place_on_show = None;
+        if let Some(handle) = self.window_handle {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
+    /// 트레이 아이콘을 내린다. 앱이 실제로 끝날 때만 부른다
+    /// (종료가 미뤄질 수 있는 동안 아이콘을 먼저 내리면 숨은 창을 못 연다).
+    fn stop_tray(&mut self) {
+        if let Some(tray) = self.tray.take() {
+            tray.stop();
+        }
     }
 
     fn poll_channels(&mut self, cx: &mut Context<Self>) {
@@ -873,17 +911,26 @@ impl App {
             self.run_search(cx);
             cx.notify();
         }
-        if let Some(rx) = &self.tray_rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    tray::Event::Show => {
-                        if let Some(hwnd) = tray::main_window() { tray::show_window(hwnd); }
-                        self.status = tx("트레이에서 열기").into();
-                        cx.notify();
-                    }
-                    tray::Event::Quit => self.quit_requested = true,
+        let tray_events: Vec<tray::Event> =
+            self.tray.as_ref().map(|t| t.events.try_iter().collect()).unwrap_or_default();
+        for ev in tray_events {
+            match ev {
+                tray::Event::Show => {
+                    self.show_main_window(cx);
+                    self.status = tx("트레이에서 열기").into();
                 }
+                tray::Event::Search => {
+                    self.show_main_window(cx);
+                    self.open_search_window(cx);
+                }
+                tray::Event::CheckUpdate => {
+                    self.show_main_window(cx);
+                    self.check_update();
+                    self.status = tx("확인 중…").into();
+                }
+                tray::Event::Quit => self.quit_requested = true,
             }
+            cx.notify();
         }
         if let Some(hk) = &self.hotkeys {
             while hk.events.try_recv().is_ok() {
@@ -909,6 +956,7 @@ impl App {
             if editor_window::hold_quit(cx) {
                 self.quit_requested = false;
             } else {
+                self.stop_tray();
                 cx.quit();
             }
         }
@@ -1002,6 +1050,7 @@ impl App {
         self.input_mode = InputMode::None;
         self.input.clear();
         self.input_targets.clear();
+        self.input_archive = None;
     }
 
     /// 검색 창을 연다. 빠른 검색 칸에 적어 둔 말이 있으면 그대로 넘겨 준다.
@@ -1160,13 +1209,24 @@ impl App {
 
     fn start_input(&mut self, mode: InputMode, text: impl Into<String>) {
         let p = &self.panels[self.active];
-        self.input_targets = match mode {
+        let targets = match mode {
             InputMode::Rename => p.cursor.and_then(|i| p.entries.get(i)).map(|e| p.path().join(&e.name)).into_iter().collect(),
             InputMode::NewFolder => vec![p.path().clone()],
             _ => p.selected_paths(),
         };
+        // 압축 안 이름 변경·새 폴더는 어느 zip의 어느 폴더인지 기억해 둔다.
+        let archive = match mode {
+            InputMode::Rename | InputMode::NewFolder => {
+                p.archive_inner().map(|inner| (p.path().clone(), inner.to_string()))
+            }
+            _ => None,
+        };
+        let rename_file = mode == InputMode::Rename
+            && p.cursor.and_then(|i| p.entries.get(i)).is_some_and(|e| !e.is_dir);
+        self.input_targets = targets;
+        self.input_archive = archive;
         self.input_mode = mode;
-        if mode == InputMode::Rename && self.input_targets.first().is_some_and(|p| p.is_file()) {
+        if rename_file {
             self.input.set_stem_selected(text);
         } else {
             self.input.set_selected(text);
@@ -1182,6 +1242,7 @@ impl App {
                 if jobs::BUSY.load(Ordering::SeqCst) {
                     self.status = tx("파일 작업이 끝난 뒤에 끝낼 수 있습니다").into();
                 } else if !editor_window::hold_quit(cx) {
+                    self.stop_tray();
                     cx.quit();
                 }
             }
@@ -1204,7 +1265,14 @@ impl App {
             }
             "rename" => {
                 if self.panels[a].archive_inner().is_some() {
-                    self.status = tx("압축 파일 안에서는 이름을 바꿀 수 없습니다").into();
+                    if let Some(why) = archive::edit_blocked(self.panels[a].path()) {
+                        self.status = why;
+                    } else if let Some(i) = self.panels[a].cursor {
+                        if let Some(e) = self.panels[a].entries.get(i) {
+                            let name = e.name.clone();
+                            self.start_input(InputMode::Rename, name);
+                        }
+                    }
                 } else if let Some(i) = self.panels[a].cursor {
                     if let Some(e) = self.panels[a].entries.get(i) {
                         let name = e.name.clone();
@@ -1213,14 +1281,30 @@ impl App {
                 }
             }
             "new_folder" => {
-                if self.panels[a].archive_inner().is_none() {
+                if self.panels[a].archive_inner().is_some() {
+                    if let Some(why) = archive::edit_blocked(self.panels[a].path()) {
+                        self.status = why;
+                    } else {
+                        self.start_input(InputMode::NewFolder, tx("새 폴더"));
+                    }
+                } else {
                     self.start_input(InputMode::NewFolder, tx("새 폴더"));
                 }
             }
             "delete" => {
                 if !self.panels[a].selected_names().is_empty() {
-                    if self.panels[a].archive_inner().is_some() {
-                        self.status = tx("압축 파일 안에서는 삭제할 수 없습니다").into();
+                    if let Some(inner) = self.panels[a].archive_inner().map(|x| x.to_string()) {
+                        if let Some(why) = archive::edit_blocked(self.panels[a].path()) {
+                            self.status = why;
+                        } else {
+                            let zip = self.panels[a].path().clone();
+                            let inners = self.panels[a]
+                                .selected_names()
+                                .into_iter()
+                                .map(|name| if inner.is_empty() { name } else { format!("{inner}/{name}") })
+                                .collect();
+                            self.confirm_archive_delete = Some((zip, inners));
+                        }
                     } else if self.settings.trash && !self.settings.confirm_trash {
                         self.delete(self.panels[a].selected_paths(), false);
                     } else {
@@ -1234,17 +1318,27 @@ impl App {
                 }
             }
             "delete_cancel" => self.confirm_delete = None,
+            "archive_delete_confirmed" => {
+                if let Some((zip, inners)) = self.confirm_archive_delete.take() {
+                    self.delete_from_archive(zip, inners);
+                }
+            }
+            "archive_delete_cancel" => self.confirm_archive_delete = None,
             "copy" | "cut" => {
-                self.clipboard = self.panels[a].selected_paths();
-                self.clipboard_cut = id == "cut";
-                let files = clipboard::Files { paths: self.clipboard.clone(), cut: self.clipboard_cut };
-                let sys = clipboard::write(&files).is_ok();
-                self.status = tf!(
-                    "{}개 {} {}",
-                    self.clipboard.len(),
-                    if self.clipboard_cut { tx("잘라내기") } else { tx("복사") },
-                    if sys { tx("(시스템 클립보드)") } else { tx("(내부 클립보드)") }
-                );
+                if self.panels[a].archive_inner().is_some() {
+                    self.status = tx("압축 안 항목은 반대 패널로 복사(F5)하거나 압축 풀기로 꺼내세요").into();
+                } else {
+                    self.clipboard = self.panels[a].selected_paths();
+                    self.clipboard_cut = id == "cut";
+                    let files = clipboard::Files { paths: self.clipboard.clone(), cut: self.clipboard_cut };
+                    let sys = clipboard::write(&files).is_ok();
+                    self.status = tf!(
+                        "{}개 {} {}",
+                        self.clipboard.len(),
+                        if self.clipboard_cut { tx("잘라내기") } else { tx("복사") },
+                        if sys { tx("(시스템 클립보드)") } else { tx("(내부 클립보드)") }
+                    );
+                }
             }
             "paste" => self.paste_into(a),
             "select_all" => {
@@ -1363,8 +1457,14 @@ impl App {
             }
             "undo" => self.undo_last(),
             "batch_rename" => {
-                if self.panels[a].selected_paths().len() < 1 { self.status = tx("이름을 바꿀 파일을 선택하세요").into(); }
-                else { self.start_input(InputMode::BatchRename, "{name}_{n}"); }
+                if self.panels[a].archive_inner().is_some() {
+                    self.status = archive::edit_blocked(self.panels[a].path())
+                        .unwrap_or_else(|| tx("압축 파일 안에서는 일괄 이름 변경을 할 수 없습니다").into());
+                } else if self.panels[a].selected_paths().len() < 1 {
+                    self.status = tx("이름을 바꿀 파일을 선택하세요").into();
+                } else {
+                    self.start_input(InputMode::BatchRename, "{name}_{n}");
+                }
             }
             "shell_menu" => {
                 let paths = self.panels[a].selected_paths();
@@ -1468,7 +1568,30 @@ impl App {
         let targets = std::mem::take(&mut self.input_targets);
         match self.input_mode {
             InputMode::Rename => {
-                if let Some(from) = targets.first() {
+                if let Some((zip, inner_dir)) = self.input_archive.take() {
+                    if let Some(from) = targets.first() {
+                        let old = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        if old != text {
+                            // 겹침·쓸 수 없는 이름은 입력을 닫지 않고 바로 알려 준다.
+                            let problem = fs_ops::validate_name(&text).err().or_else(|| {
+                                self.panels[a]
+                                    .entries
+                                    .iter()
+                                    .any(|e| e.name != old && e.name.to_lowercase() == text.to_lowercase())
+                                    .then(|| tf!("같은 이름이 이미 있습니다: {new_name}"; new_name = text))
+                            });
+                            if let Some(problem) = problem {
+                                self.status = problem;
+                                self.input_targets = targets;
+                                self.input_archive = Some((zip, inner_dir));
+                                cx.notify();
+                                return;
+                            }
+                            let inner = if inner_dir.is_empty() { old } else { format!("{inner_dir}/{old}") };
+                            self.rename_in_archive(zip, inner, text.clone());
+                        }
+                    }
+                } else if let Some(from) = targets.first() {
                     if from.file_name().is_some_and(|n| n.to_string_lossy() != text) {
                         match fs_ops::rename_one(from, &text) {
                             Ok(pairs) => {
@@ -1492,7 +1615,14 @@ impl App {
                 }
             }
             InputMode::NewFolder => {
-                if let (Some(dir), false) = (targets.first(), text.is_empty()) {
+                if let Some((zip, inner)) = self.input_archive.take() {
+                    if !text.is_empty() {
+                        match fs_ops::validate_name(&text) {
+                            Ok(()) => self.new_folder_in_archive(zip, inner, text.clone()),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                } else if let (Some(dir), false) = (targets.first(), text.is_empty()) {
                     match fs_ops::validate_name(&text) {
                         Ok(()) => {
                             let dest = fs_ops::unique_dest(dir, &text);
@@ -1611,6 +1741,14 @@ impl App {
             }
             return;
         }
+        if self.confirm_archive_delete.is_some() {
+            if key == "enter" {
+                self.action("archive_delete_confirmed", cx);
+            } else if key == "escape" {
+                self.action("archive_delete_cancel", cx);
+            }
+            return;
+        }
 
         if self.hit_key(key, mods, cx) {
             return;
@@ -1702,7 +1840,14 @@ impl App {
                 BatchRename => self.action("batch_rename", cx),
                 Delete => self.action("delete", cx),
                 Edit => self.action("edit", cx),
-                DeletePermanent => { let paths = self.panels[a].selected_paths(); if !paths.is_empty() { self.confirm_delete = Some((paths, true)); } }
+                DeletePermanent => {
+                    if self.panels[a].archive_inner().is_some() {
+                        self.action("delete", cx);
+                    } else {
+                        let paths = self.panels[a].selected_paths();
+                        if !paths.is_empty() { self.confirm_delete = Some((paths, true)); }
+                    }
+                }
                 Undo => self.action("undo", cx),
                 Copy => self.action("copy", cx),
                 Cut => self.action("cut", cx),
@@ -1783,7 +1928,7 @@ impl App {
             "backspace" => self.panels[a].go_up(h, &s),
             "tab" => self.active = (a + 1) % self.panels.len(),
             "delete" => {
-                if mods.shift {
+                if mods.shift && self.panels[a].archive_inner().is_none() {
                     let paths = self.panels[a].selected_paths();
                     if !paths.is_empty() {
                         self.confirm_delete = Some((paths, true));
@@ -2712,6 +2857,8 @@ impl Render for App {
                     list.extend([("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")]);
                     list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
                     list.extend([("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
+                } else {
+                    list.extend([("새 폴더", "new_folder"), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
                 }
                 list.extend([("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", "")]);
                 list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
@@ -2931,6 +3078,61 @@ impl Render for App {
                         .children(names)
                         .when(paths.len() > 8, |d| d.child(tf!("… 외 {}개", paths.len() - 8)))
                         .child(div().flex().flex_row().gap_2().child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, cx)).child(button("delete_cancel", tx("취소 (Esc)"), cx))),
+                )
+                .into_any_element()
+        });
+
+        let archive_delete_dialog: Option<AnyElement> = self.confirm_archive_delete.as_ref().map(|(_, inners)| {
+            let names: Vec<AnyElement> = inners
+                .iter()
+                .take(8)
+                .map(|inner| div().child(inner.rsplit('/').next().unwrap_or(inner).to_string()).into_any_element())
+                .collect();
+            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .bg(t.input_bg)
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                    .child(label)
+            };
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.danger)
+                        .child(
+                            div()
+                                .text_color(t.danger)
+                                .child(tf!("압축 파일 안에서 {}개를 삭제할까요? 휴지통에 보관되지 않고 되돌릴 수 없습니다.", inners.len())),
+                        )
+                        .children(names)
+                        .when(inners.len() > 8, |d| d.child(tf!("… 외 {}개", inners.len() - 8)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), cx))
+                                .child(button("archive_delete_cancel", tx("취소 (Esc)"), cx)),
+                        ),
                 )
                 .into_any_element()
         });
@@ -3196,6 +3398,7 @@ impl Render for App {
             .when_some(settings_overlay, |d, p| d.child(p))
             .when_some(search_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
+            .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(zip_dialog, |d, p| d.child(p))
     }
 }
@@ -3309,6 +3512,7 @@ fn main() {
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
                         input_targets: vec![],
+                        input_archive: None,
                         job_rx: None,
                         search_rx: None,
                         watch: watch::Watch::new(),
@@ -3332,12 +3536,14 @@ fn main() {
                         window_now: None,
                         panel_width: 470.,
                         place_on_show: start_hidden.then(|| window.window_handle()),
+                        window_handle: Some(window.window_handle()),
                         window_saved: None,
                         confirm_delete: None,
+                        confirm_archive_delete: None,
                         show_settings: false,
                         settings_page: 0,
                         theme_checked: std::time::Instant::now(),
-                        tray_rx: None,
+                        tray: None,
                         quit_requested: false,
                         keymap: keymap::Keymap::from_pairs(&shortcuts0).0,
                         undo: undo::UndoStack::default(),
@@ -3359,7 +3565,7 @@ fn main() {
                         app.restore_session();
                     }
                     if app.settings.tray {
-                        app.tray_rx = Some(tray::start());
+                        app.tray = Some(tray::Tray::start());
                     }
                     if !app.settings.global_hotkey.is_empty() {
                         if let Some(b) = hotkey::Binding::parse(1, &app.settings.global_hotkey) {

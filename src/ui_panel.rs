@@ -59,7 +59,8 @@ pub(crate) fn quick_places() -> Vec<(String, PathBuf)> {
     for (label, name) in [(tx("바탕 화면"), "Desktop"), (tx("문서"), "Documents"), (tx("다운로드"), "Downloads"), (tx("사진"), "Pictures")] {
         places.push((label.into(), home.join(name)));
     }
-    places.retain(|(_, p)| p.is_dir());
+    // "내 PC"는 실제 폴더가 아닌 센티넬 경로라 is_dir 검사에서 지우면 안 된다.
+    places.retain(|(_, p)| crate::mypc::is(p) || p.is_dir());
     for root in crate::mypc::drive_roots().into_iter().filter(|d| !d.starts_with(['A', 'B'])) {
         places.push((root.trim_end_matches('\\').to_string(), PathBuf::from(root)));
     }
@@ -80,6 +81,28 @@ fn drop_target(d: Stateful<Div>, t: &Theme, dest: PathBuf, cx: &mut Context<App>
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             cx.stop_propagation();
             this.transfer(paths.paths().to_vec(), outside.clone(), false);
+            cx.notify();
+        }))
+}
+
+/// 여기에 파일을 끌어다 놓으면 zip 안 `inner` 폴더에 넣는다 (복사).
+/// 7z·암호 zip이면 넣지 않고 까닭을 상태 줄에 알린다.
+fn drop_target_archive(d: Stateful<Div>, t: &Theme, zip: PathBuf, inner: String, cx: &mut Context<App>) -> Stateful<Div> {
+    let (over_bg, over_line) = (t.hover_bg, t.accent);
+    let outside_zip = zip.clone();
+    let outside_inner = inner.clone();
+    d.drag_over::<DragPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
+        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
+        .on_drop(cx.listener(move |this, drag: &DragPaths, _, cx| {
+            cx.stop_propagation();
+            if !this.opened_by_press && !drag.paths.is_empty() {
+                this.add_to_archive(drag.paths.clone(), zip.clone(), inner.clone(), false);
+            }
+            cx.notify();
+        }))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            cx.stop_propagation();
+            this.add_to_archive(paths.paths().to_vec(), outside_zip.clone(), outside_inner.clone(), false);
             cx.notify();
         }))
 }
@@ -130,8 +153,10 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
                     this.panels[idx].reload(h, &s);
                     cx.notify();
                 }))
-                .map(|d| {
-                    if tab.archive_inner.is_some() || crate::mypc::is(&tab.path) { d } else { drop_target(d, t, tab.path.clone(), cx) }
+                .map(|d| match &tab.archive_inner {
+                    Some(inner) => drop_target_archive(d, t, tab.path.clone(), inner.clone(), cx),
+                    None if crate::mypc::is(&tab.path) => d,
+                    None => drop_target(d, t, tab.path.clone(), cx),
                 })
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -604,20 +629,32 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .border_color(if is_active { t.selected_bg } else { t.border })
         .bg(t.panel_bg)
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
-            if this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
+            if this.panels[idx].is_mypc() {
                 return;
             }
-            let dest = this.panels[idx].path().clone();
-            this.drop_internal(drag.paths.clone(), dest, window.modifiers());
+            if let Some(inner) = this.panels[idx].archive_inner().map(|x| x.to_string()) {
+                if !this.opened_by_press && !drag.paths.is_empty() {
+                    let zip = this.panels[idx].path().clone();
+                    this.add_to_archive(drag.paths.clone(), zip, inner, false);
+                }
+            } else {
+                let dest = this.panels[idx].path().clone();
+                this.drop_internal(drag.paths.clone(), dest, window.modifiers());
+            }
             cx.notify();
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-            // 탐색기 등 외부에서 끌어온 파일 복사
-            if this.panels[idx].archive_inner().is_some() || this.panels[idx].is_mypc() {
+            // 탐색기 등 외부에서 끌어온 파일 복사. 압축 안이면 zip에 넣는다.
+            if this.panels[idx].is_mypc() {
                 return;
             }
-            let dest = this.panels[idx].path().clone();
-            this.transfer(paths.paths().to_vec(), dest, false);
+            if let Some(inner) = this.panels[idx].archive_inner().map(|x| x.to_string()) {
+                let zip = this.panels[idx].path().clone();
+                this.add_to_archive(paths.paths().to_vec(), zip, inner, false);
+            } else {
+                let dest = this.panels[idx].path().clone();
+                this.transfer(paths.paths().to_vec(), dest, false);
+            }
             cx.notify();
         }))
         .child(tabs)
@@ -714,6 +751,8 @@ impl App {
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
         let mut rows = Vec::with_capacity(range.len());
         let folder = self.panels[idx].archive_inner().is_none().then(|| self.panels[idx].path().clone());
+        let archive_inner = self.panels[idx].archive_inner().map(|x| x.to_string());
+        let zip_path = self.panels[idx].path().clone();
         for item in range {
             if item < offset {
                 let up = folder.as_ref().and_then(|f| f.parent()).map(PathBuf::from);
@@ -734,9 +773,18 @@ impl App {
                             this.panels[idx].go_up(h, &s);
                             cx.notify();
                         }))
-                        .map(|d| match up {
-                            Some(up) => drop_target(d, &t, up, cx),
-                            None => d,
+                        .map(|d| match (&archive_inner, up) {
+                            // 압축 안 상위 폴더, 맨 위면 zip이 있는 실제 폴더에 놓는다.
+                            (Some(inner), _) if !inner.is_empty() => {
+                                let parent = inner.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+                                drop_target_archive(d, &t, zip_path.clone(), parent, cx)
+                            }
+                            (Some(_), _) => match zip_path.parent() {
+                                Some(parent) => drop_target(d, &t, parent.to_path_buf(), cx),
+                                None => d,
+                            },
+                            (None, Some(up)) => drop_target(d, &t, up, cx),
+                            (None, None) => d,
                         })
                         .child(icon(winicons::Kind::Folder, 18.))
                         .child("..")
@@ -792,6 +840,15 @@ impl App {
             };
             let middle = (entry.is_dir && self.panels[idx].archive_inner().is_none()).then(|| full.clone());
             let drop_into = (entry.is_dir && folder.is_some()).then(|| full.clone());
+            let archive_drop: Option<(PathBuf, String)> = if entry.is_dir {
+                archive_inner
+                    .as_ref()
+                    .map(|inner| (zip_path.clone(), if inner.is_empty() { entry.name.clone() } else { format!("{inner}/{}", entry.name) }))
+            } else if archive_inner.is_none() && archive::is_archive(&full) {
+                Some((full.clone(), String::new()))
+            } else {
+                None
+            };
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let pressed = full.clone();
             let drag = DragPaths {
@@ -940,9 +997,10 @@ impl App {
                         cx.notify();
                     }))
                 })
-                .map(|d| match drop_into {
-                    Some(dest) => drop_target(d, &t, dest, cx),
-                    None => d,
+                .map(|d| match (drop_into, archive_drop) {
+                    (Some(dest), _) => drop_target(d, &t, dest, cx),
+                    (_, Some((zip, inner))) => drop_target_archive(d, &t, zip, inner, cx),
+                    (None, None) => d,
                 })
                 // 그림 미리보기도 아이콘처럼 잡고 끌면 파일 끌기다.
                 .when_some(thumb, |d, tp| {

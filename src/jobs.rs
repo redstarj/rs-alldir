@@ -60,7 +60,15 @@ fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result
         if items.is_empty() {
             return Ok(());
         }
-        ops::run(ops::Kind::Move, &items, true).error.map_or(Ok(()), Err)
+        let report = ops::run(ops::Kind::Move, &items, true);
+        if let Some(error) = report.error {
+            return Err(error);
+        }
+        // 취소·건너뛰기를 완료로 보고하지 않는다. 안 옮겨진 것은 임시 폴더와 함께 지워진다.
+        if report.aborted {
+            return Err(crate::lang::tx("취소했거나 건너뛴 것이 있습니다").into());
+        }
+        Ok(())
     });
     let _ = std::fs::remove_dir_all(&temp);
     result
@@ -246,15 +254,81 @@ impl App {
 
     pub(crate) fn add_selected_to_zip(&mut self, cx: &mut Context<Self>) {
         let files = self.panels[self.active].selected_paths();
-        if files.iter().all(|p| p.is_dir()) {
-            self.status = crate::lang::tx("압축 파일에 넣을 파일을 선택하세요 (폴더는 넣을 수 없습니다)").into();
+        if files.is_empty() {
+            self.status = crate::lang::tx("압축 파일에 넣을 파일이나 폴더를 선택하세요").into();
             return;
         }
         self.pick(false, crate::lang::tx("파일을 넣을 zip 고르기"), cx, move |this, zip| {
-            this.run_job(crate::lang::tx("압축 파일에 넣는 중…"), move || match archive::add_to_zip(&zip, &files) {
-                Ok(n) => JobDone::status(tf!("{n}개를 {}에 넣었습니다", zip.display(); n)),
-                Err(e) => JobDone::status(e),
-            });
+            this.add_to_archive(files, zip, String::new(), false);
+        });
+    }
+
+    /// 파일·폴더를 zip 안 `inner` 폴더에 넣는다. 끌어다 놓기·붙여넣기·반대 패널 복사가 여기로 온다.
+    /// `moving`이면 넣은 뒤 원본을 휴지통으로 보낸다 (잘라내기 붙여넣기·반대 패널 이동).
+    pub(crate) fn add_to_archive(&mut self, files: Vec<PathBuf>, zip: PathBuf, inner: String, moving: bool) -> bool {
+        if let Some(why) = archive::edit_blocked(&zip) {
+            self.status = why;
+            return false;
+        }
+        if files.is_empty() {
+            self.status = crate::lang::tx("넣을 파일이 없습니다").into();
+            return false;
+        }
+        // zip이 든 폴더를 그 zip 안으로 옮기면 넣은 뒤 원본 폴더와 함께 zip까지 휴지통으로 간다.
+        if moving && files.iter().any(|f| zip.starts_with(f)) {
+            self.status = crate::lang::tx("압축 파일이 든 폴더는 그 안으로 옮길 수 없습니다").into();
+            return false;
+        }
+        self.run_job(crate::lang::tx("압축 파일에 넣는 중…"), move || match archive::add_to_zip_at(&zip, &inner, &files) {
+            Ok(n) => {
+                let mut status = tf!("{n}개를 {}에 넣었습니다", zip.display(); n);
+                if moving {
+                    let items: Vec<ops::Item> = files
+                        .iter()
+                        .filter(|f| *f != &zip)
+                        .map(|from| ops::Item { from: fs_ops::native(from), to_dir: PathBuf::new(), name: None })
+                        .collect();
+                    if let Some(error) = ops::run(ops::Kind::Trash, &items, true).error {
+                        status.push_str(&tf!(" · 원본을 휴지통으로 보내지 못했습니다: {error}"; error));
+                    }
+                }
+                JobDone::status(status)
+            }
+            Err(e) => JobDone::status(e),
+        })
+    }
+
+    /// zip 안 항목들을 지운다. 되돌릴 수 없어 화면 쪽에서 먼저 묻고 온다.
+    pub(crate) fn delete_from_archive(&mut self, zip: PathBuf, inners: Vec<String>) {
+        if let Some(why) = archive::edit_blocked(&zip) {
+            self.status = why;
+            return;
+        }
+        self.run_job(crate::lang::tx("압축 파일 고치는 중…"), move || match archive::delete_from_zip(&zip, &inners) {
+            Ok(n) => JobDone::status(tf!("{}개를 압축 파일에서 삭제했습니다", n)),
+            Err(e) => JobDone::status(e),
+        });
+    }
+
+    pub(crate) fn rename_in_archive(&mut self, zip: PathBuf, inner: String, new_name: String) {
+        if let Some(why) = archive::edit_blocked(&zip) {
+            self.status = why;
+            return;
+        }
+        self.run_job(crate::lang::tx("압축 파일 고치는 중…"), move || match archive::rename_in_zip(&zip, &inner, &new_name) {
+            Ok(()) => JobDone::status(tf!("이름 변경: {text}"; text = new_name)),
+            Err(e) => JobDone::status(e),
+        });
+    }
+
+    pub(crate) fn new_folder_in_archive(&mut self, zip: PathBuf, inner: String, name: String) {
+        if let Some(why) = archive::edit_blocked(&zip) {
+            self.status = why;
+            return;
+        }
+        self.run_job(crate::lang::tx("압축 파일 고치는 중…"), move || match archive::new_folder_in_zip(&zip, &inner, &name) {
+            Ok(actual) => JobDone::status(tf!("폴더 생성: {}", actual)),
+            Err(e) => JobDone::status(e),
         });
     }
 }

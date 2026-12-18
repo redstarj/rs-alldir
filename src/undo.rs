@@ -210,7 +210,7 @@ impl UndoStack {
                 for (was, now) in &pairs {
                     if now.symlink_metadata().is_err() {
                         report.failed.push(tf!("{}: 옮긴 파일이 없습니다.", now.display()));
-                    } else if was.exists() {
+                    } else if was.symlink_metadata().is_ok() {
                         report.failed.push(tf!("{}: 원래 자리에 같은 이름이 있습니다.", was.display()));
                     } else {
                         match move_path(now, was) {
@@ -261,7 +261,7 @@ fn rename_pairs(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>,
     let changed: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(a, b)| a != b).cloned().collect();
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     let step = |from: &Path, to: &Path, done: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
-        if to.exists() {
+        if to.symlink_metadata().is_ok() {
             return Err(tf!("{}: 같은 이름이 이미 있습니다.", from.display()));
         }
         std::fs::rename(from, to).map_err(|e| format!("{}: {e}", from.display()))?;

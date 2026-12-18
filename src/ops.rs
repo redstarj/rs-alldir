@@ -231,7 +231,7 @@ mod sys {
             .filter_map(|i| {
                 let name = i.name.clone().map(Into::into).or_else(|| i.from.file_name().map(|n| n.to_os_string()))?;
                 let target = i.to_dir.join(name);
-                target.exists().then_some(target)
+                target.symlink_metadata().is_ok().then_some(target)
             })
             .collect();
         let there: Vec<bool> = items.iter().map(|i| i.from.symlink_metadata().is_ok()).collect();

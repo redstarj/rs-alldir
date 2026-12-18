@@ -15,6 +15,8 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_ENTRY: u64 = 24 * 1024 * 1024;
 /// 미리보기에 담는 글자 수.
 const MAX_CHARS: usize = 200_000;
+/// 한 문서에서 읽는 부분(슬라이드·섹션·시트)의 가장 많은 수. 미리보기라 앞부분만으로 충분하다.
+const MAX_PARTS: usize = 200;
 /// 엑셀 한 시트에서 보여 주는 줄·칸 수.
 const MAX_ROWS: usize = 500;
 const MAX_COLS: usize = 40;
@@ -91,6 +93,7 @@ fn read(path: &Path, kind: Kind) -> Result<String, String> {
         Kind::Hwpx => {
             let mut names: Vec<String> = zip.file_names().filter(|n| n.starts_with("Contents/section") && n.ends_with(".xml")).map(String::from).collect();
             names.sort_by_key(|n| number_in(n));
+            names.truncate(MAX_PARTS);
             let mut all = Vec::new();
             for name in names {
                 all.extend(paragraphs(&entry(&mut zip, &name)?, Flavor::Ooxml)?);
@@ -109,7 +112,11 @@ fn read(path: &Path, kind: Kind) -> Result<String, String> {
 fn entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<String, String> {
     let file = zip.by_name(name).map_err(|_| tf!("{name}이 없습니다"; name))?;
     let mut text = String::new();
-    file.take(MAX_ENTRY).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    // 상한을 넘으면 잘린 XML을 파싱해 엉뚱한 오류를 내지 말고, 넘었다고 알린다.
+    file.take(MAX_ENTRY + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_ENTRY {
+        return Err(tx("문서가 커서 미리볼 수 없습니다").into());
+    }
     Ok(text)
 }
 
@@ -194,6 +201,7 @@ fn inline(node: Node, flavor: Flavor, out: &mut String) {
 fn slides(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = zip.file_names().filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).map(String::from).collect();
     names.sort_by_key(|n| number_in(n));
+    names.truncate(MAX_PARTS);
     let mut lines = Vec::new();
     for (i, name) in names.iter().enumerate() {
         lines.push(String::new());
@@ -218,6 +226,7 @@ fn sheets(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, Strin
     };
     let mut files: Vec<String> = zip.file_names().filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml")).map(String::from).collect();
     files.sort_by_key(|n| number_in(n));
+    files.truncate(MAX_PARTS);
     let mut lines = Vec::new();
     for (i, file) in files.iter().enumerate() {
         lines.push(String::new());
@@ -284,12 +293,14 @@ fn column_of(reference: &str) -> usize {
 /// 줄들을 글 하나로 합친다: 빈 줄은 연달아 하나만, 너무 길면 자른다.
 fn finish(lines: Vec<String>) -> String {
     let mut out = String::new();
+    let mut chars = 0usize;
     let mut blank = true;
     for line in lines {
         let line = line.trim_end();
         if line.is_empty() {
             if !blank {
                 out.push('\n');
+                chars += 1;
             }
             blank = true;
             continue;
@@ -297,7 +308,8 @@ fn finish(lines: Vec<String>) -> String {
         blank = false;
         out.push_str(line);
         out.push('\n');
-        if out.chars().count() > MAX_CHARS {
+        chars += line.chars().count() + 1;
+        if chars > MAX_CHARS {
             let cut: String = out.chars().take(MAX_CHARS).collect();
             return format!("{cut}\n… {}", tx("(이하 생략)"));
         }

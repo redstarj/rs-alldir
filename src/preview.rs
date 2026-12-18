@@ -45,14 +45,23 @@ pub fn load_page(path: &Path, page: usize) -> Preview {
         };
     }
     if TEXT_EXTS.contains(&ext.as_str()) {
-        return match std::fs::read(path) {
+        // decode_text는 앞 512KiB만 쓰므로 그만큼만 읽는다 (큰 로그 파일도 미리보기가 멈추지 않게).
+        use std::io::Read;
+        let read_head = std::fs::File::open(path).and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(512 * 1024).read_to_end(&mut bytes).map(|_| bytes)
+        });
+        return match read_head {
             Ok(bytes) => Preview::Text(decode_text(&bytes)),
             Err(e) => Preview::None(tf!("읽기 실패: {e}"; e)),
         };
     }
-    if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() <= 512 * 1024 && !bytes.contains(&0) {
-            return Preview::Text(decode_text(&bytes));
+    // 모르는 확장자는 크기를 먼저 보고, 작을 때만 읽는다.
+    if std::fs::metadata(path).map(|m| m.len() <= 512 * 1024).unwrap_or(false) {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.contains(&0) {
+                return Preview::Text(decode_text(&bytes));
+            }
         }
     }
     Preview::None(crate::lang::tx("미리보기 없음").into())

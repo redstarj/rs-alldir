@@ -33,14 +33,16 @@ pub fn search_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHi
         for entry in rd.filter_map(|e| e.ok()) {
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = entry.path().is_dir();
+            // 링크 폴더를 따라가면 순환에서 방문 상한까지 맴돈다. 실제 폴더만 들어간다.
+            let real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let is_dir = real_dir || entry.path().is_dir();
             if !q.is_empty() && q.matches(&name) {
                 hits.push(SearchHit { path: entry.path(), is_dir, size: 0, secs: 0 });
                 if hits.len() >= limit {
                     break;
                 }
             }
-            if is_dir {
+            if real_dir {
                 stack.push(entry.path());
             }
         }
@@ -67,7 +69,8 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
-            let is_dir = path.is_dir();
+            let real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let is_dir = real_dir || path.is_dir();
             let kind_ok = kinds == 0 || (is_dir && want_folders) || (!is_dir && crate::kinds::name_in(kinds, &name));
             if kind_ok && (q.is_empty() || q.matches(&name)) {
                 let (size, secs) = entry
@@ -79,7 +82,7 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
                     break;
                 }
             }
-            if is_dir {
+            if real_dir {
                 stack.push(path);
             }
         }

@@ -1,7 +1,8 @@
 //! Windows 트레이 아이콘. 자기 스레드에서 숨은 창으로 메시지를 받는다.
 //!
-//! 더블클릭하거나 우클릭 메뉴에서 "열기"를 고르면 [`Event::Show`],
-//! "종료"를 고르면 [`Event::Quit`]를 보낸다. 창을 실제로 띄우고 끄는 일은
+//! 더블클릭(기본 동작)하거나 우클릭 메뉴에서 "열기"를 고르면 [`Event::Show`],
+//! "검색"은 [`Event::Search`], "업데이트 확인"은 [`Event::CheckUpdate`],
+//! "종료"는 [`Event::Quit`]를 보낸다. 창을 실제로 띄우고 끄는 일은
 //! [`show_window`]/[`hide_window`]/[`toggle_window`]으로 받는 쪽이 한다.
 //! Windows가 아니면 빈 채널을 돌려주고 창 함수들은 아무 일도 하지 않는다.
 //!
@@ -9,22 +10,62 @@
 //! 않아 컴파일이 가볍다.
 
 use std::sync::mpsc::{channel, Receiver};
+#[cfg(windows)]
+use std::sync::{
+    atomic::{AtomicBool, AtomicIsize, Ordering},
+    Arc,
+};
 
 /// 트레이에서 일어난 일.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Show,
+    Search,
+    CheckUpdate,
     Quit,
 }
 
-/// 트레이 아이콘 스레드를 시작하고 이벤트 수신 채널을 돌려준다.
-pub fn start() -> Receiver<Event> {
-    let (tx, rx) = channel();
+/// 돌고 있는 트레이 아이콘. 설정에서 껐다 켤 때 바로 반영하려고
+/// [`Tray::stop`]으로 아이콘을 내릴 수 있게 핸들을 들고 있다.
+pub struct Tray {
+    pub events: Receiver<Event>,
     #[cfg(windows)]
-    std::thread::spawn(move || sys::run(tx));
-    #[cfg(not(windows))]
-    drop(tx);
-    rx
+    window: Arc<AtomicIsize>,
+    #[cfg(windows)]
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Tray {
+    /// 트레이 아이콘 스레드를 시작한다.
+    pub fn start() -> Self {
+        let (tx, rx) = channel();
+        #[cfg(windows)]
+        {
+            let window = Arc::new(AtomicIsize::new(0));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let (slot, flag) = (window.clone(), cancelled.clone());
+            std::thread::spawn(move || sys::run(tx, slot, flag));
+            Tray { events: rx, window, cancelled }
+        }
+        #[cfg(not(windows))]
+        {
+            drop(tx);
+            Tray { events: rx }
+        }
+    }
+
+    /// 아이콘을 내리고 트레이 스레드를 끝낸다. 스레드가 아직 숨은 창을
+    /// 만들기 전이면 표시만 남겨 두어, 만드는 쪽이 보고 바로 접는다.
+    pub fn stop(&self) {
+        #[cfg(windows)]
+        {
+            self.cancelled.store(true, Ordering::SeqCst);
+            let window = self.window.load(Ordering::SeqCst);
+            if window != 0 {
+                sys::post_close(window);
+            }
+        }
+    }
 }
 
 /// 창 핸들을 직접 알 때 쓰는 숨기기/보이기. 핸들은 `isize`로 넘긴다
@@ -83,9 +124,9 @@ pub fn is_window_visible(window: isize) -> bool {
     }
 }
 
-/// 이 프로세스의 주 창을 찾는다. 트레이 숨은 창은 제외하고, 보이는 창을
-/// 먼저, 그다음 큰 창을 고른다. 숨겨 둔 창도 찾으므로 트레이 "열기"와
-/// 전역 단축키 토글에 그대로 쓸 수 있다. 못 찾으면 `None`.
+/// 이 프로세스의 주 창을 찾는다. 트레이 숨은 창은 제외하고, 제목이
+/// "R.S AllDir"인 창을 먼저, 그다음 보이는 큰 창을 고른다. 숨겨 둔 창도
+/// 찾으므로 트레이 "열기"와 전역 단축키 토글에 그대로 쓸 수 있다.
 pub fn main_window() -> Option<isize> {
     #[cfg(windows)]
     {
@@ -105,6 +146,8 @@ mod win {
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
     const GW_OWNER: u32 = 4;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 
     #[repr(C)]
     #[derive(Default)]
@@ -132,6 +175,7 @@ mod win {
         fn GetWindowRect(window: Handle, rect: *mut Rect) -> i32;
         fn GetClassNameW(window: Handle, name: *mut u16, max: i32) -> i32;
         fn GetWindowTextW(window: Handle, text: *mut u16, max: i32) -> i32;
+        fn GetWindowLongPtrW(window: Handle, index: i32) -> isize;
     }
 
     pub fn visible(window: Handle) -> bool {
@@ -176,8 +220,8 @@ mod win {
 
     struct Candidates {
         process_id: u32,
-        /// (창, 보이는지, 넓이)
-        found: Vec<(Handle, bool, i64)>,
+        /// (창, 제목이 주 창과 같은지, 보이는지, 넓이)
+        found: Vec<(Handle, bool, bool, i64)>,
     }
 
     unsafe extern "system" fn collect(window: Handle, param: isize) -> i32 {
@@ -190,26 +234,29 @@ mod win {
             if process_id != candidates.process_id || GetWindow(window, GW_OWNER) != 0 {
                 return 1;
             }
-            // 트레이 숨은 창(클래스 이름에 표시가 있다)은 주 창이 아니다.
+            // 트레이 숨은 창(클래스 이름에 표시가 있다)과 팝업 같은 도구 창은 주 창이 아니다.
             let mut class = [0u16; 64];
             let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
             let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
             if class.starts_with("rs-alldir-gpui-tray") || class.starts_with("rs-alldir-shell") {
                 return 1;
             }
-            // 편집 창은 제목이 다르다. 주 창만 고른다.
-            let mut title = [0u16; 16];
-            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
-            if String::from_utf16_lossy(&title[..len.max(0) as usize]) != "R.S AllDir" {
+            if GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW != 0 {
                 return 1;
             }
+            // 편집·검색 창은 제목이 다르다. 제목이 같은 창을 가장 먼저 고르되,
+            // 제목이 어긋나 있어도(제목줄 방식이 바뀌는 등) 창을 아예 못 찾아
+            // 트레이를 눌러도 아무 일이 없는 상태는 피한다.
+            let mut title = [0u16; 64];
+            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+            let is_main = String::from_utf16_lossy(&title[..len.max(0) as usize]) == "R.S AllDir";
             let mut rect = Rect::default();
             let area = if GetWindowRect(window, &mut rect) != 0 {
                 i64::from(rect.right - rect.left).abs() * i64::from(rect.bottom - rect.top).abs()
             } else {
                 0
             };
-            candidates.found.push((window, IsWindowVisible(window) != 0, area));
+            candidates.found.push((window, is_main, IsWindowVisible(window) != 0, area));
         }
         1
     }
@@ -222,16 +269,20 @@ mod win {
             .found
             .into_iter()
             // 넓이가 0인 숨은 창(메시지 전용 등)은 버린다.
-            .filter(|&(_, _, area)| area > 0)
-            .max_by_key(|&(_, visible, area)| (visible, area))
-            .map(|(window, _, _)| window)
+            .filter(|&(_, _, _, area)| area > 0)
+            .max_by_key(|&(_, is_main, visible, area)| (is_main, visible, area))
+            .map(|(window, _, _, _)| window)
     }
 }
 
 #[cfg(windows)]
 mod sys {
     use std::cell::RefCell;
-    use std::sync::mpsc::Sender;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicIsize, Ordering},
+        mpsc::Sender,
+        Arc,
+    };
 
     use super::Event;
 
@@ -245,7 +296,15 @@ mod sys {
     const NIM_ADD: u32 = 0;
     const NIM_DELETE: u32 = 2;
     const MENU_SHOW: usize = 1;
-    const MENU_QUIT: usize = 2;
+    const MENU_SEARCH: usize = 2;
+    const MENU_UPDATE: usize = 3;
+    const MENU_QUIT: usize = 4;
+
+    /// 다른 스레드에서 트레이를 내릴 때: 숨은 창에 닫기를 보낸다.
+    pub fn post_close(window: Handle) {
+        // SAFETY: 메시지 보내기만 한다. 창이 이미 없으면 실패하고 만다.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    }
 
     #[repr(C)]
     struct WindowClass {
@@ -404,10 +463,14 @@ mod sys {
         const RETURN_COMMAND: u32 = 0x0100;
         const RIGHT_BUTTON: u32 = 0x0002;
         const SEPARATOR: u32 = 0x0800;
+        const DEFAULT_ITEM: u32 = 0x1000;
         let mut at = Point { x: 0, y: 0 };
         let chosen = unsafe {
             let menu = CreatePopupMenu();
-            AppendMenuW(menu, 0, MENU_SHOW, wide(crate::lang::tx("열기")).as_ptr());
+            // "열기"가 기본 동작(더블클릭과 같음)이라 굵게 보여 준다.
+            AppendMenuW(menu, DEFAULT_ITEM, MENU_SHOW, wide(crate::lang::tx("열기")).as_ptr());
+            AppendMenuW(menu, 0, MENU_SEARCH, wide(crate::lang::tx("검색")).as_ptr());
+            AppendMenuW(menu, 0, MENU_UPDATE, wide(crate::lang::tx("업데이트 확인")).as_ptr());
             AppendMenuW(menu, SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, 0, MENU_QUIT, wide(crate::lang::tx("종료")).as_ptr());
             GetCursorPos(&mut at);
@@ -422,10 +485,13 @@ mod sys {
         };
         match chosen {
             MENU_SHOW => send(Event::Show),
-            MENU_QUIT => {
-                send(Event::Quit);
-                shutdown(window);
-            }
+            MENU_SEARCH => send(Event::Search),
+            MENU_UPDATE => send(Event::CheckUpdate),
+            // 여기서 아이콘을 내리면 안 된다. 파일 작업 중이거나 저장 안 한
+            // 편집 창이 있으면 앱이 종료를 미루는데, 그때 아이콘까지 없으면
+            // 숨은 창을 다시 열 길이 사라진다. 아이콘은 앱이 실제로 끝날 때
+            // (Tray::stop) 내린다.
+            MENU_QUIT => send(Event::Quit),
             _ => {}
         }
     }
@@ -461,12 +527,14 @@ mod sys {
         0
     }
 
-    pub fn run(events: Sender<Event>) {
+    pub fn run(events: Sender<Event>, slot: Arc<AtomicIsize>, cancelled: Arc<AtomicBool>) {
         // 같은 프로그램을 두 번 띄워도, 껐다 켜도 클래스 이름이 겹치지 않게 한다.
         let class_name = wide(&format!("rs-alldir-gpui-tray-{}", std::process::id()));
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        const CS_DBLCLKS: u32 = 0x0008;
         let class = WindowClass {
-            style: 0,
+            // 더블클릭 메시지를 확실히 받는다.
+            style: CS_DBLCLKS,
             proc: window_proc,
             class_extra: 0,
             window_extra: 0,
@@ -498,6 +566,13 @@ mod sys {
         if window == 0 {
             return; // 채널이 닫혀 받는 쪽이 실패를 안다.
         }
+        slot.store(window, Ordering::SeqCst);
+        if cancelled.load(Ordering::SeqCst) {
+            // 만드는 사이에 껐다. 아이콘을 넣지 않고 접는다.
+            unsafe { DestroyWindow(window) };
+            slot.store(0, Ordering::SeqCst);
+            return;
+        }
         // 실행 파일의 아이콘을 쓰고, 없으면 기본 아이콘으로 떨어진다.
         let mut icon = 0;
         let mut own_icon = false;
@@ -515,11 +590,27 @@ mod sys {
         STATE.with(|s| {
             *s.borrow_mut() = Some(State { events, taskbar_created, icon });
         });
-        unsafe { Shell_NotifyIconW(NIM_ADD, &notify_icon(window, icon)) };
-        let mut message: Message = unsafe { std::mem::zeroed() };
-        while unsafe { GetMessageW(&mut message, 0, 0, 0) } > 0 {
-            unsafe { DispatchMessageW(&message) };
+        // Windows 시작 시 실행이면 탐색기(작업 표시줄)가 아직 안 떠서
+        // 아이콘 넣기가 실패할 수 있다. 조용히 포기하면 상주만 하고
+        // 아이콘이 없어 눌러도 열 길이 없으므로, 잠깐 다시 시도한다.
+        // (탐색기가 나중에 뜨면 TaskbarCreated로도 다시 넣는다.)
+        for _ in 0..20 {
+            if cancelled.load(Ordering::SeqCst)
+                || unsafe { Shell_NotifyIconW(NIM_ADD, &notify_icon(window, icon)) } != 0
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
+        if cancelled.load(Ordering::SeqCst) {
+            shutdown(window);
+        } else {
+            let mut message: Message = unsafe { std::mem::zeroed() };
+            while unsafe { GetMessageW(&mut message, 0, 0, 0) } > 0 {
+                unsafe { DispatchMessageW(&message) };
+            }
+        }
+        slot.store(0, Ordering::SeqCst);
         STATE.with(|s| *s.borrow_mut() = None);
         if own_icon {
             unsafe { DestroyIcon(icon) };
