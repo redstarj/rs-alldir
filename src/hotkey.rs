@@ -22,10 +22,6 @@ impl Modifiers {
         self.0 & other.0 == other.0
     }
 
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
     /// `"ctrl"`, `"alt"`, `"shift"`, `"win"`(대소문자 무시) 하나를 읽는다.
     pub fn from_name(name: &str) -> Option<Modifiers> {
         match name.trim().to_ascii_lowercase().as_str() {
@@ -76,10 +72,6 @@ pub struct Binding {
 }
 
 impl Binding {
-    pub fn new(id: u32, modifiers: Modifiers, key: u32) -> Binding {
-        Binding { id, modifiers, key }
-    }
-
     /// `"Ctrl+Alt+Space"`, `"Win+E"` 같은 표기를 읽는다. 마지막 조각이 키 이름이다.
     pub fn parse(id: u32, text: &str) -> Option<Binding> {
         let mut parts = text.split('+').map(str::trim).filter(|p| !p.is_empty());

@@ -4757,9 +4757,8 @@ dependencies = [
 
 [[package]]
 name = "rs-alldir-gpui"
-version = "0.21.6"
+version = "0.21.7"
 dependencies = [
- "dirs",
  "embed-resource",
  "encoding_rs",
  "flate2",

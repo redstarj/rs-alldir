@@ -358,7 +358,9 @@ impl Index {
         self.dead += 1;
     }
 
-    /// `keep`이 거짓인 항목을 뺀다. 뺀 게 있으면 true.
+    /// `keep`이 거짓인 항목을 뺀다. 뺀 게 있으면 true. (시험에서만 쓴다.
+    /// 화면 쪽 지우기는 `remove_under`로 한다.)
+    #[cfg(test)]
     pub fn retain(&mut self, mut keep: impl FnMut(&Item) -> bool) -> bool {
         let gone: Vec<u32> = self.items().filter(|i| !keep(i)).map(|i| i.id).collect();
         self.kill(&gone)

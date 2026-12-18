@@ -4,8 +4,7 @@
 //! `inner`는 압축 파일 안의 경로로, 구분자는 '/'이고 맨 위는 빈 문자열이다.
 //!
 //! 암호가 걸린 파일은 `*_pw` 함수에 암호를 넘긴다. 암호가 없거나 틀리면
-//! 오류 문자열이 [`PW_REQUIRED`] / [`PW_WRONG`] 중 하나이므로,
-//! 화면 쪽은 [`is_password_error`]로 보고 암호 입력창을 띄우면 된다.
+//! 오류 문자열이 [`PW_REQUIRED`] / [`PW_WRONG`] 중 하나다.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -17,11 +16,6 @@ use std::sync::{Mutex, OnceLock};
 pub const PW_REQUIRED: &str = "암호가 필요합니다";
 /// 암호가 틀렸을 때의 오류 문구.
 pub const PW_WRONG: &str = "암호가 틀렸습니다";
-
-/// 오류가 암호 문제인지 (암호 입력창을 띄워야 하는지).
-pub fn is_password_error(e: &str) -> bool {
-    e == crate::lang::tx(PW_REQUIRED) || e == crate::lang::tx(PW_WRONG)
-}
 
 /// 압축 파일 안의 항목 하나 (`list`가 돌려주는 바로 아래 자식).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,12 +47,14 @@ pub fn is_archive(path: &Path) -> bool {
     kind_of(path).is_some()
 }
 
-/// 7z 계열(7z/cb7)인지.
+/// 7z 계열(7z/cb7)인지. (시험에서만 쓴다. 화면 쪽은 `edit_blocked`가 가른다.)
+#[cfg(test)]
 pub fn is_sevenz(path: &Path) -> bool {
     kind_of(path) == Some(Kind::SevenZ)
 }
 
-/// zip 계열(zip/cbz)인지.
+/// zip 계열(zip/cbz)인지. (시험에서만 쓴다.)
+#[cfg(test)]
 pub fn is_zip(path: &Path) -> bool {
     kind_of(path) == Some(Kind::Zip)
 }
@@ -465,6 +461,7 @@ pub fn list_pw(path: &Path, inner: &str, pw: Option<&str>) -> Result<Vec<Item>, 
 }
 
 /// 암호 없는 압축 파일의 목록. 암호가 걸려 있으면 [`PW_REQUIRED`] 오류가 난다.
+#[cfg(test)]
 pub fn list(path: &Path, inner: &str) -> Result<Vec<Item>, String> {
     list_pw(path, inner, None)
 }
@@ -502,6 +499,7 @@ pub fn read_pw(path: &Path, inner: &str, max: u64, pw: Option<&str>) -> Result<V
 }
 
 /// 암호 없는 압축 파일에서 파일 하나를 읽는다.
+#[cfg(test)]
 pub fn read(path: &Path, inner: &str, max: u64) -> Result<Vec<u8>, String> {
     read_pw(path, inner, max, None)
 }
@@ -612,6 +610,7 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
 }
 
 /// 암호 없는 압축 파일을 푼다.
+#[cfg(test)]
 pub fn extract_to(path: &Path, inner: &str, dest_dir: &Path) -> Result<PathBuf, String> {
     extract_to_pw(path, inner, dest_dir, None)
 }
@@ -883,6 +882,7 @@ fn vec_same(n: usize) -> Vec<Keep> {
 }
 
 /// zip 맨 위에 파일·폴더를 넣는다.
+#[cfg(test)]
 pub fn add_to_zip(zip_path: &Path, files: &[PathBuf]) -> Result<usize, String> {
     add_to_zip_at(zip_path, "", files)
 }

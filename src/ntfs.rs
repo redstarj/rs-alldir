@@ -2,6 +2,8 @@
 //!
 //! 볼륨을 여는 데 관리자 권한이 필요하므로 `mft` 모듈의 도우미 프로세스가 쓴다.
 //! 여기는 바이트를 해석하기만 한다. 볼륨에는 쓰지 않는다.
+// Windows에서만 쓰는 모듈이라 그 밖에서는 안 쓰는 항목이 많다.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};

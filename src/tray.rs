@@ -6,8 +6,8 @@
 //! [`show_window`]/[`hide_window`]/[`toggle_window`]으로 받는 쪽이 한다.
 //! Windows가 아니면 빈 채널을 돌려주고 창 함수들은 아무 일도 하지 않는다.
 //!
-//! 0.17판 `tray.rs`의 raw Win32 방식을 이식했다. `windows` 크레이트를 넣지
-//! 않아 컴파일이 가볍다.
+//! 0.17판 `tray.rs`의 raw Win32 방식을 이식했다. 창 만들기·없애기만
+//! `windows` 크레이트 선언을 쓴다(다른 모듈과 선언이 겹치지 않게).
 
 use std::sync::mpsc::{channel, Receiver};
 #[cfg(windows)]
@@ -16,7 +16,8 @@ use std::sync::{
     Arc,
 };
 
-/// 트레이에서 일어난 일.
+/// 트레이에서 일어난 일. (Windows가 아니면 만들 일이 없다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Show,
@@ -103,19 +104,6 @@ pub fn toggle_window(window: isize) -> bool {
     #[cfg(windows)]
     {
         win::toggle(window)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-        false
-    }
-}
-
-/// 창이 지금 보이는 상태인지 (최소화 상태도 보이는 것으로 친다).
-pub fn is_window_visible(window: isize) -> bool {
-    #[cfg(windows)]
-    {
-        win::visible(window)
     }
     #[cfg(not(windows))]
     {
@@ -359,22 +347,7 @@ mod sys {
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassW(class: *const WindowClass) -> u16;
-        fn CreateWindowExW(
-            ex: u32,
-            class: *const u16,
-            title: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            w: i32,
-            h: i32,
-            parent: Handle,
-            menu: Handle,
-            instance: Handle,
-            param: *const u8,
-        ) -> Handle;
         fn DefWindowProcW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
-        fn DestroyWindow(window: Handle) -> i32;
         fn GetMessageW(msg: *mut Message, window: Handle, min: u32, max: u32) -> i32;
         fn DispatchMessageW(msg: *const Message) -> isize;
         fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
@@ -417,6 +390,40 @@ mod sys {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
+    /// 숨은 창 하나를 만든다. 실패하면 0.
+    /// `CreateWindowExW`/`DestroyWindow`는 다른 모듈(shell·clipboard)과 같은
+    /// `windows` 크레이트 선언을 써야 선언이 겹친다는 경고가 나지 않는다.
+    fn create_window(class_name: &[u16], instance: Handle) -> Handle {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WINDOW_STYLE};
+        // SAFETY: 클래스 이름은 0으로 끝나고 호출 동안 살아 있다.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(class_name.as_ptr()),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(HINSTANCE(instance as *mut core::ffi::c_void)),
+                None,
+            )
+        };
+        window.map_or(0, |window| window.0 as Handle)
+    }
+
+    fn destroy_window(window: Handle) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        // SAFETY: 이 스레드가 만든 숨은 창이다.
+        let _ = unsafe { DestroyWindow(HWND(window as *mut core::ffi::c_void)) };
+    }
+
     struct State {
         events: Sender<Event>,
         /// 탐색기가 다시 시작하면 아이콘을 다시 넣는다.
@@ -453,10 +460,9 @@ mod sys {
 
     /// 아이콘을 지우고 스레드를 끝낸다.
     fn shutdown(window: Handle) {
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &notify_icon(window, 0));
-            DestroyWindow(window);
-        }
+        // SAFETY: 아이콘을 지우는 호출이다.
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &notify_icon(window, 0)) };
+        destroy_window(window);
     }
 
     fn menu(window: Handle) {
@@ -547,29 +553,14 @@ mod sys {
         };
         // 이미 등록돼 있으면(트레이를 껐다 켠 경우) 실패해도 창은 만들 수 있다.
         unsafe { RegisterClassW(&class) };
-        let window = unsafe {
-            CreateWindowExW(
-                0,
-                class_name.as_ptr(),
-                class_name.as_ptr(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                instance,
-                std::ptr::null(),
-            )
-        };
+        let window = create_window(&class_name, instance);
         if window == 0 {
             return; // 채널이 닫혀 받는 쪽이 실패를 안다.
         }
         slot.store(window, Ordering::SeqCst);
         if cancelled.load(Ordering::SeqCst) {
             // 만드는 사이에 껐다. 아이콘을 넣지 않고 접는다.
-            unsafe { DestroyWindow(window) };
+            destroy_window(window);
             slot.store(0, Ordering::SeqCst);
             return;
         }

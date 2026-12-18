@@ -15,6 +15,7 @@ use crate::index_cache::{load_cache, save_cache};
 use crate::index_store::Index;
 use crate::indexer::{self, IndexMsg, Scope, WatchOp};
 use crate::query::Query;
+#[cfg(test)]
 use crate::search::SearchHit;
 use crate::usn::{self, Checkpoint, Cursor};
 
@@ -112,6 +113,8 @@ fn write_mark(file: &Path, (scope, all_readable, cursors): Mark) {
 }
 
 impl Indexing {
+    /// 캐시를 바로 읽고 시작한다. (시험에서만 쓴다. 화면은 `new_background`.)
+    #[cfg(test)]
     pub fn new(home: PathBuf, cache_file: PathBuf, options: Options) -> Self {
         Self::build(home, cache_file, options, false)
     }
@@ -411,7 +414,7 @@ impl Indexing {
                         self.rx = Some(indexer::start_walk(self.scope(), fresh));
                     }
                 }
-                Ok(IndexMsg::Done(_)) => {
+                Ok(IndexMsg::Done) => {
                     self.finish();
                     changed = true;
                 }
@@ -565,6 +568,7 @@ impl Indexing {
         found
     }
 
+    #[cfg(test)]
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         let query = Query::new(query);
         if query.is_empty() {

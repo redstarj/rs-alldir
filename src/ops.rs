@@ -13,6 +13,8 @@ pub enum Kind {
     Delete,
 }
 
+/// 파일 작업 하나. (Windows가 아니면 필드를 읽을 일이 없다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct Item {
     pub from: PathBuf,

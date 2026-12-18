@@ -53,14 +53,21 @@ pub enum Request {
     /// 연결 프로그램 선택 창.
     OpenWith(PathBuf),
     /// 탐색기를 열어 그 파일이 선택된 상태로 보여 준다.
+    /// (지금 화면은 `fs_ops::reveal`로 가서 아직 안 쓴다. 셸 스레드 쪽 처리는 있다.)
+    #[allow(dead_code)]
     Reveal(PathBuf),
     /// `link` 자리에 `target`을 가리키는 바로가기(.lnk)를 만든다.
+    /// (지금 화면은 셸 명령 `link`로 가서 아직 안 쓴다.)
+    #[allow(dead_code)]
     Shortcut { target: PathBuf, link: PathBuf },
     /// 그 폴더에서 터미널을 연다 (Windows Terminal이 있으면 그것, 없으면 PowerShell).
+    /// (지금 화면은 직접 띄워서 아직 안 쓴다.)
+    #[allow(dead_code)]
     Terminal(PathBuf),
 }
 
-/// 셸에서 돌아온 결과.
+/// 셸에서 돌아온 결과. (Windows가 아니면 만들 일이 없다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// 셸 메뉴에서 "이름 바꾸기"를 골랐다. 이름 바꾸기는 앱이 한다.
@@ -72,7 +79,8 @@ pub enum Event {
     Failed(String),
 }
 
-/// 끌어내기로 허용할/실제로 일어난 효과.
+/// 끌어내기로 허용할/실제로 일어난 효과. (Windows가 아니면 `Any`만 쓴다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragEffect {
     Copy,
@@ -82,7 +90,8 @@ pub enum DragEffect {
     Any,
 }
 
-/// 창 밖으로 끌기가 끝난 모양.
+/// 창 밖으로 끌기가 끝난 모양. (Windows가 아니면 `Returned`만 쓴다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragEnd {
     /// 다시 우리 창 위로 왔다. 앱 안의 끌기를 이어 간다.
@@ -150,12 +159,11 @@ impl Shell {
         self.send(Request::OpenWith(path));
     }
 
-    pub fn reveal(&self, path: PathBuf) {
-        self.send(Request::Reveal(path));
-    }
 }
 
 /// 뒤에 새 준비나 버리기가 이미 와 있으면 그 준비는 건너뛴다 (우클릭을 연달아 한 경우).
+/// (Windows 셸 스레드에서만 부른다.)
+#[cfg_attr(not(windows), allow(dead_code))]
 fn superseded(request: &Request, later: &[Request]) -> bool {
     matches!(request, Request::Prepare { .. })
         && later.iter().any(|r| matches!(r, Request::Prepare { .. } | Request::Discard))

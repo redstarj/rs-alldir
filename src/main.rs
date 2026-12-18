@@ -113,7 +113,7 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
-                let mut run = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars>| {
                     let mut s = String::new();
                     while let Some(&c) = it.peek() {
                         if !c.is_ascii_digit() {
@@ -1609,11 +1609,13 @@ impl App {
             }
             "shell_menu" => {
                 let paths = self.panels[a].selected_paths();
+                // 압축 파일이 골라져 있을 때만 "여기에 압축 풀기"를 고를 수 있다.
+                let has_archive = paths.iter().any(|p| archive::is_archive(p));
                 if let Some(sh) = &self.shell {
                     sh.menu(paths, false, vec![
                         shell::OwnItem::new(1, self.menu_label("zip으로 압축", "zip_create")),
                         shell::OwnItem::new(3, tx("R.S AllDir로 압축하기…")),
-                        shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)")),
+                        shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)")).enabled(has_archive),
                     ]);
                 } else { self.status = tx("Windows에서만 쓸 수 있습니다").into(); }
             }
@@ -1948,7 +1950,6 @@ impl App {
         }
 
         let a = self.active;
-        let (h, s) = (self.show_hidden(), self.sort());
         if self.show_settings && self.capture_shortcut.is_none() {
             if key == "escape" || self.keymap.action_for(mods.control, mods.alt, mods.shift, key) == Some(keymap::Action::Settings) {
                 self.show_settings = false;
@@ -3508,7 +3509,7 @@ impl Render for App {
                 this.nav(a, netjobs::Nav::Fwd);
                 cx.notify();
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if event.modifiers.control {
                     let dy = match event.delta {
                         ScrollDelta::Pixels(p) => f32::from(p.y),
@@ -3771,6 +3772,9 @@ fn main() {
                     if !app.settings.global_hotkey.is_empty() {
                         if let Some(b) = hotkey::Binding::parse(1, &app.settings.global_hotkey) {
                             app.hotkeys = hotkey::start(vec![b]).ok();
+                            if app.hotkeys.as_ref().is_some_and(|hk| !hk.failed.is_empty()) {
+                                app.status = tx("전역 단축키를 등록하지 못했습니다 (다른 프로그램이 쓰는 중일 수 있습니다)").into();
+                            }
                         }
                     }
                     if app.settings.update_check {

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub enum NumberAt {
     #[default]
     Suffix,
+    /// 번호를 앞에 붙인다. 규칙 엔진은 지원하지만 화면에서 아직 고를 수 없다.
+    #[allow(dead_code)]
     Prefix,
 }
 
@@ -59,12 +61,15 @@ impl Default for Rules {
 pub struct Planned {
     pub from: PathBuf,
     pub to: PathBuf,
+    /// 새 이름만 따로. 미리보기 화면이 생기면 쓴다(지금은 `to`의 끝부분과 같다).
+    #[allow(dead_code)]
     pub new_name: String,
     /// 이대로는 바꿀 수 없는 까닭. 없으면 실행할 수 있다.
     pub problem: Option<String>,
 }
 
 impl Planned {
+    #[cfg(test)]
     pub fn changed(&self) -> bool {
         self.from != self.to
     }

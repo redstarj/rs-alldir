@@ -8,7 +8,7 @@
 //! ```ignore
 //! lang::set_current(Lang::parse(&settings.language));
 //! label(lang::t("menu.open"));
-//! label(lang::current().tf("status.items", &[&count]));
+//! label(tf!("{}개", count));
 //! ```
 //! 표에 없는 키는 키 자체를 돌려준다(화면에서 바로 눈에 띄게).
 
@@ -102,11 +102,14 @@ impl Lang {
     }
 
     /// 문구 안의 `{}`를 순서대로 채운다. `{{`·`}}`는 중괄호 하나가 된다.
+    /// 화면 쪽은 `tf!` 매크로를 쓰므로 이것은 시험에서만 쓴다.
+    #[cfg(test)]
     pub fn tf(self, key: &str, args: &[&dyn Display]) -> String {
         fill(self.t(key), args)
     }
 }
 
+#[cfg(test)]
 fn fill(template: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut args = args.iter();
@@ -227,7 +230,8 @@ pub fn t(key: &str) -> &'static str {
     current().t(key)
 }
 
-/// 표에 있는 모든 키(설정·시험에서 빠진 번역 찾기용).
+/// 표에 있는 모든 키(시험에서 빠진 번역·중복 키 찾기용).
+#[cfg(test)]
 pub fn keys() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|row| row.0)
 }

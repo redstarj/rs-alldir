@@ -17,7 +17,6 @@ pub const LIST: &str = "\u{E8FD}";
 pub const PICTURES: &str = "\u{E91B}";
 pub const REFRESH: &str = "\u{E72C}";
 pub const DOWN: &str = "\u{E70D}";
-pub const SETTINGS: &str = "\u{E713}";
 pub const CLOSE: &str = "\u{E711}";
 
 /// 셸에서 가져올 아이콘.

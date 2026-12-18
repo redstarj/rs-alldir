@@ -405,8 +405,8 @@ impl App {
         match page {
             0 => {
                 let language = lang::Lang::parse(&s.language);
-                let languages = ["ko", "en", "ja", "zh"]
-                    .map(|code| pick(lang::Lang::parse(code).name(), lang::Lang::parse(code) == language, format!("language={code}")));
+                let languages = lang::Lang::ALL
+                    .map(|lang| pick(lang.name(), lang == language, format!("language={}", lang.code())));
                 let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더")), ("last", tx("마지막으로 연 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
                 vec![
                     card(&t, lang::t("settings.language"), vec![row(&t, "Language", "", choices(&t, languages.to_vec(), cx))]),
@@ -553,7 +553,7 @@ impl App {
                 } else {
                     tf!("인덱싱 완료: {}개 파일", self.indexing.len())
                 };
-                let limits = [(600_000, "600,000"), (1_500_000, "1,500,000"), (3_000_000, "3,000,000")]
+                let limits = [(crate::indexer::MAX_INDEXED_FILES, "600,000"), (1_500_000, "1,500,000"), (3_000_000, "3,000,000")]
                     .map(|(value, label)| pick(label, s.index_limit == value, format!("limit={value}")));
                 let mut index: Vec<Item> = vec![row(
                     &t,
@@ -906,7 +906,12 @@ impl App {
                     self.hotkeys = None;
                     if let Some(binding) = hotkey::Binding::parse(1, value) {
                         match hotkey::start(vec![binding]) {
-                            Ok(keys) => self.hotkeys = Some(keys),
+                            Ok(keys) => {
+                                if !keys.failed.is_empty() {
+                                    self.status = tx("전역 단축키를 등록하지 못했습니다 (다른 프로그램이 쓰는 중일 수 있습니다)").into();
+                                }
+                                self.hotkeys = Some(keys);
+                            }
                             Err(e) => self.status = e,
                         }
                     }

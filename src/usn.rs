@@ -3,6 +3,8 @@
 //! 관리자 권한 없이 읽는 방식(`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`)은 파일 이름을 주지
 //! 않는다. 대신 바뀐 항목의 "부모 폴더 번호"를 주므로, 그 폴더를 열어 지금 목록을 읽고
 //! 색인과 맞춰 본다. 순서를 되짚을 필요가 없고 여러 번 맞춰 봐도 결과가 같다.
+// Windows에서만 쓰는 모듈이라 그 밖에서는 안 쓰는 항목이 많다.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::HashSet;
 use std::path::PathBuf;

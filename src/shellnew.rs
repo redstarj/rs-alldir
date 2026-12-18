@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug)]
 pub enum Body {
     Bytes(Vec<u8>),
+    /// Windows에 등록된 양식 파일. (Windows에서만 만든다.)
+    #[cfg_attr(not(windows), allow(dead_code))]
     Template(PathBuf),
 }
 
@@ -60,6 +62,7 @@ pub fn create(body: &Body, dest: &Path) -> std::io::Result<()> {
 }
 
 /// 양식 파일 이름을 실제 경로로. 이름만 적혀 있으면 Windows의 양식 폴더에서 찾는다.
+#[cfg(windows)]
 fn template(name: &str) -> Option<PathBuf> {
     let direct = PathBuf::from(name);
     if direct.is_absolute() {

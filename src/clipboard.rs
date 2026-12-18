@@ -52,27 +52,7 @@ mod real {
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT};
     use windows::Win32::System::Ole::CF_HDROP;
     use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
-
-    // 소유 창 생성용 user32 함수. windows 크레이트 feature 목록에
-    // Win32_UI_WindowsAndMessaging이 없어 직접 선언한다.
-    #[link(name = "user32")]
-    extern "system" {
-        fn CreateWindowExW(
-            ex_style: u32,
-            class_name: PCWSTR,
-            window_name: PCWSTR,
-            style: u32,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            parent: HWND,
-            menu: HANDLE,
-            instance: HANDLE,
-            param: *mut core::ffi::c_void,
-        ) -> HWND;
-        fn DestroyWindow(window: HWND) -> i32;
-    }
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE};
 
     /// 메시지 전용 창의 부모 (HWND_MESSAGE).
     const HWND_MESSAGE: HWND = HWND(-3isize as *mut core::ffi::c_void);
@@ -171,26 +151,24 @@ mod real {
         // SAFETY: 메시지 전용 창 하나를 만든다.
         let owner = unsafe {
             CreateWindowExW(
-                0,
+                WINDOW_EX_STYLE(0),
                 PCWSTR(class.as_ptr()),
                 PCWSTR::null(),
+                WINDOW_STYLE(0),
                 0,
                 0,
                 0,
                 0,
-                0,
-                HWND_MESSAGE,
-                HANDLE::default(),
-                HANDLE::default(),
-                std::ptr::null_mut(),
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
             )
-        };
-        if owner.0.is_null() {
-            return Err(crate::lang::tx("클립보드 소유 창을 만들 수 없습니다").to_string());
         }
+        .map_err(|_| crate::lang::tx("클립보드 소유 창을 만들 수 없습니다").to_string())?;
         let _open = Open::new(Some(owner)).inspect_err(|_| {
             // SAFETY: 위에서 만든 창 (Open이 못 열렸으니 여기서 없앤다).
-            unsafe { DestroyWindow(owner) };
+            let _ = unsafe { DestroyWindow(owner) };
         })?;
         // SAFETY: 열린 클립보드를 비운다.
         unsafe { EmptyClipboard() }.map_err(|e| tf!("클립보드를 비울 수 없습니다: {e}"; e))?;

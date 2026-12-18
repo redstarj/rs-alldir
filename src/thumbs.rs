@@ -1,9 +1,9 @@
 //! 이미지 썸네일 캐시: 경로+수정시간+크기를 열쇠로, 개수·바이트 상한 안에서 LRU로 버린다.
 //!
-//! 주의: 지금 Cargo.toml에 `image` 크레이트가 직접 의존성으로 없다(pdfium 경유 전이 의존만 있음).
-//! 그래서 축소 디코딩은 하지 않고 [`Thumb::Original`]로 원본 경로를 돌려준다 —
-//! gpui `img(path)`가 원본을 읽어 줄여 보여 준다. `image`를 추가하면
-//! 디코딩한 결과를 [`ThumbCache::insert_decoded`]로 넣어 같은 캐시를 쓸 수 있다.
+//! 큰 이미지는 `image` 크레이트로 줄여 임시 PNG로 캐시하고 그 경로를
+//! [`Thumb::Original`]로 돌려준다(gpui `img(path)`가 경로를 읽는다).
+//! 바이트·RGBA를 그대로 담는 [`Thumb::Bytes`]/[`Thumb::Decoded`]는
+//! 경로 없는 이미지를 다룰 때를 위해 남겨 둔 것으로, 지금은 시험에서만 쓴다.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -44,19 +44,22 @@ impl ThumbKey {
     }
 }
 
-/// 썸네일 하나. gpui `img`에는 [`Thumb::path`]를, 직접 그릴 때는 바이트/RGBA를 쓴다.
+/// 썸네일 하나. gpui `img`에는 경로를, 직접 그릴 때는 바이트/RGBA를 쓴다.
 #[derive(Clone, Debug)]
 pub enum Thumb {
     /// 축소본이 없어 원본을 그대로 쓴다(현재 기본 동작).
     Original(PathBuf),
-    /// 원본 파일 바이트.
+    /// 원본 파일 바이트. (지금은 시험에서만 만든다.)
+    #[allow(dead_code)]
     Bytes(Arc<Vec<u8>>),
-    /// 축소 디코딩된 RGBA(`image` 크레이트 추가 후).
+    /// 축소 디코딩된 RGBA. (지금은 시험에서만 만든다.)
+    #[allow(dead_code)]
     Decoded { width: u32, height: u32, rgba: Arc<Vec<u8>> },
 }
 
 impl Thumb {
     /// gpui `img(path)`에 넘길 경로. 바이트·RGBA만 있으면 `None`.
+    #[cfg(test)]
     pub fn path(&self) -> Option<&Path> {
         match self {
             Thumb::Original(path) => Some(path),
@@ -64,6 +67,7 @@ impl Thumb {
         }
     }
 
+    #[cfg(test)]
     pub fn is_original(&self) -> bool {
         matches!(self, Thumb::Original(_))
     }
@@ -111,18 +115,9 @@ impl ThumbCache {
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.bytes = 0;
     }
 
     /// 썸네일을 가져온다. 축소본이 없으면 원본 경로를 돌려주고 그 사실을 캐시한다.
@@ -152,6 +147,7 @@ impl ThumbCache {
     }
 
     /// 원본 바이트를 캐시해서 돌려준다(압축 안 이미지 등 경로가 없을 때와 같은 꼴).
+    #[cfg(test)]
     pub fn load_bytes(&mut self, path: &Path) -> std::io::Result<Arc<Vec<u8>>> {
         let key = ThumbKey::from_path(path, 0);
         if let Some(Thumb::Bytes(bytes)) = self.touch(&key) {
@@ -165,6 +161,7 @@ impl ThumbCache {
     }
 
     /// 축소 디코딩한 결과를 넣는다(`image` 크레이트를 붙인 뒤 디코딩 쪽에서 부른다).
+    #[cfg(test)]
     pub fn insert_decoded(&mut self, path: &Path, max_px: u32, width: u32, height: u32, rgba: Vec<u8>) -> Thumb {
         let thumb = Thumb::Decoded { width, height, rgba: Arc::new(rgba) };
         self.insert(ThumbKey::from_path(path, max_px), thumb.clone());
@@ -172,6 +169,7 @@ impl ThumbCache {
     }
 
     /// 그 경로의 캐시를 전부 버린다(파일이 지워졌거나 바뀌었을 때).
+    #[cfg(test)]
     pub fn invalidate(&mut self, path: &Path) {
         let keys: Vec<ThumbKey> = self.entries.keys().filter(|k| k.path == path).cloned().collect();
         for key in keys {

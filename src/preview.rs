@@ -23,10 +23,6 @@ pub fn ext_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub fn load(path: &Path) -> Preview {
-    load_page(path, 0)
-}
-
 pub fn load_page(path: &Path, page: usize) -> Preview {
     let ext = ext_of(path);
     if IMAGE_EXTS.contains(&ext.as_str()) {

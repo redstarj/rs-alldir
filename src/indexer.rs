@@ -18,13 +18,15 @@ use std::thread;
 
 use crate::index_cache::{meta_from, meta_of};
 
+/// 설정에서 고를 수 있는 색인 상한의 가장 작은 값.
 pub const MAX_INDEXED_FILES: usize = 600_000;
 
 /// 인덱서 스레드가 UI로 보내는 메시지.
 pub enum IndexMsg {
     /// 경로와 (크기, 수정시간 초, 나노초). 화면 스레드가 디스크를 다시 읽지 않게 함께 보낸다.
     Batch(Vec<(Arc<Path>, (u64, u64, u32))>),
-    /// 관리자 확인이 끝나 도우미가 읽기 시작했다.
+    /// 관리자 확인이 끝나 도우미가 읽기 시작했다. (NTFS 빠른 색인, Windows에서만 보낸다.)
+    #[cfg_attr(not(windows), allow(dead_code))]
     ScanStarted,
     /// NTFS 빠른 색인을 못 써서 일반 방식으로 읽는다.
     NtfsFailed,
@@ -32,7 +34,8 @@ pub enum IndexMsg {
     FastRead,
     /// 변경 기록으로 다시 읽은 폴더들. 이어 읽을 수 없으면 None (처음부터 읽어야 한다).
     Changes(Option<Box<Delta>>),
-    Done(usize),
+    /// 읽기가 끝났다. 몇 개인지는 받는 쪽이 색인에서 센다.
+    Done,
 }
 
 /// 폴더 목록의 항목 하나.
@@ -143,7 +146,6 @@ pub fn start_walk(scope: Scope, dirs: Vec<PathBuf>) -> Receiver<IndexMsg> {
     thread::spawn(move || {
         lower_priority();
         let mut batch = Vec::with_capacity(512);
-        let mut total = 0;
         for dir in dirs {
             let walker = walkdir::WalkDir::new(&dir)
                 .follow_links(false)
@@ -153,7 +155,6 @@ pub fn start_walk(scope: Scope, dirs: Vec<PathBuf>) -> Receiver<IndexMsg> {
             for entry in walker.flatten() {
                 let meta = entry.metadata().ok().and_then(|m| meta_from(&m)).unwrap_or((0, 0, 0));
                 batch.push((Arc::from(entry.path()), meta));
-                total += 1;
                 if batch.len() >= 512 && tx.send(IndexMsg::Batch(std::mem::take(&mut batch))).is_err() {
                     return;
                 }
@@ -162,7 +163,7 @@ pub fn start_walk(scope: Scope, dirs: Vec<PathBuf>) -> Receiver<IndexMsg> {
         if !batch.is_empty() {
             let _ = tx.send(IndexMsg::Batch(batch));
         }
-        let _ = tx.send(IndexMsg::Done(total));
+        let _ = tx.send(IndexMsg::Done);
     });
     rx
 }
@@ -391,7 +392,7 @@ pub fn start_indexing(home: PathBuf, extras: Vec<PathBuf>, rules: Vec<String>, l
         if !batch.is_empty() {
             let _ = tx.send(IndexMsg::Batch(batch));
         }
-        let _ = tx.send(IndexMsg::Done(total));
+        let _ = tx.send(IndexMsg::Done);
     });
     rx
 }

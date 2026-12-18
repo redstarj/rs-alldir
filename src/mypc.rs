@@ -25,7 +25,8 @@ pub struct Item {
     pub group: u8,
 }
 
-/// 줄 하나가 드라이브(`C:\` 같은 뿌리)인지.
+/// 줄 하나가 드라이브(`C:\` 같은 뿌리)인지. (시험에서만 쓴다.)
+#[cfg(test)]
 pub fn is_drive(path: &Path) -> bool {
     path.parent().is_none() && path.is_absolute()
 }

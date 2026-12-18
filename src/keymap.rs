@@ -188,10 +188,6 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    pub fn new() -> Keymap {
-        Keymap::default()
-    }
-
     /// 기본값 위에 사용자 설정(액션 id, 단축키 표기)을 덮는다.
     /// 빈 표기는 "단축키 없음". 잘못된 줄은 건너뛰고 그 사유를 모아 돌려준다.
     pub fn from_overrides<'a>(overrides: impl IntoIterator<Item = (&'a str, &'a str)>) -> (Keymap, Vec<String>) {
@@ -248,20 +244,16 @@ impl Keymap {
         taken
     }
 
+    #[cfg(test)]
     pub fn reset(&mut self, action: Action) {
         self.set(action, Some(action.default_shortcut()));
     }
 
-    pub fn reset_all(&mut self) {
-        *self = Keymap::default();
-    }
-
     /// 눌린 키에 맞는 액션. 조합키는 정확히 같아야 한다.
     pub fn action_for(&self, ctrl: bool, alt: bool, shift: bool, key: &str) -> Option<Action> {
-        let key = normalize_key(key)?;
         self.bindings
             .iter()
-            .find(|(_, s)| s.as_ref().is_some_and(|s| s.ctrl == ctrl && s.alt == alt && s.shift == shift && s.key == key))
+            .find(|(_, s)| s.as_ref().is_some_and(|s| s.matches(ctrl, alt, shift, key)))
             .map(|(a, _)| *a)
     }
 
@@ -274,11 +266,14 @@ impl Keymap {
             .collect()
     }
 
-    /// `id=Ctrl+Shift+F` 한 줄씩인 글. [`Keymap::parse_text`]와 짝이다.
+    /// `id=Ctrl+Shift+F` 한 줄씩인 글. `parse_text`와 짝이다. (시험에서만 쓴다.
+    /// 설정 저장은 [`Keymap::overrides`] 쌍을 그대로 쓴다.)
+    #[cfg(test)]
     pub fn to_text(&self) -> String {
         self.overrides().iter().map(|(id, text)| format!("{id}={text}\n")).collect()
     }
 
+    #[cfg(test)]
     pub fn parse_text(text: &str) -> (Keymap, Vec<String>) {
         let pairs: Vec<(&str, &str)> = text.lines().filter_map(|line| line.trim().split_once('=')).collect();
         Keymap::from_overrides(pairs)

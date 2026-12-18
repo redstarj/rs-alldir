@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.7 (2026-12-18)
+
+Fixed
+- Cleaned up all 48 build warnings. Unused code was removed or marked test-only, and the window create/destroy declarations now match the ones other modules use
+- If the global shortcut cannot be registered (for example another program is using it), the status bar now says so instead of failing silently
+- "Extract here (R.S AllDir)" in the right-click menu is now greyed out unless an archive is selected
+
 ## 0.21.6 (2026-12-18)
 
 New

@@ -7,6 +7,8 @@
 //! 주고받는 형식은 줄 단위다.
 //! - 요청: `home\t경로`, `extra\t경로`, `rule\t규칙`, `limit\t수`, `go`
 //! - 응답: `f\t크기\t초\t나노초\t경로`, `skip\t드라이브`(NTFS가 아님), `done`
+// Windows에서만 쓰는 모듈이라 그 밖에서는 안 쓰는 항목이 많다.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::io::{self, BufRead, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};

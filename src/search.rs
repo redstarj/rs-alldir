@@ -19,38 +19,8 @@ pub struct Found {
     pub secs: u64,
 }
 
-/// roots 아래를 순회하며 이름에 query가 포함된 항목 수집 (최대 limit).
-pub fn search_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHit> {
-    let q = crate::query::Query::new(query);
-    let mut hits = Vec::new();
-    let mut stack: Vec<PathBuf> = roots.to_vec();
-    let mut visited = 0usize;
-    while let Some(dir) = stack.pop() {
-        if hits.len() >= limit || visited > 200_000 {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for entry in rd.filter_map(|e| e.ok()) {
-            visited += 1;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // 링크 폴더를 따라가면 순환에서 방문 상한까지 맴돈다. 실제 폴더만 들어간다.
-            let real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let is_dir = real_dir || entry.path().is_dir();
-            if !q.is_empty() && q.matches(&name) {
-                hits.push(SearchHit { path: entry.path(), is_dir, size: 0, secs: 0 });
-                if hits.len() >= limit {
-                    break;
-                }
-            }
-            if real_dir {
-                stack.push(entry.path());
-            }
-        }
-    }
-    hits
-}
-
-/// `search_walk`에 종류 조건을 더한 것. 이름 조건이 비어 있어도 종류만으로 찾는다 (둘 다 비면 아무것도 찾지 않는다).
+/// roots 아래를 순회하며 이름·종류 조건에 맞는 항목을 모은다 (최대 limit).
+/// 이름 조건이 비어 있어도 종류만으로 찾는다 (둘 다 비면 아무것도 찾지 않는다).
 pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize) -> Vec<SearchHit> {
     let q = crate::query::Query::new(query);
     if q.is_empty() && kinds == 0 {

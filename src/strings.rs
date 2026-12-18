@@ -191,6 +191,7 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("이름은 점이나 빈칸으로 끝날 수 없습니다.", "A name cannot end with a dot or a space.", "名前の末尾にピリオドや空白は使えません。", "名称不能以点或空格结尾。"),
     ("같은 이름이 이미 있습니다: {new_name}", "That name already exists: {new_name}", "同じ名前があります: {new_name}", "同名项目已存在: {new_name}"),
     ("열 수 없습니다: {}", "Could not open: {}", "開けません: {}", "无法打开: {}"),
+    ("전역 단축키를 등록하지 못했습니다 (다른 프로그램이 쓰는 중일 수 있습니다)", "Could not register the global shortcut (another program may be using it)", "グローバル ショートカットを登録できませんでした（他のプログラムが使用中の可能性があります）", "无法注册全局快捷键（可能正被其他程序使用）"),
     ("단축키 스레드 시작 실패: {e}", "Could not start the hotkey thread: {e}", "ホットキーのスレッドを開始できません: {e}", "无法启动热键线程: {e}"),
     ("단축키 스레드가 응답하지 않는다", "The hotkey thread is not responding", "ホットキーのスレッドが応答しません", "热键线程无响应"),
     ("파일 감시 시작 실패: {e}", "Could not start file watching: {e}", "ファイル監視を開始できません: {e}", "无法启动文件监视: {e}"),

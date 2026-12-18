@@ -197,7 +197,13 @@ pub fn export_txt(rows: &[ListRow], title: &str, labels: &ListLabels, fmt_size: 
             " ".repeat(pad),
             size,
             row.modified,
-            if row.is_dir { labels.folder } else { &row.kind }
+            if row.is_dir {
+                labels.folder
+            } else if row.kind.is_empty() {
+                labels.file
+            } else {
+                &row.kind
+            }
         ));
     }
     out
@@ -224,7 +230,13 @@ pub fn export_html(rows: &[ListRow], title: &str, labels: &ListLabels, fmt_size:
             "<tr><td>{}{}</td><td>{}</td><td class=\"n\">{}</td><td>{}</td></tr>\n",
             if row.is_dir { "📁 " } else { "" },
             html_escape(&row.name),
-            html_escape(if row.is_dir { labels.folder } else { &row.kind }),
+            html_escape(if row.is_dir {
+                labels.folder
+            } else if row.kind.is_empty() {
+                labels.file
+            } else {
+                &row.kind
+            }),
             html_escape(&size),
             html_escape(&row.modified),
         ));

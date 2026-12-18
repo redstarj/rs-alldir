@@ -124,43 +124,40 @@ impl Default for Settings {
     }
 }
 
-/// 설정 파일 경로.
+/// 설정 파일 경로. 폴더 고르는 규칙(포터블 모드 포함)은
+/// [`crate::index_cache::data_dir`]와 같다.
 pub fn settings_path() -> PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
-    if let Some(dir) = &exe_dir {
-        if dir.join("portable.txt").is_file() {
-            return dir.join("data").join("settings.txt");
-        }
-    }
+    // 환경 변수가 없을 때의 최후 수단: 실행 파일 옆 data 폴더.
+    let Some(local) = local_base() else {
+        return exe_dir
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("data")
+            .join("settings.txt");
+    };
+    crate::index_cache::data_dir(exe_dir.as_deref(), local).join("settings.txt")
+}
+
+/// `rs-alldir` 폴더를 둘 바탕 자리.
+fn local_base() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-            return PathBuf::from(local).join("rs-alldir").join("settings.txt");
+            return Some(PathBuf::from(local));
         }
         if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-            return PathBuf::from(profile)
-                .join("AppData")
-                .join("Local")
-                .join("rs-alldir")
-                .join("settings.txt");
+            return Some(PathBuf::from(profile).join("AppData").join("Local"));
         }
     }
     #[cfg(not(windows))]
     {
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(home)
-                .join(".config")
-                .join("rs-alldir")
-                .join("settings.txt");
+            return Some(PathBuf::from(home).join(".config"));
         }
     }
-    // 환경 변수가 없을 때의 최후 수단: 실행 파일 옆 data 폴더.
-    exe_dir
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("data")
-        .join("settings.txt")
+    None
 }
 
 /// 저장된 설정을 읽는다. 파일이 없거나 읽을 수 없으면 기본값.

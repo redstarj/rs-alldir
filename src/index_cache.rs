@@ -21,19 +21,9 @@ use crate::index_store::Index;
 pub const CACHE_VERSION: &str = "QH_INDEX_V1";
 pub const CACHE_FILE_NAME: &str = "index-cache-v1.txt";
 
-/// 캐시 파일 위치: OS 캐시 디렉터리 아래
-/// `rs-alldir/index-cache-v1.txt`.
-/// (Linux: `~/.cache/...`, Windows: `%LOCALAPPDATA%/...`)
-pub fn cache_path() -> PathBuf {
-    let base = dirs::cache_dir()
-        .or_else(|| dirs::home_dir().map(|h| h.join(".cache")))
-        .unwrap_or_else(|| PathBuf::from(".cache"));
-    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    data_dir(exe.as_deref(), base).join(CACHE_FILE_NAME)
-}
-
 /// 설정·색인을 둘 폴더. 실행 파일 옆에 `portable.txt`가 있으면 그 옆의 `data`를 쓴다 (포터블 모드).
-fn data_dir(exe_dir: Option<&Path>, local: PathBuf) -> PathBuf {
+/// 그 밖에는 `local` 아래 `rs-alldir`. 색인 캐시는 설정 파일 옆에 둔다.
+pub fn data_dir(exe_dir: Option<&Path>, local: PathBuf) -> PathBuf {
     match exe_dir {
         Some(dir) if dir.join("portable.txt").is_file() => dir.join("data"),
         _ => local.join("rs-alldir"),

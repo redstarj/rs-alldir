@@ -2,7 +2,7 @@
 //!
 //! 0.17 `app/transfer.rs`의 `Undo`를 독립 모듈로 옮겼다. 차이점:
 //! - 휴지통으로 보낸 것은 이 모듈이 아니라 앱이 [`UndoStack::pop`]으로 꺼내 `ops::restore`로 되돌린다.
-//!   이 모듈의 [`UndoStack::undo`]는 [`UndoReport::not_restorable`]로 표시만 한다.
+//!   이 모듈이 직접 되돌릴 때는 휴지통 항목을 [`UndoReport::not_restorable`]로 표시만 한다.
 //! - 복사 되돌리기(복사본 지우기)는 기본이 영구 삭제다. 휴지통으로 보내려면
 //!   [`UndoStack::undo_with`]에 지우는 함수를 넘긴다(예: `|p| fs_ops::delete_trash(p)`).
 
@@ -17,18 +17,6 @@ pub enum UndoKind {
     Move,
     Copy,
     Trash,
-}
-
-impl UndoKind {
-    /// `lang` 표의 상태 문구 키 접두사로 쓸 수 있는 이름.
-    pub fn id(self) -> &'static str {
-        match self {
-            UndoKind::Rename => "rename",
-            UndoKind::Move => "move",
-            UndoKind::Copy => "copy",
-            UndoKind::Trash => "trash",
-        }
-    }
 }
 
 /// 되돌릴 수 있는 일 하나.
@@ -66,11 +54,13 @@ impl UndoEntry {
     }
 
     /// 이 모듈이 직접 되돌릴 수 있는지. 휴지통 항목은 `false`.
+    #[cfg(test)]
     pub fn restorable(&self) -> bool {
         !matches!(self, UndoEntry::Trash(_))
     }
 
-    /// 메뉴·상태줄에 보여 줄 설명(한국어). 다른 언어는 `kind().id()`로 `lang` 키를 만든다.
+    /// 메뉴·상태줄에 보여 줄 설명. (지금은 시험에서만 쓴다.)
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         let what = match self.kind() {
             UndoKind::Rename => crate::lang::tx("이름 변경"),
@@ -86,6 +76,8 @@ impl UndoEntry {
 #[derive(Clone, Debug, Default)]
 pub struct UndoReport {
     /// 되돌린 일의 종류. 스택이 비어 있었으면 `None`.
+    /// (화면은 완료·실패 개수만 보여 줘서 아직 안 읽는다.)
+    #[allow(dead_code)]
     pub kind: Option<UndoKind>,
     pub done: usize,
     /// 실패한 항목 설명.
@@ -96,6 +88,7 @@ pub struct UndoReport {
 }
 
 impl UndoReport {
+    #[cfg(test)]
     pub fn is_nothing(&self) -> bool {
         self.kind.is_none()
     }
@@ -118,19 +111,18 @@ impl UndoStack {
         UndoStack { entries: Vec::new(), limit: limit.max(1) }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
     /// 가장 최근 항목(메뉴 활성화·설명용).
+    #[cfg(test)]
     pub fn peek(&self) -> Option<&UndoEntry> {
         self.entries.last()
     }
@@ -140,6 +132,7 @@ impl UndoStack {
         self.entries.pop()
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         self.peek().is_some_and(UndoEntry::restorable)
     }
@@ -159,19 +152,23 @@ impl UndoStack {
         self.push(UndoEntry::Rename(pairs));
     }
 
+    #[cfg(test)]
     pub fn push_move(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
         self.push(UndoEntry::Move(pairs));
     }
 
+    #[cfg(test)]
     pub fn push_copy(&mut self, made: Vec<PathBuf>) {
         self.push(UndoEntry::Copy(made));
     }
 
+    #[cfg(test)]
     pub fn push_trash(&mut self, originals: Vec<PathBuf>) {
         self.push(UndoEntry::Trash(originals));
     }
 
     /// 가장 최근 일을 되돌린다. 복사본은 영구 삭제한다.
+    #[cfg(test)]
     pub fn undo(&mut self) -> UndoReport {
         self.undo_with(|path| delete_permanent(path).map_err(|e| e.to_string()))
     }
