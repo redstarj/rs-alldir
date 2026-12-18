@@ -109,6 +109,10 @@ impl App {
 
     /// 복사 또는 이동. 붙여넣기·반대 패널·끌어다 놓기가 모두 여기로 온다.
     pub(crate) fn transfer(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, moving: bool) -> bool {
+        if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
+            self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
+            return false;
+        }
         let conflict = fs_ops::Conflict::parse(&self.settings.conflict);
         let items = match fs_ops::plan_transfer(&srcs, &dest, conflict, moving, fs_ops::NameStyle::parse(&self.settings.copy_name)) {
             Ok(items) => items,
@@ -168,6 +172,10 @@ impl App {
 
     /// 고른 압축 파일들을 푼다. `flat`이면 폴더 없이 바로, 아니면 압축 파일 이름 폴더에.
     pub(crate) fn extract_selected(&mut self, dest: PathBuf, flat: bool) {
+        if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
+            self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
+            return;
+        }
         let a = self.active;
         let archives: Vec<PathBuf> = self.panels[a].selected_paths().into_iter().filter(|p| p.is_file() && archive::is_archive(p)).collect();
         if archives.is_empty() {
@@ -202,6 +210,10 @@ impl App {
 
     /// 압축 안에서 고른 항목을 `dest`에 푼다.
     pub(crate) fn extract_entries(&mut self, dest: PathBuf) {
+        if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
+            self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
+            return;
+        }
         let a = self.active;
         let zip = self.panels[a].path().clone();
         let inner = self.panels[a].archive_inner().unwrap_or("").to_string();

@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.6 (2026-12-18)
+
+New
+- Network (UNC) access: type `\\server\share` in the address bar to connect, or just `\\server` to list its shared folders. The Windows credential prompt appears when an account is needed. Map a share to a drive letter (with a reconnect-at-sign-in option) and disconnect network drives from This PC. The address drop-down keeps favorite network places and recent addresses. Connecting happens in the background so the window never freezes
+- Synchronized navigation: turn it on in the View menu or Settings and the other panels follow to the same relative place when one panel moves down, up or sideways
+- Workspaces: save the current panel/tab layout under a name and restore or delete it from the Tools window (View → Workspaces & tools…)
+- Extension color rules: defaults for images, archives, executables, documents and media are included; add or remove rules like `jpg,png=#e5c07b` in the Tools window
+- Export folder list: write the current list to a CSV, TXT or HTML file in the same folder from the File menu or the Tools window
+- Folder size column: turn it on in the View menu or Settings to calculate folder sizes in the size column in the background (cached)
+- Find duplicate files: filters by size, then compares SHA-256 hashes under the current folder and shows the duplicate groups and reclaimable space
+- Compare folders: compares with the other panel (left only / right only / different / same) and selects the differing items in the left panel
+
 ## 0.21.5 (2026-12-18)
 
 New

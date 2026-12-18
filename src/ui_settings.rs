@@ -473,6 +473,15 @@ impl App {
                         ],
                     ),
                     card(&t, tx("열기"), vec![row(&t, tx("한 번 눌러서 열기"), tx("끄면 두 번 눌러야 합니다"), switch(&t, "single_click", s.single_click, cx))]),
+                    card(
+                        &t,
+                        tx("도구"),
+                        vec![
+                            row(&t, tx("동기 탐색"), tx("한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다"), switch(&t, "sync_nav", s.sync_nav, cx)),
+                            row(&t, tx("폴더 크기 표시"), tx("크기 칸에 폴더 크기를 계산해 보여 줍니다"), switch(&t, "folder_size", s.folder_size, cx)),
+                            row(&t, tx("작업공간·확장자 색상"), tx("저장·복원과 색상 규칙은 도구 창에서"), button(&t, tx("도구 열기"), "tools_open", cx)),
+                        ],
+                    ),
                     card(&t, tx("정렬"), vec![row(&t, tx("기본 정렬"), tx("열 머리글로 바꾼 정렬이 다음 실행의 기본이 됩니다"), choices(&t, sorts.to_vec(), cx))]),
                 ]
             }
@@ -943,6 +952,12 @@ impl App {
                 "trash" => self.settings.trash = !self.settings.trash,
                 "show_ext" => self.settings.show_ext = !self.settings.show_ext,
                 "single_click" => self.settings.single_click = !self.settings.single_click,
+                "sync_nav" => self.toggle_sync_nav(),
+                "folder_size" => self.toggle_folder_size(),
+                "tools_open" => {
+                    self.show_settings = false;
+                    self.tools_open = true;
+                }
                 "open_data" => {
                     if let Some(dir) = settings::settings_path().parent() {
                         let _ = std::fs::create_dir_all(dir);

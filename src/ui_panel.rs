@@ -149,13 +149,12 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active = idx;
                     this.panels[idx].tab = ti;
-                    let (h, s) = (this.show_hidden(), this.sort());
-                    this.panels[idx].reload(h, &s);
+                    this.refresh_panel(idx);
                     cx.notify();
                 }))
                 .map(|d| match &tab.archive_inner {
                     Some(inner) => drop_target_archive(d, t, tab.path.clone(), inner.clone(), cx),
-                    None if crate::mypc::is(&tab.path) => d,
+                    None if crate::mypc::is(&tab.path) || network::is_server_path(&tab.path) => d,
                     None => drop_target(d, t, tab.path.clone(), cx),
                 })
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -211,14 +210,13 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         tool(t, (id, idx), glyph, enabled).when(enabled, |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
                 this.active = idx;
-                let (h, s) = (this.show_hidden(), this.sort());
                 match id {
-                    "back" => this.panels[idx].go_back(h, &s),
-                    "fwd" => this.panels[idx].go_fwd(h, &s),
-                    "up" => this.panels[idx].go_up(h, &s),
+                    "back" => this.nav(idx, netjobs::Nav::Back),
+                    "fwd" => this.nav(idx, netjobs::Nav::Fwd),
+                    "up" => this.nav(idx, netjobs::Nav::Up),
                     "newfolder" => this.action("new_folder", cx),
                     "view" => this.action("toggle_view", cx),
-                    _ => this.panels[idx].refresh(h, &s),
+                    _ => this.refresh_panel(idx),
                 }
                 cx.notify();
             }))
@@ -242,6 +240,10 @@ fn crumbs(panel: &Panel) -> Option<Vec<(String, PathBuf)>> {
     }
     let mut out = vec![(tx("내 PC").to_string(), crate::mypc::path())];
     if panel.is_mypc() {
+        return Some(out);
+    }
+    if let Some(unc) = network::parse(&panel.path().to_string_lossy()) {
+        out.extend(unc.crumbs());
         return Some(out);
     }
     let mut chain: Vec<&std::path::Path> = panel.path().ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
@@ -318,7 +320,7 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
                 }
                 for (n, (name, target)) in all.into_iter().enumerate().skip(skipped) {
                     let last = n + 1 == panel_crumb_count(panel);
-                    let folder = (!crate::mypc::is(&target)).then(|| target.clone());
+                    let folder = (!crate::mypc::is(&target) && !network::is_server_path(&target)).then(|| target.clone());
                     bar = bar.child(
                         div()
                             .id(("crumb", idx * 1000 + n))
@@ -397,7 +399,13 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
     let hover = t.hover_bg;
     let entry = |id: (&'static str, usize), label: String, path: PathBuf, cx: &mut Context<App>| {
         let selected = path == here;
-        let kind = if path.parent().is_none() { winicons::Kind::Drive } else { winicons::Kind::Folder };
+        let kind = if network::is_unc(&path) {
+            winicons::Kind::Stock(9)
+        } else if path.parent().is_none() {
+            winicons::Kind::Drive
+        } else {
+            winicons::Kind::Folder
+        };
         div()
             .id(id)
             .flex_1()
@@ -451,6 +459,41 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
                 .into_any_element(),
         );
     }
+    list.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
+    list.push(div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("네트워크")).into_any_element());
+    if app.settings.recent_unc.is_empty() {
+        list.push(div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("최근 접속한 네트워크 주소가 없습니다")).into_any_element());
+    }
+    for (i, addr) in app.settings.recent_unc.iter().enumerate() {
+        let gone = addr.clone();
+        list.push(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(small_button(t, ("netdel", i)).child("×").on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.recent_unc.retain(|a| a != &gone);
+                    this.save_settings();
+                    cx.notify();
+                })))
+                .child(entry(("net", i), addr.clone(), PathBuf::from(addr), cx))
+                .into_any_element(),
+        );
+    }
+    list.push(
+        small_button(t, "netinput")
+            .child(tx("네트워크 주소 입력…"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.path_popup = None;
+                this.active = idx;
+                this.start_input(InputMode::Path, r"\\");
+                // `\\`는 남기고 뒤에 서버 이름을 이어 치게 한다.
+                this.input.selection = None;
+                cx.notify();
+            }))
+            .into_any_element(),
+    );
     list.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
     for (i, (name, path)) in app.places.iter().enumerate() {
         list.push(div().flex().child(entry(("place", i), name.clone(), path.clone(), cx)).into_any_element());
@@ -629,7 +672,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .border_color(if is_active { t.selected_bg } else { t.border })
         .bg(t.panel_bg)
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
-            if this.panels[idx].is_mypc() {
+            if this.panels[idx].is_mypc() || network::is_server_path(this.panels[idx].path()) {
                 return;
             }
             if let Some(inner) = this.panels[idx].archive_inner().map(|x| x.to_string()) {
@@ -645,7 +688,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             // 탐색기 등 외부에서 끌어온 파일 복사. 압축 안이면 zip에 넣는다.
-            if this.panels[idx].is_mypc() {
+            if this.panels[idx].is_mypc() || network::is_server_path(this.panels[idx].path()) {
                 return;
             }
             if let Some(inner) = this.panels[idx].archive_inner().map(|x| x.to_string()) {
@@ -694,7 +737,6 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
 impl App {
     /// 패널의 `ti`번째 탭을 닫는다. 보고 있던 탭은 그대로 보인다.
     fn close_tab(&mut self, idx: usize, ti: usize) {
-        let (h, s) = (self.show_hidden(), self.sort());
         let panel = &mut self.panels[idx];
         panel.tabs.remove(ti);
         let was_current = panel.tab == ti;
@@ -703,7 +745,7 @@ impl App {
         }
         panel.tab = panel.tab.min(panel.tabs.len() - 1);
         if was_current {
-            panel.reload(h, &s);
+            self.refresh_panel(idx);
         }
     }
 
@@ -725,7 +767,9 @@ impl App {
         self.active = idx;
         self.cancel_input();
         let (h, s) = (self.show_hidden(), self.sort());
-        if crate::mypc::is(&path) || path.is_dir() {
+        if network::is_unc(&path) || netjobs::is_remote(&path) {
+            self.open_remote(idx, path);
+        } else if crate::mypc::is(&path) || path.is_dir() {
             self.panels[idx].go(path, None, h, &s);
         } else if archive::is_archive(&path) {
             self.panels[idx].go(path, Some(String::new()), h, &s);
@@ -769,8 +813,7 @@ impl App {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.active = idx;
                             this.cancel_input();
-                            let (h, s) = (this.show_hidden(), this.sort());
-                            this.panels[idx].go_up(h, &s);
+                            this.nav(idx, netjobs::Nav::Up);
                             cx.notify();
                         }))
                         .map(|d| match (&archive_inner, up) {
@@ -783,8 +826,8 @@ impl App {
                                 Some(parent) => drop_target(d, &t, parent.to_path_buf(), cx),
                                 None => d,
                             },
-                            (None, Some(up)) => drop_target(d, &t, up, cx),
-                            (None, None) => d,
+                            (None, Some(up)) if !network::is_server_path(&up) && !crate::mypc::is(&up) => drop_target(d, &t, up, cx),
+                            (None, _) => d,
                         })
                         .child(icon(winicons::Kind::Folder, 18.))
                         .child("..")
@@ -800,8 +843,18 @@ impl App {
             } else {
                 None
             };
+            let full = self.panels[idx].path().join(&entry.name);
+            // 폴더 크기 계산은 self를 바꾸므로 패널 빌림 전에 한다.
+            let folder_size = if entry.is_dir
+                && entry.pc.is_none()
+                && self.settings.folder_size
+                && self.panels[idx].archive_inner().is_none()
+            {
+                Some(self.folder_size_text(&full))
+            } else {
+                None
+            };
             let panel = &self.panels[idx];
-            let full = panel.path().join(&entry.name);
             let renaming = is_active && self.input_mode == InputMode::Rename && self.input_targets.first() == Some(&full);
             let selected = panel.selected.contains(&i);
             let cursor = panel.cursor == Some(i) && is_active;
@@ -809,6 +862,7 @@ impl App {
             let size_text = match &pc {
                 Some(item) if item.total > 0 => fmt_size(item.total),
                 Some(_) => String::new(),
+                None if entry.is_dir => folder_size.clone().unwrap_or_default(),
                 None if entry.is_dir => String::new(),
                 None => fmt_size(entry.size),
             };
@@ -852,7 +906,7 @@ impl App {
             // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
             let pressed = full.clone();
             let drag = DragPaths {
-                paths: if panel.archive_inner().is_some() || panel.is_mypc() {
+                paths: if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
                     vec![]
                 } else if selected {
                     panel.selected_paths()
@@ -862,6 +916,11 @@ impl App {
                 label: tf!("{} {}개", entry.name, if selected { panel.selected.len() } else { 1 }),
             };
             let faded = if selected { t.selected_text } else { t.muted };
+            let name_color = if selected {
+                None
+            } else {
+                tools::ext_color(&self.settings.ext_colors, &entry.name, entry.is_dir).map(rgb)
+            };
             let name: AnyElement = if renaming {
                 div()
                     .flex_1()
@@ -894,6 +953,7 @@ impl App {
                         let (bg, fg, border) = (t.menu_bg, t.text, t.border);
                         div()
                             .id(("name", idx * 10_000_000 + i))
+                            .when_some(name_color, |d, color| d.text_color(color))
                             .min_w(px(0.))
                             .overflow_hidden()
                             .whitespace_nowrap()

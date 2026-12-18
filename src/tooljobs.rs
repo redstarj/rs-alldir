@@ -1,0 +1,634 @@
+//! 도구 실행부: 동기 탐색, 작업공간, 목록 내보내기, 폴더 크기, 중복 파일, 폴더 비교.
+//! 오래 걸리는 일은 백그라운드 스레드에서 돌리고 결과는 tick에서 받는다.
+
+use super::*;
+use std::sync::mpsc::{self, TryRecvError};
+use std::time::{Duration, Instant};
+
+pub(crate) enum Done {
+    Exported(PathBuf, Result<(), String>),
+    Duplicates(PathBuf, Vec<tools::DupGroup>, usize),
+    Compared(PathBuf, PathBuf, tools::CompareReport),
+}
+
+/// 폴더 크기 캐시가 낡았다고 보는 시간.
+const DIR_SIZE_TTL: Duration = Duration::from_secs(120);
+/// 한 번에 계산하는 폴더 수 상한.
+const DIR_SIZE_JOBS: usize = 4;
+
+impl App {
+    pub(crate) fn toggle_sync_nav(&mut self) {
+        self.settings.sync_nav = !self.settings.sync_nav;
+        self.save_settings();
+        self.last_paths = self.panels.iter().map(|p| p.path().clone()).collect();
+        self.status = tx(if self.settings.sync_nav {
+            "동기 탐색 켬: 패널이 함께 움직입니다"
+        } else {
+            "동기 탐색 끔"
+        })
+        .into();
+    }
+
+    pub(crate) fn toggle_folder_size(&mut self) {
+        self.settings.folder_size = !self.settings.folder_size;
+        self.save_settings();
+        self.status = tx(if self.settings.folder_size { "폴더 크기 표시 켬" } else { "폴더 크기 표시 끔" }).into();
+    }
+
+    /// tick마다: 동기 탐색으로 따라가고, 도구 작업 결과를 받는다.
+    pub(crate) fn poll_tools(&mut self) -> bool {
+        let mut changed = self.sync_tick();
+        if self.poll_dir_sizes() {
+            changed = true;
+        }
+        let Some(rx) = &self.tools_rx else { return changed };
+        match rx.try_recv() {
+            Ok(done) => {
+                self.tools_rx = None;
+                self.apply_tools(done);
+                true
+            }
+            Err(TryRecvError::Empty) => changed,
+            Err(TryRecvError::Disconnected) => {
+                self.tools_rx = None;
+                changed
+            }
+        }
+    }
+
+    fn sync_tick(&mut self) -> bool {
+        let now: Vec<PathBuf> = self.panels.iter().map(|p| p.path().clone()).collect();
+        if now.len() != self.last_paths.len() {
+            self.last_paths = now;
+            return false;
+        }
+        if !self.settings.sync_nav || now.len() < 2 {
+            self.last_paths = now;
+            return false;
+        }
+        let Some(moved) = now.iter().zip(&self.last_paths).position(|(a, b)| a != b) else {
+            return false;
+        };
+        let (old, new) = (self.last_paths[moved].clone(), now[moved].clone());
+        self.last_paths = now;
+        // 압축 안·내 PC·공유 목록으로의 이동은 따라가지 않는다.
+        if self.panels[moved].archive_inner().is_some()
+            || mypc::is(&old)
+            || mypc::is(&new)
+            || network::is_server_path(&old)
+            || network::is_server_path(&new)
+        {
+            return false;
+        }
+        let (h, s) = (self.show_hidden(), self.sort());
+        let mut changed = false;
+        for i in 0..self.panels.len() {
+            if i == moved || self.panels[i].archive_inner().is_some() || self.panels[i].is_mypc() {
+                continue;
+            }
+            let Some(target) = tools::sync_target(&old, &new, self.panels[i].path()) else { continue };
+            // 먼 곳은 묻다가 멈출 수 있어 로컬에 실제로 있는 폴더만 따라간다.
+            if !netjobs::is_remote(&target) && target.is_dir() {
+                self.panels[i].go(target, None, h, &s);
+                changed = true;
+            }
+        }
+        self.last_paths = self.panels.iter().map(|p| p.path().clone()).collect();
+        changed
+    }
+
+    fn poll_dir_sizes(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((path, size)) = self.dir_size_rx.try_recv() {
+            self.dir_sizes.insert(path, (Some(size), Instant::now()));
+            changed = true;
+        }
+        changed
+    }
+
+    /// 크기 칸에 보일 폴더 크기 글. 모르면 계산을 시작하고 "…"를 돌려준다.
+    pub(crate) fn folder_size_text(&mut self, path: &PathBuf) -> String {
+        if let Some((size, at)) = self.dir_sizes.get(path) {
+            if at.elapsed() < DIR_SIZE_TTL {
+                return size.map(fmt_size).unwrap_or_else(|| "…".into());
+            }
+        }
+        let running = self.dir_sizes.values().filter(|(size, _)| size.is_none()).count();
+        if running >= DIR_SIZE_JOBS {
+            return "…".into();
+        }
+        self.dir_sizes.insert(path.clone(), (None, Instant::now()));
+        let tx = self.dir_size_tx.clone();
+        let target = path.clone();
+        std::thread::spawn(move || {
+            let size = tools::dir_size(&target);
+            let _ = tx.send((target, size));
+        });
+        "…".into()
+    }
+
+    fn start_tools(&mut self, job: impl FnOnce() -> Done + Send + 'static, label: String) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.tools_rx = Some(rx);
+        self.status = label;
+    }
+
+    /// 지금 패널의 목록을 CSV/TXT/HTML 파일로 같은 폴더에 쓴다.
+    pub(crate) fn export_list(&mut self, format: &str) {
+        let a = self.active;
+        let panel = &self.panels[a];
+        if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
+            self.status = tx("이 위치에서는 목록을 내보낼 수 없습니다").into();
+            return;
+        }
+        let labels = tools::ListLabels {
+            name: tx("이름"),
+            kind: tx("종류"),
+            size: tx("크기"),
+            modified: tx("수정한 날짜"),
+            folder: tx("폴더"),
+            file: tx("파일"),
+        };
+        let rows: Vec<tools::ListRow> = panel
+            .entries
+            .iter()
+            .map(|e| tools::ListRow {
+                name: e.name.clone(),
+                is_dir: e.is_dir,
+                size: if e.is_dir {
+                    self.dir_sizes.get(&panel.path().join(&e.name)).and_then(|(size, _)| *size)
+                } else {
+                    Some(e.size)
+                },
+                modified: fmt_date(e.modified),
+                kind: winicons::type_name(&winicons::Kind::of(&e.name, e.is_dir)),
+            })
+            .collect();
+        let title = panel.display_path();
+        let text = match format {
+            "csv" => tools::export_csv(&rows, &labels),
+            "html" => tools::export_html(&rows, &title, &labels, fmt_size),
+            _ => tools::export_txt(&rows, &title, &labels, fmt_size),
+        };
+        let stem = panel
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tx("목록").into());
+        let dest = fs_ops::unique_dest(panel.path(), &tf!("{stem}-목록.{format}"; stem, format));
+        let shown = dest.clone();
+        self.start_tools(
+            move || {
+                let result = std::fs::write(&dest, text).map_err(|e| e.to_string());
+                Done::Exported(dest, result)
+            },
+            tx("목록 내보내는 중…").into(),
+        );
+        let _ = shown;
+    }
+
+    pub(crate) fn find_duplicates(&mut self) {
+        let panel = &self.panels[self.active];
+        if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
+            self.status = tx("이 위치에서는 중복 파일을 찾을 수 없습니다").into();
+            return;
+        }
+        let root = panel.path().clone();
+        self.tools_title = tx("중복 파일 찾기").into();
+        self.tools_lines = vec![tx("중복 파일 찾는 중… (크기 → 해시)").into()];
+        self.tools_open = true;
+        let label = tx("중복 파일 찾는 중… (크기 → 해시)").into();
+        self.start_tools(
+            move || {
+                let (groups, scanned) = tools::find_duplicates(&root);
+                Done::Duplicates(root, groups, scanned)
+            },
+            label,
+        );
+    }
+
+    pub(crate) fn compare_folders(&mut self) {
+        if self.panels.len() < 2 {
+            self.status = tx("비교할 반대 패널이 없습니다").into();
+            return;
+        }
+        let a = self.active;
+        let b = (a + 1) % self.panels.len();
+        let (left, right) = (self.panels[a].path().clone(), self.panels[b].path().clone());
+        let real = |i: usize| {
+            self.panels[i].archive_inner().is_none() && !self.panels[i].is_mypc() && !network::is_server_path(self.panels[i].path())
+        };
+        if !real(a) || !real(b) {
+            self.status = tx("두 패널 모두 실제 폴더여야 비교할 수 있습니다").into();
+            return;
+        }
+        self.tools_title = tx("폴더 비교").into();
+        self.tools_lines = vec![tx("폴더 비교 중…").into()];
+        self.tools_open = true;
+        let label = tx("폴더 비교 중…").into();
+        self.start_tools(
+            move || {
+                let report = tools::compare_dirs(&left, &right);
+                Done::Compared(left, right, report)
+            },
+            label,
+        );
+    }
+
+    fn apply_tools(&mut self, done: Done) {
+        match done {
+            Done::Exported(path, Ok(())) => {
+                self.status = tf!("목록 내보내기 완료: {}", path.display());
+                self.refresh_all();
+            }
+            Done::Exported(_, Err(e)) => {
+                self.status = tf!("목록 내보내기 실패: {e}"; e);
+            }
+            Done::Duplicates(root, groups, scanned) => {
+                let wasted: u64 = groups.iter().map(|g| g.size * (g.paths.len() as u64 - 1)).sum();
+                let mut lines = vec![
+                    root.display().to_string(),
+                    tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, groups.len(), fmt_size(wasted)),
+                ];
+                if groups.is_empty() {
+                    lines.push(tx("중복이 없습니다").into());
+                }
+                for group in &groups {
+                    lines.push(format!("{} · {}개", fmt_size(group.size), group.paths.len()));
+                    for path in &group.paths {
+                        lines.push(format!("    {}", path.display()));
+                    }
+                }
+                self.tools_title = tx("중복 파일 찾기").into();
+                self.tools_lines = lines;
+                self.tools_open = true;
+                self.status = tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, groups.len(), fmt_size(wasted));
+            }
+            Done::Compared(left, right, report) => {
+                let mut lines = vec![
+                    format!("{}  ↔  {}", left.display(), right.display()),
+                    tf!(
+                        "왼쪽에만 {}개 · 오른쪽에만 {}개 · 다름 {}개 · 같음 {}개",
+                        report.only_left.len(),
+                        report.only_right.len(),
+                        report.different.len(),
+                        report.same
+                    ),
+                ];
+                for (mark, list) in [
+                    (tx("[왼쪽에만]"), &report.only_left),
+                    (tx("[오른쪽에만]"), &report.only_right),
+                    (tx("[다름]"), &report.different),
+                ] {
+                    if !list.is_empty() {
+                        lines.push(mark.into());
+                        lines.extend(list.iter().map(|rel| format!("    {rel}")));
+                    }
+                }
+                self.tools_title = tx("폴더 비교").into();
+                self.tools_lines = lines;
+                self.tools_open = true;
+                self.status = tf!(
+                    "왼쪽에만 {}개 · 오른쪽에만 {}개 · 다름 {}개 · 같음 {}개",
+                    report.only_left.len(),
+                    report.only_right.len(),
+                    report.different.len(),
+                    report.same
+                );
+                // 왼쪽 패널에서 다른 항목을 골라 둔다.
+                let names: std::collections::HashSet<&str> = report
+                    .only_left
+                    .iter()
+                    .chain(&report.different)
+                    .map(|rel| tools::top_name(rel))
+                    .collect();
+                let a = self.active;
+                if self.panels[a].path() == &left {
+                    self.panels[a].selected = (0..self.panels[a].entries.len())
+                        .filter(|&i| names.contains(self.panels[a].entries[i].name.as_str()))
+                        .collect();
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 작업공간
+
+    pub(crate) fn save_workspace(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let ws = tools::Workspace {
+            name: name.to_string(),
+            panels: self
+                .panels
+                .iter()
+                .map(|p| {
+                    let tabs = p
+                        .tabs
+                        .iter()
+                        .map(|t| {
+                            if t.archive_inner.is_some() {
+                                t.path.parent().map(PathBuf::from).unwrap_or_else(|| t.path.clone())
+                            } else {
+                                t.path.clone()
+                            }
+                        })
+                        .collect();
+                    (p.tab, tabs)
+                })
+                .collect(),
+        };
+        // 같은 이름이면 갈아 끼운다.
+        self.settings
+            .workspaces
+            .retain(|old| tools::workspace_decode(old).is_none_or(|w| w.name != name));
+        self.settings.workspaces.push(tools::workspace_encode(&ws));
+        self.save_settings();
+        self.status = tf!("작업공간 저장: {name}"; name);
+    }
+
+    pub(crate) fn restore_workspace(&mut self, index: usize) {
+        let Some(ws) = self.settings.workspaces.get(index).and_then(|text| tools::workspace_decode(text)) else {
+            return;
+        };
+        let count = ws.panels.len().clamp(1, 4);
+        self.set_panel_count(count);
+        let (h, s) = (self.show_hidden(), self.sort());
+        for (i, (current, tabs)) in ws.panels.into_iter().take(count).enumerate() {
+            let wanted = tabs.get(current).cloned();
+            let open: Vec<PathBuf> = tabs
+                .into_iter()
+                .filter(|p| session::openable(p) || network::parse(&p.to_string_lossy()).is_some())
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            self.panels[i].tab = wanted.and_then(|w| open.iter().position(|p| *p == w)).unwrap_or(0);
+            self.panels[i].tabs = open
+                .into_iter()
+                .map(|path| Tab { path, archive_inner: None, back: vec![], fwd: vec![] })
+                .collect();
+            // UNC 탭은 비동기로 열어 보고, 로컬은 바로 읽는다.
+            if network::is_unc(self.panels[i].path()) {
+                let path = self.panels[i].path().clone();
+                self.open_unc(i, path);
+            } else {
+                self.panels[i].reload(h, &s);
+            }
+        }
+        self.active = self.active.min(count - 1);
+        self.last_paths = self.panels.iter().map(|p| p.path().clone()).collect();
+        self.tools_open = false;
+        self.status = tf!("작업공간 복원: {}", ws.name);
+    }
+
+    pub(crate) fn delete_workspace(&mut self, index: usize) {
+        if index < self.settings.workspaces.len() {
+            let gone = self.settings.workspaces.remove(index);
+            let name = tools::workspace_decode(&gone).map(|w| w.name).unwrap_or_default();
+            self.save_settings();
+            self.status = tf!("작업공간 삭제: {name}"; name);
+        }
+    }
+
+    pub(crate) fn add_ext_rule(&mut self, text: &str) {
+        match tools::parse_ext_rule(text) {
+            Some(rule) => {
+                self.settings.ext_colors.retain(|old| *old != rule);
+                self.settings.ext_colors.insert(0, rule.clone());
+                self.save_settings();
+                self.status = tf!("확장자 색상 규칙 추가: {rule}"; rule);
+            }
+            None => {
+                self.status = tx("규칙을 알아보지 못했습니다. 예: jpg,png=#e5c07b").into();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 도구 창
+
+    pub(crate) fn tools_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tools_open {
+            return None;
+        }
+        let t = self.theme.clone();
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) - 40.).clamp(520., 980.);
+        let height = (f32::from(size.height) - 90.).clamp(340., 700.);
+        let button = |id: &'static str, label: String, on: bool| {
+            ui_panel::small_button(&t, id)
+                .when(on, |d| d.bg(t.header_active_bg).text_color(t.accent))
+                .child(label)
+        };
+        let actions = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                button("tools_sync", format!("{} {}", if self.settings.sync_nav { "●" } else { "○" }, tx("동기 탐색")), self.settings.sync_nav)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_sync_nav();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button(
+                    "tools_foldersize",
+                    format!("{} {}", if self.settings.folder_size { "●" } else { "○" }, tx("폴더 크기 표시")),
+                    self.settings.folder_size,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_folder_size();
+                    cx.notify();
+                })),
+            )
+            .child(button("tools_csv", tx("목록 내보내기 CSV").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("csv");
+                cx.notify();
+            })))
+            .child(button("tools_txt", tx("목록 내보내기 TXT").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("txt");
+                cx.notify();
+            })))
+            .child(button("tools_html", tx("목록 내보내기 HTML").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("html");
+                cx.notify();
+            })))
+            .child(button("tools_dup", tx("중복 파일 찾기").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.find_duplicates();
+                cx.notify();
+            })))
+            .child(button("tools_cmp", tx("폴더 비교 (반대 패널과)").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.compare_folders();
+                cx.notify();
+            })))
+            .child(button("tools_wssave", tx("작업공간 저장…").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                let n = this.settings.workspaces.len() + 1;
+                this.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
+                cx.notify();
+            })))
+            .child(button("tools_extadd", tx("확장자 색상 규칙 추가…").into(), false).on_click(cx.listener(|this, _, _, cx| {
+                this.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
+                cx.notify();
+            })));
+
+        let mut side: Vec<AnyElement> = Vec::new();
+        side.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("저장한 작업공간")).into_any_element());
+        if self.settings.workspaces.is_empty() {
+            side.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("저장한 작업공간이 없습니다")).into_any_element());
+        }
+        for (i, text) in self.settings.workspaces.iter().enumerate() {
+            let name = tools::workspace_decode(text).map(|w| w.name).unwrap_or_default();
+            side.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                    .child(ui_panel::small_button(&t, ("wsrestore", i)).child(tx("복원")).on_click(cx.listener(move |this, _, _, cx| {
+                        this.restore_workspace(i);
+                        cx.notify();
+                    })))
+                    .child(ui_panel::small_button(&t, ("wsdel", i)).child("×").on_click(cx.listener(move |this, _, _, cx| {
+                        this.delete_workspace(i);
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+        side.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
+        side.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("확장자 색상 규칙")).into_any_element());
+        if self.settings.ext_colors.is_empty() {
+            side.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("규칙이 없습니다")).into_any_element());
+        }
+        for (i, rule) in self.settings.ext_colors.iter().enumerate() {
+            let color = rule
+                .split_once("=#")
+                .and_then(|(_, hex)| u32::from_str_radix(hex, 16).ok())
+                .map(rgb)
+                .unwrap_or(t.muted);
+            side.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(12.)).h(px(12.)).rounded(px(3.)).bg(color))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(rule.clone()))
+                    .child(ui_panel::small_button(&t, ("extdel", i)).child("×").on_click(cx.listener(move |this, _, _, cx| {
+                        if i < this.settings.ext_colors.len() {
+                            this.settings.ext_colors.remove(i);
+                            this.save_settings();
+                        }
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+
+        let lines: Vec<AnyElement> = if self.tools_lines.is_empty() {
+            vec![div().text_color(t.muted).child(tx("결과가 여기에 보입니다")).into_any_element()]
+        } else {
+            self.tools_lines
+                .iter()
+                .map(|line| div().whitespace_nowrap().child(line.clone()).into_any_element())
+                .collect()
+        };
+
+        let panel = div()
+            .id("toolspanel")
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p_3()
+            .rounded(px(12.))
+            .bg(t.menu_bg)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::BOLD).child(if self.tools_title.is_empty() {
+                        tx("도구").to_string()
+                    } else {
+                        self.tools_title.clone()
+                    }))
+                    .child(ui_panel::small_button(&t, "tools_close").child(tx("닫기")).on_click(cx.listener(|this, _, _, cx| {
+                        this.tools_open = false;
+                        cx.notify();
+                    }))),
+            )
+            .child(actions)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("toolsside")
+                            .w(px(260.))
+                            .flex_none()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .children(side),
+                    )
+                    .child(
+                        div()
+                            .id("toolslines")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tools_scroll)
+                            .flex()
+                            .flex_col()
+                            .p_2()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(12.5))
+                            .children(lines),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .justify_center()
+                .pt(px(46.))
+                .bg(rgba(0x00000070))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tools_open = false;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}

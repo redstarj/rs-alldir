@@ -52,6 +52,10 @@ mod editor;
 mod editor_window;
 mod textfile;
 mod mypc;
+mod network;
+mod netjobs;
+mod tools;
+mod tooljobs;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -244,6 +248,31 @@ impl Panel {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             return;
         }
+        // `\\서버`는 실제 폴더가 아니다. 받아 둔 공유 폴더 목록을 그린다(다시 묻지 않는다).
+        if let Some(server) = network::server_of(self.path()) {
+            self.entries = network::cached(&server)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|share| Entry {
+                    name: share.name.clone(),
+                    is_dir: true,
+                    size: 0,
+                    modified: 0,
+                    pc: Some(mypc::Item {
+                        label: share.name,
+                        kind: if share.comment.is_empty() { tx("공유 폴더").into() } else { share.comment },
+                        total: 0,
+                        free: 0,
+                        group: 2,
+                    }),
+                })
+                .collect();
+            self.cursor = if self.entries.is_empty() { None } else { Some(0) };
+            self.selected.clear();
+            self.anchor = self.cursor;
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return;
+        }
         let mut entries: Vec<Entry> = if let Some(inner) = self.archive_inner().map(|s| s.to_string()) {
             archive::list_pw(self.path(), &inner, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref())
                 .unwrap_or_default()
@@ -330,6 +359,16 @@ impl Panel {
             self.reload(show_hidden, sort);
         }
     }
+    /// 위로 가면 닿을 곳. 압축 안이면 None(그쪽 규칙으로 간다).
+    fn up_target(&self) -> Option<PathBuf> {
+        if self.archive_inner().is_some() || self.is_mypc() {
+            return None;
+        }
+        if let Some(up) = network::up(self.path()) {
+            return Some(up);
+        }
+        Some(self.path().parent().map(|p| p.to_path_buf()).unwrap_or_else(mypc::path))
+    }
     fn go_up(&mut self, show_hidden: bool, sort: &str) {
         if let Some(inner) = self.archive_inner().map(|s| s.to_string()) {
             if inner.is_empty() {
@@ -346,10 +385,8 @@ impl Panel {
                 self.go(zip, Some(parent), show_hidden, sort);
             }
         } else if self.is_mypc() {
-        } else if let Some(parent) = self.path().parent().map(|p| p.to_path_buf()) {
-            self.go(parent, None, show_hidden, sort);
-        } else {
-            self.go(mypc::path(), None, show_hidden, sort);
+        } else if let Some(up) = self.up_target() {
+            self.go(up, None, show_hidden, sort);
         }
     }
     fn selected_names(&self) -> Vec<String> {
@@ -376,8 +413,8 @@ impl Panel {
     }
     /// 실제 파일 경로 (압축 안이면 빈 벡터)
     fn selected_paths(&self) -> Vec<PathBuf> {
-        // 내 PC의 줄은 지우기·옮기기 대상이 되면 안 된다.
-        if self.archive_inner().is_some() || self.is_mypc() {
+        // 내 PC와 공유 폴더 목록의 줄은 지우기·옮기기 대상이 되면 안 된다.
+        if self.archive_inner().is_some() || self.is_mypc() || network::is_server_path(self.path()) {
             return vec![];
         }
         self.selected_names().iter().map(|n| self.path().join(n)).collect()
@@ -426,6 +463,10 @@ enum InputMode {
     BatchRename,
     /// 설정창의 "설정 찾기".
     SettingsFind,
+    /// 작업공간 이름 입력.
+    WorkspaceName,
+    /// 확장자 색상 규칙 입력.
+    ExtColor,
 }
 
 /// 앱 안 끌기가 시작되면 지켜본다. 마우스를 누른 채 커서가 창 밖으로 나가면
@@ -533,6 +574,20 @@ struct App {
     /// 이름 변경·새 폴더 입력이 압축 파일 안에서 시작됐으면 (zip 경로, 내부 폴더).
     input_archive: Option<(PathBuf, String)>,
     job_rx: Option<Receiver<jobs::JobDone>>,
+    /// 네트워크 접속을 기다리는 중이면 그 채널(netjobs.rs).
+    net: Option<netjobs::NetWait>,
+    /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
+    tools_open: bool,
+    tools_title: String,
+    tools_lines: Vec<String>,
+    tools_scroll: gpui::ScrollHandle,
+    tools_rx: Option<Receiver<tooljobs::Done>>,
+    /// 폴더 크기 캐시: 경로 → (크기, 본 때). 크기가 None이면 계산 중.
+    dir_sizes: std::collections::HashMap<PathBuf, (Option<u64>, std::time::Instant)>,
+    dir_size_tx: std::sync::mpsc::Sender<(PathBuf, u64)>,
+    dir_size_rx: Receiver<(PathBuf, u64)>,
+    /// 동기 탐색이 보는 지난 패널 경로들.
+    last_paths: Vec<PathBuf>,
     search_rx: Option<Receiver<(String, Vec<search::SearchHit>)>>,
     watch: Option<watch::Watch>,
     places: Vec<(String, PathBuf)>,
@@ -628,13 +683,21 @@ impl App {
         let next = toggled_sort(&self.panels[a].sort, key);
         self.panels[a].sort = next.clone();
         let h = self.show_hidden();
-        self.panels[a].refresh(h, &next);
+        if self.panels[a].archive_inner().is_none() && netjobs::is_remote(self.panels[a].path()) {
+            sort_entries(&mut self.panels[a].entries, &next);
+        } else {
+            self.panels[a].refresh(h, &next);
+        }
         self.settings.sort = next;
         self.save_settings();
     }
     fn refresh_all(&mut self) {
         let (h, s) = (self.show_hidden(), self.sort());
         for p in &mut self.panels {
+            // 먼 곳은 여기서 다시 읽지 않는다(끊겼으면 화면이 멈춘다). 명시 새로 고침이 비동기로 연다.
+            if p.archive_inner().is_none() && netjobs::is_remote(p.path()) {
+                continue;
+            }
             p.refresh(h, &s);
         }
     }
@@ -752,7 +815,10 @@ impl App {
             return;
         }
         let path = self.panels[panel].path().join(&entry.name);
-        if entry.is_dir {
+        if entry.is_dir && (network::is_server_path(self.panels[panel].path()) || netjobs::is_remote(&path)) {
+            // 공유 폴더와 먼 폴더는 비동기로 열어 본 뒤 이동한다(자격증명 창·타임아웃 포함).
+            self.open_remote(panel, path);
+        } else if entry.is_dir {
             self.panels[panel].go(path, None, h, &s);
             self.status = tf!("{} 로 이동", self.panels[panel].display_path());
         } else if archive::is_archive(&path) {
@@ -1032,7 +1098,19 @@ impl App {
         if self.poll_job() {
             cx.notify();
         }
-        let folders: Vec<PathBuf> = self.panels.iter().filter(|p| p.archive_inner().is_none()).map(|p| p.path().clone()).collect();
+        if self.poll_net() {
+            cx.notify();
+        }
+        if self.poll_tools() {
+            cx.notify();
+        }
+        // 먼 곳과 가상 위치는 지켜보지 않는다(묻다가 멈출 수 있다).
+        let folders: Vec<PathBuf> = self
+            .panels
+            .iter()
+            .filter(|p| p.archive_inner().is_none() && !p.is_mypc() && !network::is_server_path(p.path()) && !netjobs::is_remote(p.path()))
+            .map(|p| p.path().clone())
+            .collect();
         let Some(watch) = &mut self.watch else { return };
         let changed = watch.changed(&folders);
         if !changed.is_empty() {
@@ -1127,7 +1205,11 @@ impl App {
         } else {
             let a = self.active;
             let here = self.panels[a].path().clone();
-            if self.panels[a].is_mypc() || self.panels[a].archive_inner().is_some() || !here.is_dir() {
+            if self.panels[a].is_mypc()
+                || self.panels[a].archive_inner().is_some()
+                || network::is_server_path(&here)
+                || (!netjobs::is_remote(&here) && !here.is_dir())
+            {
                 self.search_hits.clear();
                 self.status = tx("이 위치에서는 찾을 수 없습니다. 전체 검색 창을 쓰세요").into();
                 return;
@@ -1178,6 +1260,14 @@ impl App {
         let a = self.active;
         let (h, s) = (self.show_hidden(), self.sort());
         let target = if is_dir { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) };
+        if netjobs::is_remote(&target) || network::is_server_path(&target) {
+            self.open_remote(a, target);
+            self.search_open = false;
+            self.search_hits.clear();
+            self.search_sel = None;
+            self.hit_preview = None;
+            return;
+        }
         self.panels[a].go(target, None, h, &s);
         if !is_dir {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1202,6 +1292,11 @@ impl App {
     pub(crate) fn show_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let (h, s) = (self.show_hidden(), self.sort());
         let a = self.active;
+        if netjobs::is_remote(&folder) || network::is_server_path(&folder) {
+            self.open_remote(a, folder);
+            cx.notify();
+            return;
+        }
         self.panels[a].go(folder, None, h, &s);
         self.status = tf!("{} 로 이동", self.panels[a].display_path());
         cx.notify();
@@ -1237,7 +1332,39 @@ impl App {
         self.open_menu = None;
         self.context_menu = None;
         let a = self.active;
+        // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
+        if network::is_server_path(self.panels[a].path())
+            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview")
+            && !id.starts_with("sort_")
+            && !id.starts_with("view_")
+            && !id.starts_with("panels_")
+            && id != "toggle_view"
+        {
+            self.status = tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
+            cx.notify();
+            return;
+        }
         match id {
+            "tools" => self.tools_open = !self.tools_open,
+            "toggle_sync" => self.toggle_sync_nav(),
+            "toggle_folder_size" => self.toggle_folder_size(),
+            "export_csv" => self.export_list("csv"),
+            "export_txt" => self.export_list("txt"),
+            "export_html" => self.export_list("html"),
+            "find_duplicates" => self.find_duplicates(),
+            "compare_folders" => self.compare_folders(),
+            "workspace_save" => {
+                let n = self.settings.workspaces.len() + 1;
+                self.tools_open = true;
+                self.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
+            }
+            "ext_rule_add" => {
+                self.tools_open = true;
+                self.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
+            }
+            "net_map" => self.net_map(false),
+            "net_map_keep" => self.net_map(true),
+            "net_unmap" => self.net_unmap(),
             "quit" => {
                 if jobs::BUSY.load(Ordering::SeqCst) {
                     self.status = tx("파일 작업이 끝난 뒤에 끝낼 수 있습니다").into();
@@ -1251,16 +1378,14 @@ impl App {
                 let tab = self.panels[a].tabs[self.panels[a].tab].clone();
                 self.panels[a].tabs.push(Tab { back: vec![], fwd: vec![], ..tab });
                 self.panels[a].tab = self.panels[a].tabs.len() - 1;
-                let (h, s) = (self.show_hidden(), self.sort());
-                self.panels[a].reload(h, &s);
+                self.refresh_panel(a);
             }
             "close_tab" => {
                 if self.panels[a].tabs.len() > 1 {
                     let ti = self.panels[a].tab;
                     self.panels[a].tabs.remove(ti);
                     self.panels[a].tab = self.panels[a].tab.min(self.panels[a].tabs.len() - 1);
-                    let (h, s) = (self.show_hidden(), self.sort());
-                    self.panels[a].reload(h, &s);
+                    self.refresh_panel(a);
                 }
             }
             "rename" => {
@@ -1349,6 +1474,7 @@ impl App {
             "move_other" => self.transfer_other(true),
             "refresh" => {
                 self.refresh_all();
+                self.refresh_panel(a);
                 self.status = tx("새로 고침").into();
             }
             "toggle_preview" => {
@@ -1422,6 +1548,13 @@ impl App {
             "fav_add" => {
                 let path = if self.panels[a].archive_inner().is_some() {
                     self.panels[a].path().clone()
+                } else if network::is_server_path(self.panels[a].path()) || self.panels[a].is_mypc() {
+                    // 목록의 줄 이름이 곧 공유 주소·드라이브 경로다.
+                    self.panels[a]
+                        .cursor
+                        .and_then(|i| self.panels[a].entries.get(i))
+                        .map(|e| self.panels[a].path().join(&e.name))
+                        .unwrap_or_else(|| self.panels[a].path().clone())
                 } else {
                     self.panels[a]
                         .selected_paths()
@@ -1441,8 +1574,16 @@ impl App {
                 }
             }
             "copy_path" => {
-                let text = self.panels[a]
-                    .selected_paths()
+                let paths = if network::is_server_path(self.panels[a].path()) || self.panels[a].is_mypc() {
+                    self.panels[a]
+                        .cursor
+                        .and_then(|i| self.panels[a].entries.get(i))
+                        .map(|e| vec![self.panels[a].path().join(&e.name)])
+                        .unwrap_or_default()
+                } else {
+                    self.panels[a].selected_paths()
+                };
+                let text = paths
                     .iter()
                     .map(|p| p.display().to_string())
                     .collect::<Vec<_>>()
@@ -1659,6 +1800,11 @@ impl App {
                 let (h, s) = (self.show_hidden(), self.sort());
                 if text == tx("내 PC") || text == mypc::SENTINEL {
                     self.panels[a].go(mypc::path(), None, h, &s);
+                } else if network::parse(&text).is_some() {
+                    // `\\서버`는 공유 목록, `\\서버\공유`는 그 폴더. 비동기로 접속한다.
+                    self.open_unc(a, PathBuf::from(&text));
+                } else if netjobs::is_remote(&path) {
+                    self.open_remote(a, path);
                 } else if path.is_dir() {
                     self.panels[a].go(path, None, h, &s);
                 } else if archive::is_archive(&path) {
@@ -1692,6 +1838,8 @@ impl App {
                 }
                 self.refresh_all();
             }
+            InputMode::WorkspaceName => self.save_workspace(&text),
+            InputMode::ExtColor => self.add_ext_rule(&text),
             InputMode::None | InputMode::SettingsFind => {}
         }
         self.cancel_input();
@@ -1834,7 +1982,7 @@ impl App {
                 Settings => self.show_settings = !self.show_settings,
                 NewTab => self.action("new_tab", cx),
                 CloseTab => self.action("close_tab", cx),
-                NextTab => { let p = &mut self.panels[a]; p.tab = (p.tab + 1) % p.tabs.len(); p.reload(h, &s); }
+                NextTab => { self.panels[a].tab = (self.panels[a].tab + 1) % self.panels[a].tabs.len(); self.refresh_panel(a); }
                 SelectAll => self.action("select_all", cx),
                 Rename => self.action("rename", cx),
                 BatchRename => self.action("batch_rename", cx),
@@ -1913,9 +2061,9 @@ impl App {
 
         match key {
             // Alt+←/→/↑: 탐색기처럼 뒤로, 앞으로, 위로. Alt+Enter: 속성.
-            "left" if mods.alt => self.panels[a].go_back(h, &s),
-            "right" if mods.alt => self.panels[a].go_fwd(h, &s),
-            "up" if mods.alt => self.panels[a].go_up(h, &s),
+            "left" if mods.alt => self.nav(a, netjobs::Nav::Back),
+            "right" if mods.alt => self.nav(a, netjobs::Nav::Fwd),
+            "up" if mods.alt => self.nav(a, netjobs::Nav::Up),
             "enter" if mods.alt => self.action("properties", cx),
             "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => self.move_cursor(key, mods.shift, false),
             "menu" => self.keyboard_menu(),
@@ -1925,7 +2073,7 @@ impl App {
                     self.open_entry(a, i);
                 }
             }
-            "backspace" => self.panels[a].go_up(h, &s),
+            "backspace" => self.nav(a, netjobs::Nav::Up),
             "tab" => self.active = (a + 1) % self.panels.len(),
             "delete" => {
                 if mods.shift && self.panels[a].archive_inner().is_none() {
@@ -1969,6 +2117,7 @@ impl App {
                 self.open_menu = None;
                 self.context_menu = None;
                 self.path_popup = None;
+                self.tools_open = false;
                 self.show_settings = false;
                 self.search_hits.clear();
             }
@@ -2329,7 +2478,9 @@ impl App {
         let selected = panel.selected_paths();
         let in_archive = panel.archive_inner().is_some();
         let has_archive = in_archive || selected.iter().any(|p| archive::is_archive(p));
-        let has_file = selected.iter().any(|p| !p.is_dir());
+        // 먼 곳의 항목에 is_dir를 물으면 메뉴가 멈출 수 있어 목록 정보로 판단한다.
+        let has_file = panel.selected.iter().any(|&i| panel.entries.get(i).is_some_and(|e| !e.is_dir))
+            || (panel.selected.is_empty() && panel.cursor.and_then(|i| panel.entries.get(i)).is_some_and(|e| !e.is_dir));
         self.context_entries(has_file, has_archive, in_archive)
     }
 }
@@ -2850,7 +3001,30 @@ impl Render for App {
 
 
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
-            let entries: Vec<(&'static str, &'static str)> = if self.context_blank {
+            let panel = &self.panels[self.active];
+            let cursor_pc_group = panel.cursor.and_then(|i| panel.entries.get(i)).and_then(|e| e.pc.as_ref()).map(|i| i.group);
+            let entries: Vec<(&'static str, &'static str)> = if !self.context_blank && network::is_server_path(panel.path()) {
+                // 공유 폴더: 열기·드라이브 연결(유지 옵션 포함)·즐겨찾기·경로 복사.
+                vec![
+                    ("열기 (Enter)", "open"),
+                    ("", ""),
+                    ("드라이브로 연결", "net_map"),
+                    ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"),
+                    ("", ""),
+                    ("즐겨찾기에 추가", "fav_add"),
+                    ("경로 복사", "copy_path"),
+                ]
+            } else if !self.context_blank && panel.is_mypc() && cursor_pc_group == Some(2) {
+                // 네트워크 드라이브: 열기·연결 해제·즐겨찾기·경로 복사.
+                vec![
+                    ("열기 (Enter)", "open"),
+                    ("", ""),
+                    ("드라이브 연결 해제", "net_unmap"),
+                    ("", ""),
+                    ("즐겨찾기에 추가", "fav_add"),
+                    ("경로 복사", "copy_path"),
+                ]
+            } else if self.context_blank {
                 // egui판의 빈 곳 메뉴와 같은 항목. 빈 id는 구분선이다.
                 let mut list = Vec::new();
                 if self.panels[self.active].archive_inner().is_none() {
@@ -2861,7 +3035,19 @@ impl Render for App {
                     list.extend([("새 폴더", "new_folder"), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
                 }
                 list.extend([("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", "")]);
+                if network::parse(&self.panels[self.active].path().to_string_lossy()).is_some_and(|u| u.share.is_some() && u.rest.is_empty()) {
+                    list.extend([("드라이브로 연결", "net_map"), ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), ("", "")]);
+                }
                 list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
+                if self.panels[self.active].archive_inner().is_none() {
+                    list.extend([
+                        ("", ""),
+                        ("목록 내보내기 CSV", "export_csv"),
+                        ("중복 파일 찾기", "find_duplicates"),
+                        ("폴더 비교 (반대 패널과)", "compare_folders"),
+                        ("작업공간·도구…", "tools"),
+                    ]);
+                }
                 if self.panels[self.active].archive_inner().is_none() {
                     list.extend([("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
                 }
@@ -2917,6 +3103,7 @@ impl Render for App {
         });
 
         let search_overlay = self.search_overlay(window, cx);
+        let tools_overlay = self.tools_overlay(window, cx);
 
         // 미리보기 (오른쪽/아래/끔)
         let preview_panel: Option<AnyElement> = if self.settings.preview && self.settings.preview_side != "off" {
@@ -3206,6 +3393,8 @@ impl Render for App {
                 InputMode::ZipName => tx("압축 파일 이름"),
                 InputMode::Password => tx("압축 암호"),
                 InputMode::BatchRename => tx("일괄 이름 패턴 {name}_{n}"),
+                InputMode::WorkspaceName => tx("작업공간 이름"),
+                InputMode::ExtColor => tx("확장자 색상 규칙 (예: jpg,png=#e5c07b)"),
                 InputMode::None | InputMode::SettingsFind => "",
             };
             div()
@@ -3310,13 +3499,13 @@ impl Render for App {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                let (h, s, a) = (this.show_hidden(), this.sort(), this.active);
-                this.panels[a].go_back(h, &s);
+                let a = this.active;
+                this.nav(a, netjobs::Nav::Back);
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                let (h, s, a) = (this.show_hidden(), this.sort(), this.active);
-                this.panels[a].go_fwd(h, &s);
+                let a = this.active;
+                this.nav(a, netjobs::Nav::Fwd);
                 cx.notify();
             }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
@@ -3397,6 +3586,7 @@ impl Render for App {
             .when_some(path_popup, |d, p| d.child(p))
             .when_some(settings_overlay, |d, p| d.child(p))
             .when_some(search_overlay, |d, p| d.child(p))
+            .when_some(tools_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(zip_dialog, |d, p| d.child(p))
@@ -3479,6 +3669,7 @@ fn main() {
                     for p in &mut panels {
                         p.reload(settings.show_hidden, &settings.sort);
                     }
+                    let (dir_size_tx, dir_size_rx) = std::sync::mpsc::channel();
                     let mut app = App {
                         theme: Theme::load(),
                         settings,
@@ -3514,6 +3705,16 @@ fn main() {
                         input_targets: vec![],
                         input_archive: None,
                         job_rx: None,
+                        net: None,
+                        tools_open: false,
+                        tools_title: String::new(),
+                        tools_lines: Vec::new(),
+                        tools_scroll: gpui::ScrollHandle::new(),
+                        tools_rx: None,
+                        dir_sizes: std::collections::HashMap::new(),
+                        dir_size_tx,
+                        dir_size_rx,
+                        last_paths: Vec::new(),
                         search_rx: None,
                         watch: watch::Watch::new(),
                         places: quick_places(),

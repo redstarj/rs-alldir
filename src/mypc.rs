@@ -91,6 +91,31 @@ pub fn is_local(path: &Path) -> bool {
     }
 }
 
+/// 네트워크 드라이브 문자 아래 경로인지. 묻지 않고 종류만 본다.
+pub fn is_network_drive(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let text = path.to_string_lossy();
+        let mut chars = text.chars();
+        let (Some(letter), Some(':')) = (chars.next(), chars.next()) else { return false };
+        if !letter.is_ascii_alphabetic() {
+            return false;
+        }
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        // SAFETY: 0으로 끝나는 문자열이다. 4가 네트워크 드라이브다.
+        unsafe { GetDriveTypeW(root.as_ptr()) == 4 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// 그 경로가 있는 로컬 드라이브의 남은 용량. 네트워크는 묻다가 멈출 수 있어 None.
 pub fn free_space(path: &Path) -> Option<u64> {
     if !is_local(path) {

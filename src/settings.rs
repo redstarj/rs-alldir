@@ -42,6 +42,8 @@ pub struct Settings {
     pub autostart: bool,
     pub update_check: bool,
     pub favorites: Vec<PathBuf>,
+    /// 최근 접속한 네트워크 주소(`\\서버[\공유]`), 최근 것이 앞.
+    pub recent_unc: Vec<String>,
     pub context_hidden: Vec<String>,
     pub context_order: Vec<String>,
     /// 우클릭 메뉴 구성: 0 기본, 1~3 커스텀. 커스텀은 항목 번호와 구분선("-")을 직접 늘어놓는다.
@@ -63,6 +65,14 @@ pub struct Settings {
     pub accent: String,
     /// 글자 크기(px). 11 작게, 12 보통, 13 크게, 15 아주 크게.
     pub font_size: u32,
+    /// 동기 탐색: 한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라간다.
+    pub sync_nav: bool,
+    /// 크기 칸에 폴더 크기도 계산해 보여 준다(비동기·캐시).
+    pub folder_size: bool,
+    /// 확장자 색상 규칙 `jpg,png=#e5c07b` 목록. 앞 규칙이 이긴다.
+    pub ext_colors: Vec<String>,
+    /// 저장한 작업공간(tools::workspace_encode 한 줄씩).
+    pub workspaces: Vec<String>,
 }
 
 impl Default for Settings {
@@ -91,6 +101,7 @@ impl Default for Settings {
             autostart: false,
             update_check: true,
             favorites: Vec::new(),
+            recent_unc: Vec::new(),
             context_hidden: Vec::new(),
             context_order: Vec::new(),
             context_profile: 0,
@@ -105,6 +116,10 @@ impl Default for Settings {
             start_in: "pc".into(),
             accent: String::new(),
             font_size: 12,
+            sync_nav: false,
+            folder_size: false,
+            ext_colors: crate::tools::default_ext_colors(),
+            workspaces: Vec::new(),
         }
     }
 }
@@ -265,8 +280,23 @@ impl Settings {
         line("start_in", &self.start_in);
         line("accent", &self.accent);
         line("font_size", &self.font_size.to_string());
+        line("sync_nav", bool_text(self.sync_nav));
+        line("folder_size", bool_text(self.folder_size));
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
+        }
+        for addr in &self.recent_unc {
+            line("recent_unc", addr);
+        }
+        if self.ext_colors.is_empty() {
+            // 규칙을 다 지운 상태도 남긴다(없으면 기본 규칙이 되살아난다).
+            line("ext_color", "");
+        }
+        for rule in &self.ext_colors {
+            line("ext_color", rule);
+        }
+        for ws in &self.workspaces {
+            line("workspace", ws);
         }
         for item in &self.context_hidden {
             line("context_hidden", item);
@@ -291,6 +321,9 @@ impl Settings {
         let mut s = Settings::default();
         // 목록은 파일에 적힌 것이 전부다. 첫 항목이 나오면 기본 목록을 버린다.
         let mut seen_favorites = false;
+        let mut seen_recent_unc = false;
+        let mut seen_ext_colors = false;
+        let mut seen_workspaces = false;
         let mut seen_hidden = false;
         let mut seen_order = false;
         let mut seen_custom = [false; 3];
@@ -311,6 +344,37 @@ impl Settings {
                     }
                     if !value.is_empty() {
                         s.favorites.push(PathBuf::from(value));
+                    }
+                    continue;
+                }
+                "recent_unc" => {
+                    if !seen_recent_unc {
+                        s.recent_unc.clear();
+                        seen_recent_unc = true;
+                    }
+                    // UNC 꼴만, 최대 개수까지. 잘못 적힌 줄은 버린다.
+                    if s.recent_unc.len() < crate::network::RECENT_MAX && crate::network::parse(value).is_some() {
+                        s.recent_unc.push(value.to_string());
+                    }
+                    continue;
+                }
+                "ext_color" => {
+                    if !seen_ext_colors {
+                        s.ext_colors.clear();
+                        seen_ext_colors = true;
+                    }
+                    if let Some(rule) = crate::tools::parse_ext_rule(value) {
+                        s.ext_colors.push(rule);
+                    }
+                    continue;
+                }
+                "workspace" => {
+                    if !seen_workspaces {
+                        s.workspaces.clear();
+                        seen_workspaces = true;
+                    }
+                    if crate::tools::workspace_decode(value).is_some() {
+                        s.workspaces.push(value.to_string());
                     }
                     continue;
                 }
@@ -416,6 +480,8 @@ impl Settings {
                 }
                 "start_in" if matches!(value, "pc" | "home" | "last") => s.start_in = value.into(),
                 "accent" if value.is_empty() || crate::theme::parse_hex(value).is_some() => s.accent = value.into(),
+                "sync_nav" => set_bool(&mut s.sync_nav, value),
+                "folder_size" => set_bool(&mut s.folder_size, value),
                 _ => {}
             }
         }
@@ -463,6 +529,7 @@ mod tests {
             autostart: true,
             update_check: false,
             favorites: vec![PathBuf::from(r"C:\Users\a b\문서"), PathBuf::from(r"D:\자료")],
+            recent_unc: vec![r"\\nas\docs".into(), r"\\192.168.0.2".into()],
             context_hidden: vec!["open".into(), "zip".into()],
             context_order: vec!["zip".into(), "open".into()],
             context_profile: 2,
@@ -477,6 +544,13 @@ mod tests {
             start_in: "home".into(),
             accent: "1f6fcb".into(),
             font_size: 14,
+            sync_nav: true,
+            folder_size: true,
+            ext_colors: vec!["jpg,png=#e5c07b".into()],
+            workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
+                name: "작업".into(),
+                panels: vec![(0, vec![PathBuf::from(r"C:\a")])],
+            })],
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
     }
