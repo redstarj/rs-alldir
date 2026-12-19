@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.14 (2026-12-19)
+
+Fixed
+- Dot folders (.git and the like) seemed to vanish when hidden files were shown and the ".." row was hidden: toggling either setting now reloads the list and scrolls to the top, so dot entries at the top are not covered
+- The right-click "add to existing zip" item now appears only when a zip file is selected. With a zip plus other files selected it adds them straight into that zip; with only a zip selected it asks which file to add. With only regular files selected, pick the target zip from the File menu's archive submenu instead
+- Archive name, new folder, archive password, batch rename, workspace name and extension color rule inputs now open as a centered popup dialog instead of the bottom-left bar. Enter confirms and Esc cancels, as before
+
 ## 0.21.13 (2026-12-19)
 
 Fixed

@@ -599,7 +599,53 @@ impl Render for App {
                 .into_any_element()
         });
 
-        let zip_dialog: Option<AnyElement> = (self.input_mode == InputMode::ZipName).then(|| {
+        // 이름·암호처럼 한 줄을 묻는 입력은 좌측 하단 바가 아니라 가운데 팝업으로 묻는다.
+        // (이름 변경은 줄 안에서, 경로는 주소줄에서, 검색은 검색 오버레이에서 받는다.)
+        let input_dialog: Option<AnyElement> = matches!(
+            self.input_mode,
+            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor
+        )
+        .then(|| {
+            let (title, desc, confirm): (&str, String, &str) = match self.input_mode {
+                InputMode::ZipName => (
+                    tx("R.S AllDir로 압축하기"),
+                    tf!("{}개를 압축합니다", self.input_targets.len()),
+                    tx("압축하기 (Enter)"),
+                ),
+                InputMode::NewFolder => (
+                    tx("새 폴더"),
+                    match &self.input_archive {
+                        Some((zip, inner)) if !inner.is_empty() => format!("{}\\{}", zip.display(), inner.replace('/', "\\")),
+                        Some((zip, _)) => zip.display().to_string(),
+                        None => self.input_targets.first().map(|d| d.display().to_string()).unwrap_or_default(),
+                    },
+                    tx("만들기 (Enter)"),
+                ),
+                InputMode::Password => (
+                    tx("압축 암호"),
+                    self.pending_archive
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    tx("열기 (Enter)"),
+                ),
+                InputMode::BatchRename => (
+                    tx("일괄 이름 변경"),
+                    format!("{} · {{name}}_{{n}}", tf!("{}개를 바꿉니다", self.input_targets.len())),
+                    tx("이름 변경 (Enter)"),
+                ),
+                InputMode::WorkspaceName => (
+                    tx("작업공간 이름"),
+                    tx("지금 패널·탭 구성을 이름 붙여 저장합니다").to_string(),
+                    tx("저장 (Enter)"),
+                ),
+                _ => (
+                    tx("확장자 색상 규칙"),
+                    tx("확장자 색상 규칙 (예: jpg,png=#e5c07b)").to_string(),
+                    tx("추가 (Enter)"),
+                ),
+            };
             let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
                 ui_panel::small_button(&t, id).child(label).on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
             };
@@ -609,6 +655,7 @@ impl Render for App {
                 .left(px(0.))
                 .size_full()
                 .occlude()
+                .bg(rgba(0x00000060))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -624,8 +671,10 @@ impl Render for App {
                         .bg(t.menu_bg)
                         .border_1()
                         .border_color(t.border)
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("R.S AllDir로 압축하기")))
-                        .child(div().child(tf!("{}개를 압축합니다", self.input_targets.len())))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .when(!desc.is_empty(), |d| {
+                            d.child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(desc))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -642,9 +691,13 @@ impl Render for App {
                                         .bg(t.input_bg)
                                         .border_1()
                                         .border_color(t.accent)
-                                        .child(input_line(&self.input, &t)),
+                                        .child(if self.input_mode == InputMode::Password {
+                                            div().child(format!("{}▏", "●".repeat(self.input.text.chars().count()))).into_any_element()
+                                        } else {
+                                            input_line(&self.input, &t)
+                                        }),
                                 )
-                                .child(".zip"),
+                                .when(self.input_mode == InputMode::ZipName, |d| d.child(".zip")),
                         )
                         .child(
                             div()
@@ -652,41 +705,14 @@ impl Render for App {
                                 .flex_row()
                                 .justify_end()
                                 .gap_2()
-                                .child(button("zip_name_ok", tx("압축하기 (Enter)"), cx))
-                                .child(button("zip_name_cancel", tx("취소 (Esc)"), cx)),
+                                .child(button("input_ok", confirm, cx))
+                                .child(button("input_cancel", tx("취소 (Esc)"), cx)),
                         ),
                 )
                 .into_any_element()
         });
 
-        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path | InputMode::SettingsFind | InputMode::ZipName) {
-            let label = match self.input_mode {
-                InputMode::Search => tx("검색"),
-                InputMode::Rename => tx("이름 변경"),
-                InputMode::NewFolder => tx("새 폴더"),
-                InputMode::Path => tx("경로"),
-                InputMode::ZipName => tx("압축 파일 이름"),
-                InputMode::Password => tx("압축 암호"),
-                InputMode::BatchRename => tx("일괄 이름 패턴 {name}_{n}"),
-                InputMode::WorkspaceName => tx("작업공간 이름"),
-                InputMode::ExtColor => tx("확장자 색상 규칙 (예: jpg,png=#e5c07b)"),
-                InputMode::None | InputMode::SettingsFind => "",
-            };
-            div()
-                .px_3()
-                .py_2()
-                .bg(t.input_bg)
-                .flex()
-                .flex_row()
-                .child(format!("{label}: "))
-                .child(if self.input_mode == InputMode::Password {
-                    div().child(format!("{}▏", "●".repeat(self.input.text.chars().count()))).into_any_element()
-                } else {
-                    input_line(&self.input, &t)
-                })
-                .child(tx("  (Enter 확인 · Esc 취소)"))
-                .into_any_element()
-        } else {
+        let bottom: AnyElement = {
             let index = if !self.settings.index_on {
                 tx("색인 꺼짐").to_string()
             } else if self.indexing.is_scanning() {
@@ -874,6 +900,6 @@ impl Render for App {
             .when_some(tools_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
-            .when_some(zip_dialog, |d, p| d.child(p))
+            .when_some(input_dialog, |d, p| d.child(p))
     }
 }

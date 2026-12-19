@@ -235,6 +235,12 @@ impl Panel {
             None => self.path().display().to_string(),
         }
     }
+    /// 목록 맨 위로 굴린다. 이미 맨 위여도 확정한다(strict).
+    /// 숨김·".." 줄 토글처럼 맨 위 항목 구성이 바뀌면, 굴린 위치가 남아
+    /// 점 폴더처럼 맨 위에 새로 생긴 항목이 화면 밖에 가려질 수 있다.
+    pub(crate) fn scroll_to_top(&self) {
+        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+    }
     /// 그 줄(칸)이 보이게 굴린다. 격자에서는 칸이 든 행으로 굴린다.
     pub(crate) fn reveal(&self, i: usize) {
         let child = i + self.parent_offset();
@@ -273,7 +279,7 @@ impl Panel {
             self.cursor = if self.entries.is_empty() { None } else { Some(0) };
             self.selected.clear();
             self.anchor = self.cursor;
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.scroll_to_top();
             return;
         }
         // `\\서버`는 실제 폴더가 아니다. 받아 둔 공유 폴더 목록을 그린다(다시 묻지 않는다).
@@ -298,7 +304,7 @@ impl Panel {
             self.cursor = if self.entries.is_empty() { None } else { Some(0) };
             self.selected.clear();
             self.anchor = self.cursor;
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.scroll_to_top();
             return;
         }
         let mut entries: Vec<Entry> = if let Some(inner) = self.archive_inner().map(|s| s.to_string()) {
@@ -337,7 +343,7 @@ impl Panel {
         self.cursor = if self.entries.is_empty() { None } else { Some(0) };
         self.selected.clear();
         self.anchor = self.cursor;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll_to_top();
     }
     /// 같은 폴더를 다시 읽는다. 고른 항목·커서·스크롤 위치를 지킨다.
     pub(crate) fn refresh(&mut self, show_hidden: bool, sort: &str) {
@@ -479,4 +485,44 @@ pub(crate) fn nearest_in_next_row(places: &[(f32, f32)], from: (f32, f32), down:
         .filter(|(_, p)| (p.1 - row).abs() <= 1.)
         .min_by(|a, b| (a.1 .0 - from.0).abs().total_cmp(&(b.1 .0 - from.0).abs()))
         .map(|(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 숨김 보기 켬 + ".." 줄 끔에서도 점 폴더가 목록에 남아야 한다.
+    /// (증상: 두 설정을 그렇게 두면 .git 등이 전부 사라져 보였다.)
+    #[test]
+    fn hidden_entries_survive_without_parent_row() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-panel-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in [".git", ".hidden", "normal"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        std::fs::write(dir.join(".gitignore"), b"x").unwrap();
+
+        let mut panel = Panel::new(dir.clone());
+        panel.show_parent = false;
+        panel.reload(true, "name");
+        let names: Vec<String> = panel.entries.iter().map(|e| e.name.clone()).collect();
+        assert_eq!(panel.parent_offset(), 0);
+        for want in [".git", ".hidden", ".gitignore", "normal"] {
+            assert!(names.iter().any(|n| n == want), "show_hidden=true, show_parent=false인데 {want} 없음: {names:?}");
+        }
+
+        // ".." 줄을 켜도 항목 자체는 같고 자리만 한 칸 밀린다.
+        panel.show_parent = true;
+        panel.reload(true, "name");
+        assert_eq!(panel.parent_offset(), 1);
+        assert_eq!(panel.entries.len(), names.len());
+
+        // 숨김 보기를 끄면 점 항목만 빠진다.
+        panel.show_parent = false;
+        panel.reload(false, "name");
+        let names: Vec<&str> = panel.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["normal"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1335,6 +1335,9 @@ impl App {
                 self.settings.show_hidden = !self.settings.show_hidden;
                 self.save_settings();
                 self.refresh_all();
+                for p in &self.panels {
+                    p.scroll_to_top();
+                }
             }
             "switch_panel" => self.active = (a + 1) % self.panels.len(),
             "theme_dark" => {
@@ -1365,8 +1368,8 @@ impl App {
                     }
                 }
             }
-            "zip_name_ok" => self.confirm_input(cx),
-            "zip_name_cancel" => self.cancel_input(),
+            "zip_name_ok" | "input_ok" => self.confirm_input(cx),
+            "zip_name_cancel" | "input_cancel" => self.cancel_input(),
             "zip_extract" | "zip_extract_folder" => {
                 if self.panels[a].archive_inner().is_some() {
                     self.transfer_other(false);
@@ -2201,6 +2204,19 @@ impl App {
             let name = panel.zip_default_name();
             return tf!("{name}.zip으로 압축하기"; name);
         }
+        if id == "zip_add" {
+            // zip을 골랐으면 그 zip이 넣을 곳이다. 같이 고른 것이 있으면 바로 넣고,
+            // zip만 골랐으면 넣을 파일을 고르는 창을 연다.
+            let selected = panel.selected_paths();
+            let zips = selected.iter().filter(|p| archive::is_zip(p)).count();
+            if zips == 1 {
+                return if selected.len() > 1 {
+                    tx("선택한 파일을 이 zip에 넣기").to_string()
+                } else {
+                    tx("이 zip에 파일 넣기…").to_string()
+                };
+            }
+        }
         tx(label).to_string()
     }
 
@@ -2209,10 +2225,13 @@ impl App {
         let selected = panel.selected_paths();
         let in_archive = panel.archive_inner().is_some();
         let has_archive = in_archive || selected.iter().any(|p| archive::is_archive(p));
+        // "기존 zip에 넣기"는 넣을 곳인 zip을 골랐을 때만 보인다.
+        // 일반 파일만 골랐을 때는 파일 메뉴의 압축 하위 메뉴에서 고른다.
+        let has_zip = selected.iter().any(|p| archive::is_zip(p));
         // 먼 곳의 항목에 is_dir를 물으면 메뉴가 멈출 수 있어 목록 정보로 판단한다.
         let has_file = panel.selected.iter().any(|&i| panel.entries.get(i).is_some_and(|e| !e.is_dir))
             || (panel.selected.is_empty() && panel.cursor.and_then(|i| panel.entries.get(i)).is_some_and(|e| !e.is_dir));
-        self.context_entries(has_file, has_archive, in_archive)
+        self.context_entries(has_file, has_archive, has_zip, in_archive)
     }
 }
 

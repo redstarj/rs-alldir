@@ -285,13 +285,28 @@ impl App {
     }
 
     pub(crate) fn add_selected_to_zip(&mut self, cx: &mut Context<Self>) {
-        let files = self.panels[self.active].selected_paths();
-        if files.is_empty() {
+        let selected = self.panels[self.active].selected_paths();
+        if selected.is_empty() {
             self.status = crate::lang::tx("압축 파일에 넣을 파일이나 폴더를 선택하세요").into();
             return;
         }
+        // zip 하나를 같이 골랐으면 그 zip이 넣을 곳이다.
+        let zips: Vec<PathBuf> = selected.iter().filter(|p| archive::is_zip(p)).cloned().collect();
+        if zips.len() == 1 {
+            let zip = zips.into_iter().next().unwrap();
+            let files: Vec<PathBuf> = selected.into_iter().filter(|p| *p != zip).collect();
+            if !files.is_empty() {
+                self.add_to_archive(files, zip, String::new(), false);
+                return;
+            }
+            // zip만 골랐으면 넣을 파일을 고른다.
+            self.pick(false, crate::lang::tx("이 zip에 넣을 파일 고르기"), cx, move |this, file| {
+                this.add_to_archive(vec![file], zip, String::new(), false);
+            });
+            return;
+        }
         self.pick(false, crate::lang::tx("파일을 넣을 zip 고르기"), cx, move |this, zip| {
-            this.add_to_archive(files, zip, String::new(), false);
+            this.add_to_archive(selected, zip, String::new(), false);
         });
     }
 

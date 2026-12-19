@@ -352,7 +352,7 @@ impl App {
         let t = &self.theme;
         let archive = self.ctx_scene == 1;
         let items: Vec<AnyElement> = self
-            .context_entries(true, archive, false)
+            .context_entries(true, archive, archive, false)
             .into_iter()
             .map(|(label, id)| {
                 if id.is_empty() {
@@ -778,11 +778,11 @@ impl App {
 
     /// 파일을 우클릭했을 때 실제로 나오는 줄. 감춘 항목과 상황에 맞지 않는 항목을 빼고,
     /// 묶음이 바뀌는 곳에 구분선(빈 글)을 넣는다. 설정의 미리보기도 같은 함수를 쓴다.
-    pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
+    pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
         let mut out: Vec<(&'static str, &'static str)> = Vec::new();
         let fits = |id: &str| match id {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
-            "zip_add" => has_file,
+            "zip_add" => has_zip && !in_archive,
             "edit" => has_file && !in_archive,
             _ => true,
         };
@@ -814,7 +814,7 @@ impl App {
             }
             let fits = match id {
                 "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
-                "zip_add" => has_file,
+                "zip_add" => has_zip && !in_archive,
                 "edit" => has_file && !in_archive,
                 _ => true,
             };
@@ -924,6 +924,10 @@ impl App {
                 "show_hidden" => {
                     self.settings.show_hidden = !self.settings.show_hidden;
                     self.refresh_all();
+                    // 점 항목은 맨 위에 생긴다. 굴린 위치가 남으면 안 보이므로 맨 위로.
+                    for p in &self.panels {
+                        p.scroll_to_top();
+                    }
                 }
                 "ntfs_index" => {
                     self.settings.ntfs_index = !self.settings.ntfs_index;
@@ -961,6 +965,12 @@ impl App {
                     self.settings.show_parent_row = !self.settings.show_parent_row;
                     for p in &mut self.panels {
                         p.show_parent = self.settings.show_parent_row;
+                    }
+                    // 줄 수가 바뀌면 uniform_list의 굴린 위치와 어긋나 맨 위
+                    // 항목(점 폴더 등)이 가려질 수 있다. 다시 읽고 맨 위로 맞춘다.
+                    self.refresh_all();
+                    for p in &self.panels {
+                        p.scroll_to_top();
                     }
                 }
                 "single_click" => self.settings.single_click = !self.settings.single_click,

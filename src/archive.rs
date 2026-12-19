@@ -53,8 +53,7 @@ pub fn is_sevenz(path: &Path) -> bool {
     kind_of(path) == Some(Kind::SevenZ)
 }
 
-/// zip 계열(zip/cbz)인지. (시험에서만 쓴다.)
-#[cfg(test)]
+/// zip 계열(zip/cbz)인지. 안에 파일을 넣을 수 있는 쪽이다(7z는 넣기 미지원).
 pub fn is_zip(path: &Path) -> bool {
     kind_of(path) == Some(Kind::Zip)
 }
