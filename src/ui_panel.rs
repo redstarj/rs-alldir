@@ -686,11 +686,13 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                     .child(div().font_family(winicons::FONT).text_size(px(20.)).text_color(t.muted).child(winicons::FOLDER))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("이 폴더는 비어 있습니다")))
                     .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("새 폴더를 만들거나 파일을 끌어다 놓으세요")))
-                    .child(small_button(&t, ("emptynew", idx)).child(tx("새 폴더")).on_click(cx.listener(move |this, _, _, cx| {
-                        this.active = idx;
-                        this.action("new_folder", cx);
-                        cx.notify();
-                    }))),
+                    .when(!network::is_server_path(app.panels[idx].path()), |d| {
+                        d.child(small_button(&t, ("emptynew", idx)).child(tx("새 폴더")).on_click(cx.listener(move |this, _, _, cx| {
+                            this.active = idx;
+                            this.action("new_folder", cx);
+                            cx.notify();
+                        })))
+                    }),
             )
             .into_any_element()
     } else if grid {
