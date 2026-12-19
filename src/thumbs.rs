@@ -1,14 +1,18 @@
 //! 이미지 썸네일 캐시: 경로+수정시간+크기를 열쇠로, 개수·바이트 상한 안에서 LRU로 버린다.
 //!
+//! 디코딩은 화면 스레드에서 하지 않는다. 화면 쪽은 [`ThumbCache::cached`]로
+//! 이미 있는 것만 그리고, 없으면 [`ThumbCache::begin`]으로 표시한 뒤
+//! 백그라운드에서 [`decode_thumb`]를 돌려 [`ThumbCache::finish`]로 넣는다.
 //! 큰 이미지는 `image` 크레이트로 줄여 임시 PNG로 캐시하고 그 경로를
 //! [`Thumb::Original`]로 돌려준다(gpui `img(path)`가 경로를 읽는다).
+//! 캐시에서 밀려난 임시 파일은 지우고, 그 경로를 돌려줘 화면 쪽이
+//! gpui 자산 캐시에서도 뺄 수 있게 한다.
 //! 바이트·RGBA를 그대로 담는 [`Thumb::Bytes`]/[`Thumb::Decoded`]는
 //! 경로 없는 이미지를 다룰 때를 위해 남겨 둔 것으로, 지금은 시험에서만 쓴다.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// 썸네일 한 변의 기본 최대 크기.
 pub const THUMB_SIZE: u32 = 96;
@@ -24,30 +28,39 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// 캐시 열쇠. 파일이 바뀌면(수정시간·크기) 다른 열쇠가 되어 옛 썸네일이 쓰이지 않는다.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// 수정시간·크기는 목록을 읽을 때 이미 아는 값을 넘긴다(stat을 다시 부르지 않는다).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ThumbKey {
     pub path: PathBuf,
-    pub modified: Option<SystemTime>,
+    /// 유닉스 초. 모르면 0.
+    pub modified: u64,
     pub len: u64,
     pub max_px: u32,
 }
 
 impl ThumbKey {
+    pub fn new(path: &Path, modified: u64, len: u64, max_px: u32) -> ThumbKey {
+        ThumbKey { path: path.to_path_buf(), modified, len, max_px }
+    }
+
+    /// 디스크에서 메타를 읽어 만든다. 목록 정보가 없을 때만 쓴다.
+    #[cfg(test)]
     pub fn from_path(path: &Path, max_px: u32) -> ThumbKey {
         let meta = std::fs::metadata(path).ok();
-        ThumbKey {
-            path: path.to_path_buf(),
-            modified: meta.as_ref().and_then(|m| m.modified().ok()),
-            len: meta.map(|m| m.len()).unwrap_or(0),
-            max_px,
-        }
+        let modified = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ThumbKey::new(path, modified, meta.map(|m| m.len()).unwrap_or(0), max_px)
     }
 }
 
 /// 썸네일 하나. gpui `img`에는 경로를, 직접 그릴 때는 바이트/RGBA를 쓴다.
 #[derive(Clone, Debug)]
 pub enum Thumb {
-    /// 축소본이 없어 원본을 그대로 쓴다(현재 기본 동작).
+    /// 축소본 임시 파일 경로, 또는 축소할 수 없을 때 원본 경로.
     Original(PathBuf),
     /// 원본 파일 바이트. (지금은 시험에서만 만든다.)
     #[allow(dead_code)]
@@ -81,10 +94,54 @@ impl Thumb {
     }
 }
 
+/// 임시 썸네일을 두는 폴더.
+fn thumb_dir() -> PathBuf {
+    std::env::temp_dir().join("rs-alldir-gpui-thumbs")
+}
+
+/// 열쇠에 대한 임시 파일 경로. 수정시간·크기가 들어가 파일이 바뀌면 다른 파일이 된다.
+fn temp_path(key: &ThumbKey) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.path.hash(&mut hasher);
+    key.modified.hash(&mut hasher);
+    key.len.hash(&mut hasher);
+    key.max_px.hash(&mut hasher);
+    thumb_dir().join(format!("{:x}.png", hasher.finish()))
+}
+
+/// 백그라운드에서 부른다: 축소본 임시 파일을 만들어 경로를 돌려준다.
+/// 이미 만들어 둔 임시 파일이 있으면 디코딩하지 않고 그대로 쓴다.
+/// 축소할 수 없으면(형식 미지원 등) 원본 경로를 돌려준다.
+pub fn decode_thumb(key: &ThumbKey) -> PathBuf {
+    if !is_image(&key.path) {
+        return key.path.clone();
+    }
+    let out = temp_path(key);
+    if out.exists() {
+        return out;
+    }
+    let Ok(img) = image::open(&key.path) else {
+        return key.path.clone();
+    };
+    if std::fs::create_dir_all(thumb_dir()).is_err() {
+        return key.path.clone();
+    }
+    // 원본이 작아도 축소본을 거친다: gpui 자산에 원본이 그대로 쌓이지 않게.
+    let thumb = img.thumbnail(key.max_px, key.max_px);
+    match thumb.save(&out) {
+        Ok(()) => out,
+        Err(_) => key.path.clone(),
+    }
+}
+
 pub struct ThumbCache {
-    entries: HashMap<ThumbKey, Thumb>,
-    /// 오래된 것부터. 닿을 때마다 뒤로 보낸다.
-    order: VecDeque<ThumbKey>,
+    entries: HashMap<ThumbKey, (Thumb, u64)>,
+    /// (마지막으로 닿은 차례, 열쇠). 가장 오래된 것이 맨 앞이다. 닿을 때 O(log n).
+    order: BTreeMap<(u64, ThumbKey), ()>,
+    /// 백그라운드 디코딩 중인 열쇠. 같은 것을 두 번 만들지 않는다.
+    pending: HashSet<ThumbKey>,
+    tick: u64,
     capacity: usize,
     byte_budget: usize,
     bytes: usize,
@@ -106,7 +163,9 @@ impl ThumbCache {
     pub fn with_limits(capacity: usize, byte_budget: usize) -> ThumbCache {
         ThumbCache {
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            order: BTreeMap::new(),
+            pending: HashSet::new(),
+            tick: 0,
             capacity: capacity.max(1),
             byte_budget,
             bytes: 0,
@@ -120,7 +179,40 @@ impl ThumbCache {
         self.entries.len()
     }
 
+    /// 이미 있는 썸네일의 `img`용 경로. 없으면 None(디코딩하지 않는다).
+    pub fn cached(&mut self, key: &ThumbKey) -> Option<PathBuf> {
+        match self.touch(key) {
+            Some(Thumb::Original(path)) => {
+                self.hits += 1;
+                Some(path)
+            }
+            _ => {
+                self.misses += 1;
+                None
+            }
+        }
+    }
+
+    /// 디코딩을 시작하겠다고 표시한다. 이미 있거나 만드는 중이면 false.
+    pub fn begin(&mut self, key: &ThumbKey) -> bool {
+        !self.entries.contains_key(key) && self.pending.insert(key.clone())
+    }
+
+    /// 백그라운드 디코딩 결과를 넣는다. 밀려난 임시 파일 경로들을 돌려준다
+    /// (파일은 여기서 지우고, 화면 쪽은 gpui 자산에서도 빼야 한다).
+    pub fn finish(&mut self, key: ThumbKey, path: PathBuf) -> Vec<PathBuf> {
+        self.pending.remove(&key);
+        // 같은 임시 파일을 다시 넣는 경우 지우지 않는다.
+        if matches!(self.entries.get(&key), Some((Thumb::Original(old), _)) if *old == path) {
+            self.touch(&key);
+            return Vec::new();
+        }
+        self.insert(key, Thumb::Original(path))
+    }
+
     /// 썸네일을 가져온다. 축소본이 없으면 원본 경로를 돌려주고 그 사실을 캐시한다.
+    /// 동기 디코딩이라 시험에서만 쓴다.
+    #[cfg(test)]
     pub fn get(&mut self, path: &Path, max_px: u32) -> Thumb {
         let key = ThumbKey::from_path(path, max_px);
         if let Some(thumb) = self.touch(&key) {
@@ -128,20 +220,16 @@ impl ThumbCache {
             return thumb;
         }
         self.misses += 1;
-        // image 크레이트로 축소해 임시 png로 캐시한다 (gpui img는 경로가 필요).
-        let thumb = match decode_thumb(path, max_px) {
-            Some(p) => Thumb::Original(p),
-            None => Thumb::Original(path.to_path_buf()),
-        };
+        let thumb = Thumb::Original(decode_thumb(&key));
         self.insert(key, thumb.clone());
         thumb
     }
 
-    /// gpui `img`용 경로만 필요할 때.
+    /// gpui `img`용 경로만 필요할 때. 동기 디코딩이라 시험에서만 쓴다.
+    #[cfg(test)]
     pub fn path_for(&mut self, path: &Path, max_px: u32) -> PathBuf {
         match self.get(path, max_px) {
             Thumb::Original(original) => original,
-            // 축소본만 캐시에 있으면 원본 경로로 되돌아간다(img는 파일 경로가 필요하다).
             _ => path.to_path_buf(),
         }
     }
@@ -160,7 +248,7 @@ impl ThumbCache {
         Ok(bytes)
     }
 
-    /// 축소 디코딩한 결과를 넣는다(`image` 크레이트를 붙인 뒤 디코딩 쪽에서 부른다).
+    /// 축소 디코딩한 결과를 넣는다.
     #[cfg(test)]
     pub fn insert_decoded(&mut self, path: &Path, max_px: u32, width: u32, height: u32, rgba: Vec<u8>) -> Thumb {
         let thumb = Thumb::Decoded { width, height, rgba: Arc::new(rgba) };
@@ -178,42 +266,62 @@ impl ThumbCache {
     }
 
     fn touch(&mut self, key: &ThumbKey) -> Option<Thumb> {
-        let thumb = self.entries.get(key)?.clone();
-        if let Some(at) = self.order.iter().position(|k| k == key) {
-            self.order.remove(at);
-            self.order.push_back(key.clone());
+        let (thumb, old_tick) = self.entries.get(key).map(|(t, tick)| (t.clone(), *tick))?;
+        self.order.remove(&(old_tick, key.clone()));
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(slot) = self.entries.get_mut(key) {
+            slot.1 = tick;
         }
+        self.order.insert((tick, key.clone()), ());
         Some(thumb)
     }
 
-    fn insert(&mut self, key: ThumbKey, thumb: Thumb) {
+    /// 넣고, 상한을 넘으면 오래된 것부터 버린다. 버린 임시 파일 경로를 돌려준다.
+    fn insert(&mut self, key: ThumbKey, thumb: Thumb) -> Vec<PathBuf> {
         if thumb.byte_len() > self.byte_budget {
-            return; // 한 장이 한도를 넘으면 캐시하지 않는다.
+            return Vec::new(); // 한 장이 한도를 넘으면 캐시하지 않는다.
         }
-        self.remove(&key);
+        let mut evicted = Vec::new();
+        if let Some(path) = self.remove(&key) {
+            evicted.push(path);
+        }
         self.bytes += thumb.byte_len();
-        self.entries.insert(key.clone(), thumb);
-        self.order.push_back(key);
-        self.evict();
-    }
-
-    fn remove(&mut self, key: &ThumbKey) {
-        if let Some(old) = self.entries.remove(key) {
-            self.bytes = self.bytes.saturating_sub(old.byte_len());
-        }
-        if let Some(at) = self.order.iter().position(|k| k == key) {
-            self.order.remove(at);
-        }
-    }
-
-    fn evict(&mut self) {
+        self.tick += 1;
+        let tick = self.tick;
+        self.entries.insert(key.clone(), (thumb, tick));
+        self.order.insert((tick, key), ());
         while self.entries.len() > self.capacity || self.bytes > self.byte_budget {
-            let Some(oldest) = self.order.front().cloned() else { break };
             // 방금 넣은 것 하나만 남았으면 그건 지킨다.
             if self.entries.len() == 1 {
                 break;
             }
-            self.remove(&oldest);
+            let Some(((_, oldest), _)) = self.order.pop_first() else { break };
+            if let Some(path) = self.remove_entry(&oldest) {
+                evicted.push(path);
+            }
+        }
+        evicted
+    }
+
+    fn remove(&mut self, key: &ThumbKey) -> Option<PathBuf> {
+        if let Some((_, tick)) = self.entries.get(key) {
+            let tick = *tick;
+            self.order.remove(&(tick, key.clone()));
+        }
+        self.remove_entry(key)
+    }
+
+    /// 항목을 빼고, 임시 파일이면 지운 뒤 그 경로를 돌려준다.
+    fn remove_entry(&mut self, key: &ThumbKey) -> Option<PathBuf> {
+        let (old, _) = self.entries.remove(key)?;
+        self.bytes = self.bytes.saturating_sub(old.byte_len());
+        match old {
+            Thumb::Original(path) if path != key.path && path.starts_with(thumb_dir()) => {
+                let _ = std::fs::remove_file(&path);
+                Some(path)
+            }
+            _ => None,
         }
     }
 }
@@ -252,6 +360,11 @@ mod tests {
         assert!(matches!(cache.get(&path, 96), Thumb::Decoded { .. }));
         std::fs::write(&path, b"12345678").unwrap(); // 크기 변경
         assert!(cache.get(&path, 96).is_original(), "바뀐 파일은 옛 썸네일을 쓰지 않는다");
+        // 수정시간만 달라도 다른 열쇠다.
+        let a = ThumbKey::new(&path, 100, 8, 96);
+        let b = ThumbKey::new(&path, 101, 8, 96);
+        assert_ne!(a, b);
+        assert_ne!(temp_path(&a), temp_path(&b), "임시 파일 이름에도 수정시간이 들어간다");
     }
 
     #[test]
@@ -266,20 +379,24 @@ mod tests {
         cache.invalidate(&paths[2]);
         assert!(cache.get(&paths[2], 96).is_original());
     }
-}
 
-fn decode_thumb(path: &Path, max_px: u32) -> Option<PathBuf> {
-    if !is_image(path) { return None; }
-    let img = image::open(path).ok()?;
-    if img.width() <= max_px && img.height() <= max_px { return None; }
-    let thumb = img.thumbnail(max_px, max_px);
-    let dir = std::env::temp_dir().join("rs-alldir-gpui-thumbs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    use std::hash::{Hash, Hasher};
-    path.hash(&mut hasher); max_px.hash(&mut hasher);
-    if let Ok(md) = std::fs::metadata(path) { md.len().hash(&mut hasher); }
-    let out = dir.join(format!("{:x}.png", hasher.finish()));
-    if !out.exists() { thumb.save(&out).ok()?; }
-    Some(out)
+    #[test]
+    fn pending_is_not_started_twice_and_evicted_temp_files_are_removed() {
+        let mut cache = ThumbCache::with_limits(1, DEFAULT_BYTE_BUDGET);
+        let key = ThumbKey::new(Path::new("/x/a.png"), 1, 2, 96);
+        assert!(cache.begin(&key));
+        assert!(!cache.begin(&key), "만드는 중에는 또 시작하지 않는다");
+        assert_eq!(cache.cached(&key), None);
+        let temp = thumb_dir().join("rsalldir-test-evicted.png");
+        std::fs::create_dir_all(thumb_dir()).unwrap();
+        std::fs::write(&temp, b"x").unwrap();
+        assert!(cache.finish(key.clone(), temp.clone()).is_empty());
+        assert_eq!(cache.cached(&key), Some(temp.clone()));
+        assert!(!cache.begin(&key), "이미 있으면 시작하지 않는다");
+        // 상한을 넘겨 넣으면 오래된 임시 파일이 지워지고 경로가 돌아온다.
+        let other = ThumbKey::new(Path::new("/x/b.png"), 1, 2, 96);
+        let evicted = cache.finish(other, PathBuf::from("/x/b.png"));
+        assert_eq!(evicted, vec![temp.clone()]);
+        assert!(!temp.exists());
+    }
 }

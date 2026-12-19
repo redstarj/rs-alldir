@@ -31,8 +31,11 @@ impl App {
         };
         let portable = exe.parent().is_some_and(|dir| dir.join("portable.txt").is_file());
         let (tx, rx) = std::sync::mpsc::channel();
+        update::INSTALLING.store(true, std::sync::atomic::Ordering::SeqCst);
         std::thread::spawn(move || {
-            let _ = tx.send(update::install(&version, &exe, portable));
+            let result = update::install(&version, &exe, portable);
+            update::INSTALLING.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = tx.send(result);
         });
         self.update = update::Flow::Installing(rx);
     }

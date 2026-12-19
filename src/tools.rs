@@ -165,10 +165,18 @@ pub struct ListLabels<'a> {
 }
 
 fn csv_field(text: &str) -> String {
+    // 수식 주입 방지: =, +, -, @ 등으로 시작하면 엑셀이 수식으로 읽으므로
+    // 앞에 작은따옴표를 붙여 글자로 만든다. 앞 빈칸·탭 뒤에 숨은 것도 마찬가지다.
+    let head = text.trim_start_matches([' ', '\t']);
+    let text = if head.starts_with(['=', '+', '-', '@', '|', '%']) {
+        format!("'{text}")
+    } else {
+        text.to_string()
+    };
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        text.to_string()
+        text
     }
 }
 
@@ -283,10 +291,17 @@ pub struct DupGroup {
 /// 폴더 아래를 훑어 내용이 같은 파일 묶음을 찾는다.
 /// 먼저 크기로 거르고, 크기가 같은 것만 SHA-256 해시를 비교한다. 빈 파일은 뺀다.
 /// 돌려주는 값은 (묶음들, 훑은 파일 수).
+#[cfg(test)]
 pub fn find_duplicates(root: &Path) -> (Vec<DupGroup>, usize) {
+    find_duplicates_cancel(root, &std::sync::atomic::AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// 취소 표시가 서면 None. 오래 걸리는 해시 단계에서도 자주 본다.
+pub fn find_duplicates_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<(Vec<DupGroup>, usize)> {
+    use std::sync::atomic::Ordering;
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut scanned = 0usize;
-    for (path, size) in walk_files(root) {
+    for (path, size) in walk_files_cancel(root, cancel)? {
         scanned += 1;
         if size > 0 {
             by_size.entry(size).or_default().push(path);
@@ -299,6 +314,9 @@ pub fn find_duplicates(root: &Path) -> (Vec<DupGroup>, usize) {
         }
         let mut by_hash: HashMap<[u8; 32], Vec<PathBuf>> = HashMap::new();
         for path in paths {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             if let Some(hash) = hash_file(&path) {
                 by_hash.entry(hash).or_default().push(path);
             }
@@ -311,14 +329,22 @@ pub fn find_duplicates(root: &Path) -> (Vec<DupGroup>, usize) {
         }
     }
     groups.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.paths.cmp(&b.paths)));
-    (groups, scanned)
+    Some((groups, scanned))
 }
 
 /// 폴더 아래 파일 (경로, 크기). 심링크는 따라가지 않고, 너무 많으면 거기서 멈춘다.
+#[cfg(test)]
 fn walk_files(root: &Path) -> Vec<(PathBuf, u64)> {
+    walk_files_cancel(root, &std::sync::atomic::AtomicBool::new(false)).unwrap_or_default()
+}
+
+fn walk_files_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<Vec<(PathBuf, u64)>> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
@@ -328,13 +354,13 @@ fn walk_files(root: &Path) -> Vec<(PathBuf, u64)> {
                 if let Ok(md) = entry.metadata() {
                     out.push((entry.path(), md.len()));
                     if out.len() >= 200_000 {
-                        return out;
+                        return Some(out);
                     }
                 }
             }
         }
     }
-    out
+    Some(out)
 }
 
 fn hash_file(path: &Path) -> Option<[u8; 32]> {
@@ -471,10 +497,16 @@ pub struct CompareReport {
 }
 
 /// 두 폴더를 상대 경로 기준으로 비교한다. 크기와 수정 시각(초)이 같으면 같은 파일로 본다.
+#[cfg(test)]
 pub fn compare_dirs(left: &Path, right: &Path) -> CompareReport {
-    let map = |root: &Path| -> HashMap<String, (u64, u64)> {
+    compare_dirs_cancel(left, right, &std::sync::atomic::AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// 취소 표시가 서면 None.
+pub fn compare_dirs_cancel(left: &Path, right: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<CompareReport> {
+    let map = |root: &Path| -> Option<HashMap<String, (u64, u64)>> {
         let mut out = HashMap::new();
-        for (path, size) in walk_files(root) {
+        for (path, size) in walk_files_cancel(root, cancel)? {
             if let Ok(rel) = path.strip_prefix(root) {
                 let secs = std::fs::metadata(&path)
                     .and_then(|m| m.modified())
@@ -485,9 +517,9 @@ pub fn compare_dirs(left: &Path, right: &Path) -> CompareReport {
                 out.insert(rel.to_string_lossy().replace('\\', "/"), (size, secs));
             }
         }
-        out
+        Some(out)
     };
-    let (a, b) = (map(left), map(right));
+    let (a, b) = (map(left)?, map(right)?);
     let mut report = CompareReport::default();
     for (rel, value) in &a {
         match b.get(rel) {
@@ -504,7 +536,7 @@ pub fn compare_dirs(left: &Path, right: &Path) -> CompareReport {
     report.only_left.sort();
     report.only_right.sort();
     report.different.sort();
-    report
+    Some(report)
 }
 
 /// 상대 경로의 첫 조각(지금 폴더 바로 아래 이름). 비교 결과를 목록에서 고를 때 쓴다.
@@ -570,6 +602,11 @@ mod tests {
         let csv = export_csv(&rows, &labels);
         assert!(csv.starts_with('\u{feff}'));
         assert!(csv.contains("\"a,\"\"b\"\".txt\""));
+        // 수식으로 읽힐 이름은 작은따옴표를 붙여 글자로 만든다.
+        let evil = vec![ListRow { name: "=cmd|' /C calc'!A0".into(), is_dir: false, size: Some(1), modified: "2026".into(), kind: "@SUM(1+1)".into() }];
+        let csv = export_csv(&evil, &labels);
+        assert!(csv.contains("'=cmd"), "{csv}");
+        assert!(csv.contains("'@SUM"), "{csv}");
         let txt = export_txt(&rows, "제목", &labels, |s| format!("{s} B"));
         assert!(txt.contains("12 B") && txt.contains("폴더"));
         let html = export_html(&rows, "<제목>", &labels, |s| format!("{s} B"));

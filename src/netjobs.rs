@@ -11,6 +11,20 @@ pub(crate) struct NetWait {
     started: Instant,
     panel: usize,
     nav: Option<Nav>,
+    /// 같은 요청을 또 시작하지 않기 위한 열쇠.
+    key: String,
+}
+
+/// 버려진 기다림까지 합쳐 동시에 돌 수 있는 네트워크 작업 수.
+const NET_INFLIGHT_MAX: usize = 4;
+
+fn job_key(job: &network::Job) -> String {
+    match job {
+        network::Job::Browse(server) => format!("browse:{server}"),
+        network::Job::Open(path) => format!("open:{}", path.display()),
+        network::Job::Map { share, letter, .. } => format!("map:{share}:{letter}"),
+        network::Job::Unmap { letter } => format!("unmap:{letter}"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,12 +49,26 @@ impl App {
     }
 
     fn start_net_nav(&mut self, panel: usize, job: network::Job, label: String, nav: Option<Nav>) {
+        let key = job_key(&job);
+        // 같은 곳을 이미 기다리는 중이면 또 묻지 않는다.
+        if self.net.as_ref().is_some_and(|wait| wait.key == key) {
+            self.status = label;
+            return;
+        }
+        // 버려진 기다림의 스레드도 Windows가 포기할 때까지 남으므로 총수를 묶는다.
+        if self.net_inflight.load(std::sync::atomic::Ordering::Relaxed) >= NET_INFLIGHT_MAX {
+            self.status = tx("네트워크 작업이 이미 여럿 돌고 있습니다. 잠시 뒤에 다시 하세요").into();
+            return;
+        }
+        self.net_inflight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let inflight = self.net_inflight.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(network::run(job));
+            inflight.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         });
         // 이전 기다림의 채널은 여기서 버려지므로 늦게 온 옛 결과는 무시된다.
-        self.net = Some(NetWait { rx, started: Instant::now(), panel, nav });
+        self.net = Some(NetWait { rx, started: Instant::now(), panel, nav, key });
         self.status = label;
     }
 

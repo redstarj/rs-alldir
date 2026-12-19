@@ -75,7 +75,8 @@ fn drop_target(d: Stateful<Div>, t: &Theme, dest: PathBuf, cx: &mut Context<App>
         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
             cx.stop_propagation();
-            this.drop_internal(drag.paths.clone(), dest.clone(), window.modifiers());
+            let paths = drag.paths(this);
+            this.drop_internal(paths, dest.clone(), window.modifiers());
             cx.notify();
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
@@ -95,8 +96,9 @@ fn drop_target_archive(d: Stateful<Div>, t: &Theme, zip: PathBuf, inner: String,
         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
         .on_drop(cx.listener(move |this, drag: &DragPaths, _, cx| {
             cx.stop_propagation();
-            if !this.opened_by_press && !drag.paths.is_empty() {
-                this.add_to_archive(drag.paths.clone(), zip.clone(), inner.clone(), false);
+            let paths = drag.paths(this);
+            if !this.opened_by_press && !paths.is_empty() {
+                this.add_to_archive(paths, zip.clone(), inner.clone(), false);
             }
             cx.notify();
         }))
@@ -610,7 +612,12 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let simple = app.settings.view == "simple";
     let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
     let scroll = app.panels[idx].scroll.clone();
-    let grid_scroll = app.panels[idx].grid_scroll.clone();
+    // 격자 기하를 패널에 적어 둔다 (방향키·네모 선택·굴리기가 같은 값을 쓴다).
+    let (tile_w, _, _, thumb_h) = app.settings.tile();
+    let cols = (((app.panel_width - 18.) / tile_w).floor() as usize).max(1);
+    app.panels[idx].grid_mode = grid && !app.panels[idx].is_mypc();
+    app.panels[idx].grid_cols = cols;
+    app.panels[idx].grid_tile = (tile_w, thumb_h + 44.);
     let list: AnyElement = if app.panels[idx].is_mypc() {
         // 내 PC는 줄이 적다. 전부 그리고, 폴더 / 장치 및 드라이브 / 네트워크 위치로 묶어 제목을 단다.
         let rows = app.rows(idx, 0..count, cx);
@@ -643,8 +650,12 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         }
         div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_col().children(children).into_any_element()
     } else if grid {
-        let rows = app.rows(idx, 0..count, cx);
-        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_row().flex_wrap().content_start().track_scroll(&grid_scroll).children(rows).into_any_element()
+        // 격자도 보이는 행만 만든다 (칸이 수만 개여도 마찬가지다).
+        let row_count = count.div_ceil(cols);
+        uniform_list(("list", idx), row_count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.grid_rows(idx, range, cx)))
+            .track_scroll(&scroll)
+            .flex_1()
+            .into_any_element()
     } else {
         // 보이는 줄만 만든다.
         uniform_list(("list", idx), count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.rows(idx, range, cx)))
@@ -676,13 +687,15 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                 return;
             }
             if let Some(inner) = this.panels[idx].archive_inner().map(|x| x.to_string()) {
-                if !this.opened_by_press && !drag.paths.is_empty() {
+                let paths = drag.paths(this);
+                if !this.opened_by_press && !paths.is_empty() {
                     let zip = this.panels[idx].path().clone();
-                    this.add_to_archive(drag.paths.clone(), zip, inner, false);
+                    this.add_to_archive(paths, zip, inner, false);
                 }
             } else {
                 let dest = this.panels[idx].path().clone();
-                this.drop_internal(drag.paths.clone(), dest, window.modifiers());
+                let paths = drag.paths(this);
+                this.drop_internal(paths, dest, window.modifiers());
             }
             cx.notify();
         }))
@@ -778,6 +791,43 @@ impl App {
         }
     }
 
+    /// 썸네일 경로. 이미 있으면 바로, 없으면 백그라운드 디코딩을 시작하고 None.
+    /// 수정시간·크기는 목록 항목이 이미 가진 값을 쓴다.
+    pub(crate) fn thumb_path(&mut self, path: &PathBuf, modified: u64, size: u64, max_px: u32, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let key = thumbs::ThumbKey::new(path, modified, size, max_px);
+        if let Some(ready) = self.thumbs.cached(&key) {
+            return Some(ready);
+        }
+        if self.thumbs.begin(&key) {
+            cx.spawn(async move |this, cx| {
+                let work = key.clone();
+                let made = cx.background_executor().spawn(async move { thumbs::decode_thumb(&work) }).await;
+                let _ = this.update(cx, |this: &mut App, cx| {
+                    let evicted = this.thumbs.finish(key, made);
+                    this.retired_images.extend(evicted);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        None
+    }
+
+    /// 격자 보기의 행들. 한 행에 `grid_cols`개의 칸이 들어간다.
+    pub(crate) fn grid_rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let cols = self.panels[idx].grid_cols.max(1);
+        let tile_h = self.panels[idx].grid_tile.1;
+        let count = self.panels[idx].entries.len() + usize::from(self.panels[idx].has_parent());
+        range
+            .map(|row| {
+                let start = row * cols;
+                let end = (start + cols).min(count);
+                let cells = if start < end { self.rows(idx, start..end, cx) } else { Vec::new() };
+                div().h(px(tile_h)).flex().flex_row().items_start().children(cells).into_any_element()
+            })
+            .collect()
+    }
+
     /// 목록의 줄들. 상위 폴더가 있으면 0번이 ".." 줄이다.
     pub(crate) fn rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let grid = self.settings.is_grid();
@@ -804,7 +854,7 @@ impl App {
                     div()
                         .id(("parent", idx))
                         .when(!grid, |d| d.h(px(ROW_H)).w_full().flex().flex_row().items_center().gap_2().px(px(6.)))
-                        .when(grid, |d| d.w(px(tile_w)).p_2().flex().flex_col().items_center())
+                        .when(grid, |d| d.w(px(tile_w)).h(px(thumb_h + 44.)).p_2().flex().flex_col().items_center())
                         .rounded(px(4.))
                         .border_1()
                         .border_color(rgba(0))
@@ -839,7 +889,11 @@ impl App {
             let Some(entry) = self.panels[idx].entries.get(i).cloned() else { continue };
             let thumb = if grid && self.panels[idx].archive_inner().is_none() {
                 let path = self.panels[idx].path().join(&entry.name);
-                thumbs::is_image(&path).then(|| self.thumbs.path_for(&path, thumbs::THUMB_SIZE))
+                if thumbs::is_image(&path) {
+                    self.thumb_path(&path, entry.modified, entry.size, thumbs::THUMB_SIZE, cx)
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -903,18 +957,16 @@ impl App {
             } else {
                 None
             };
-            // 고른 항목을 끌 때만 고른 것 전체를 싣는다.
+            // 고른 항목을 끌 때만 고른 것 전체를 싣는다. 경로는 끌기 시작할 때 만든다.
             let pressed = full.clone();
-            let drag = DragPaths {
-                paths: if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
-                    vec![]
-                } else if selected {
-                    panel.selected_paths()
+            let drag = DragPaths::new(
+                tf!("{} {}개", entry.name, if selected { panel.selected.len() } else { 1 }),
+                if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
+                    None
                 } else {
-                    vec![full]
+                    Some((idx, i, selected))
                 },
-                label: tf!("{} {}개", entry.name, if selected { panel.selected.len() } else { 1 }),
-            };
+            );
             let faded = if selected { t.selected_text } else { t.muted };
             let name_color = if selected {
                 None
@@ -970,7 +1022,7 @@ impl App {
             let row = div()
                 .id(("entry", idx * 10_000_000 + i))
                 .flex()
-                .when(grid, |d| d.flex_col().w(px(tile_w)).items_center().p_2().gap_1())
+                .when(grid, |d| d.flex_col().w(px(tile_w)).h(px(thumb_h + 44.)).items_center().p_2().gap_1())
                 .when(!grid, |d| d.flex_row().items_center().gap_2().w_full().h(px(ROW_H)).px(px(6.)))
                 .rounded(px(4.))
                 .border_1()
@@ -1042,9 +1094,11 @@ impl App {
                     move |info: &DragPaths, _position, _, cx| {
                         if crate::BAND_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
                             // 빈 곳에서 시작한 끌기는 파일을 끌어내지 않는다.
-                            return cx.new(|_| DragPaths { paths: vec![], label: String::new() });
+                            return cx.new(|_| DragPaths::empty());
                         }
-                        crate::watch_drag_out(app.clone(), info.paths.clone(), cx);
+                        // 여기서 처음 경로 목록을 만든다 (실제 끌기 시작 시 1회).
+                        let paths = app.upgrade().map(|entity| info.paths(entity.read(cx))).unwrap_or_default();
+                        crate::watch_drag_out(app.clone(), paths, cx);
                         cx.new(|_| info.clone())
                     }
                 })

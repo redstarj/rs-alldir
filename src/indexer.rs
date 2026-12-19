@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::index_store::Index;
 use std::thread;
 
-use crate::index_cache::{meta_from, meta_of};
+use crate::index_cache::meta_from;
 
 /// 설정에서 고를 수 있는 색인 상한의 가장 작은 값.
 pub const MAX_INDEXED_FILES: usize = 600_000;
@@ -147,6 +147,10 @@ pub fn start_walk(scope: Scope, dirs: Vec<PathBuf>) -> Receiver<IndexMsg> {
         lower_priority();
         let mut batch = Vec::with_capacity(512);
         for dir in dirs {
+            if scope.wants(&dir, true) {
+                let meta = std::fs::metadata(&dir).ok().and_then(|m| meta_from(&m)).unwrap_or((0, 0, 0));
+                batch.push((Arc::from(dir.as_path()), meta));
+            }
             let walker = walkdir::WalkDir::new(&dir)
                 .follow_links(false)
                 .min_depth(1)
@@ -479,51 +483,63 @@ pub fn should_forward(home: &Path, drives: &[PathBuf], res: &Result<notify::Even
     }
 }
 
-/// 감시 연산들을 색인에 적용한다. 바뀐 게 있으면 true를 반환한다.
-pub fn apply_watch_ops(index: &mut Index, ops: &[WatchOp]) -> bool {
+/// 감시 연산들을 색인에 적용한다. (바뀐 게 있는지, 백그라운드에서 안을
+/// 읽어야 하는 폴더들)을 돌려준다. 폴더 안 읽기는 화면 스레드에서 하지 않는다.
+/// 범위(scope) 밖 경로는 넣지 않는다.
+pub fn apply_watch_ops(index: &mut Index, ops: &[WatchOp], scope: &Scope) -> (bool, Vec<PathBuf>) {
     let mut changed = false;
-    // 삭제는 모아두었다가 한 번만 거른다 (한 건마다 전체를 훑으면 느리다).
-    // 폴더는 인덱스에 함께 들어 있으므로, 모르는 경로는 하위 항목도 없다.
+    let mut trees: Vec<PathBuf> = Vec::new();
+    // 삭제·이름 변경의 옛 경로는 모아두었다가 한 번만 거른다
+    // (한 건마다 전체를 훑으면 느리다). 폴더는 인덱스에 함께 들어 있으므로,
+    // 모르는 경로는 하위 항목도 없다.
     let mut removed: HashSet<PathBuf> = HashSet::new();
-    for op in ops {
-        if !matches!(op, WatchOp::Remove(_)) && !removed.is_empty() {
-            changed |= index.remove_under(&removed);
+    let flush = |index: &mut Index, removed: &mut HashSet<PathBuf>, changed: &mut bool| {
+        if !removed.is_empty() {
+            *changed |= index.remove_under(removed);
             removed.clear();
         }
+    };
+    for op in ops {
         match op {
-            WatchOp::Add(path) => changed |= add_tree(index, path),
             WatchOp::Remove(path) => {
                 if index.contains(path) {
                     removed.insert(path.clone());
                 }
             }
+            WatchOp::Add(path) => {
+                // 지우기로 한 자리(또는 그 아래)에 다시 생긴 것이면 먼저 지운다.
+                if removed.iter().any(|gone| path.starts_with(gone)) {
+                    flush(index, &mut removed, &mut changed);
+                }
+                changed |= add_one(index, path, scope, &mut trees);
+            }
             WatchOp::Rename(from, to) => {
-                changed |= index.remove_under(&std::iter::once(from.clone()).collect());
-                changed |= add_tree(index, to);
+                if index.contains(from) {
+                    removed.insert(from.clone());
+                }
+                if removed.iter().any(|gone| to.starts_with(gone) && gone != from) {
+                    flush(index, &mut removed, &mut changed);
+                }
+                changed |= add_one(index, to, scope, &mut trees);
             }
         }
     }
-    changed | index.remove_under(&removed)
+    flush(index, &mut removed, &mut changed);
+    (changed, trees)
 }
 
-/// 파일 하나, 또는 폴더와 그 안을 색인에 넣는다. 새로 넣은 게 있으면 true.
-pub fn add_tree(index: &mut Index, path: &Path) -> bool {
-    let mut added = false;
-    let mut add = |p: &Path| {
-        if !index.contains(p) {
-            let (size, secs, _) = meta_of(p).unwrap_or_default();
-            added |= index.insert(p, size, secs);
-        }
-    };
-    if path.is_dir() {
-        // 폴더가 생기거나 이름이 바뀐 경우: 안을 다시 스캔한다.
-        for entry in walkdir::WalkDir::new(path).follow_links(false).max_depth(8).into_iter().flatten() {
-            add(entry.path());
-        }
-    } else if path.exists() {
-        add(path);
+/// 파일 하나는 바로 넣고, 폴더는 안을 백그라운드에서 읽도록 목록에 올린다.
+fn add_one(index: &mut Index, path: &Path, scope: &Scope, trees: &mut Vec<PathBuf>) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !scope.wants(path, meta.is_dir()) {
+        return false;
     }
-    added
+    let (size, secs, _) = crate::index_cache::meta_from(&meta).unwrap_or_default();
+    let changed = index.insert(path, size, secs);
+    if meta.is_dir() && !trees.contains(&path.to_path_buf()) {
+        trees.push(path.to_path_buf());
+    }
+    changed
 }
 
 /// 홈(과 고른 드라이브)의 변화를 알려 주는 감시자를 만든다.
@@ -635,23 +651,25 @@ mod tests {
         fs::write(&a, "hello").unwrap();
 
         let mut index = Index::default();
+        let scope = Scope { home: std::env::temp_dir(), drives: vec![], rules: vec![], all_readable: false };
 
         // 추가 (중복 추가는 무시).
-        assert!(apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())]));
-        assert!(!apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())]));
+        assert!(apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())], &scope).0);
+        assert!(!apply_watch_ops(&mut index, &[WatchOp::Add(a.clone())], &scope).0);
         assert_eq!(index.len(), 1);
 
         // 이름 변경: a → b (b 파일이 실제로 있어야 추가된다).
         fs::rename(&a, &b).unwrap();
         assert!(apply_watch_ops(
             &mut index,
-            &[WatchOp::Rename(a.clone(), b.clone())]
-        ));
+            &[WatchOp::Rename(a.clone(), b.clone())],
+            &scope
+        ).0);
         assert_eq!(index.paths(), std::slice::from_ref(&b));
         assert!(!index.contains(&a));
 
         // 제거.
-        assert!(apply_watch_ops(&mut index, &[WatchOp::Remove(b.clone())]));
+        assert!(apply_watch_ops(&mut index, &[WatchOp::Remove(b.clone())], &scope).0);
         assert!(index.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -723,8 +741,10 @@ mod tests {
         fs::write(dir.join("d").join("in.txt"), "x").unwrap();
         fs::write(dir.join("again.txt"), "x").unwrap();
         let mut index = Index::default();
+        let scope = Scope { home: std::env::temp_dir(), drives: vec![], rules: vec![], all_readable: false };
         let add = [WatchOp::Add(dir.join("d")), WatchOp::Add(dir.join("again.txt"))];
-        apply_watch_ops(&mut index, &add);
+        let (_, trees) = apply_watch_ops(&mut index, &add, &scope);
+        assert_eq!(trees, vec![dir.join("d")], "폴더 안은 백그라운드에서 읽는다");
 
         let ops = [
             WatchOp::Remove(dir.join("again.txt")),
@@ -732,7 +752,7 @@ mod tests {
             WatchOp::Remove(dir.join("never-seen")),
             WatchOp::Add(dir.join("again.txt")),
         ];
-        assert!(apply_watch_ops(&mut index, &ops));
+        assert!(apply_watch_ops(&mut index, &ops, &scope).0);
 
         assert_eq!(index.paths(), [dir.join("again.txt")]);
     }

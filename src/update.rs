@@ -147,7 +147,15 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
     let dir = exe.parent().ok_or_else(|| "no install folder".to_string())?;
     let file = std::fs::File::open(zip).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    // 라이선스 파일 개수·크기 상한. 배포 zip의 라이선스는 몇 개뿐이다.
+    const MAX_LICENSES: usize = 64;
+    const MAX_LICENSE_BYTES: u64 = 1024 * 1024;
+    const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
     let mut files = Vec::new();
+    let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut license_count = 0usize;
+    let mut total_bytes = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         // 배포 zip은 `rs-alldir/` 폴더로 감싸지만, 루트에 파일이 든 zip도 받는다.
@@ -169,9 +177,30 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
         } else {
             continue;
         };
+        // 같은 파일을 두 번 담은 zip은 받지 않는다 (뒤엣것이 앞엣것을 덮는 꼴 방지).
+        if !seen_targets.insert(target.to_string_lossy().to_lowercase()) {
+            return Err(format!("duplicate entry in the archive: {name}"));
+        }
+        if license {
+            license_count += 1;
+            if license_count > MAX_LICENSES || entry.size() > MAX_LICENSE_BYTES {
+                return Err("too many or too large license files in the archive".to_string());
+            }
+        }
+        if entry.size() > MAX_FILE_BYTES {
+            return Err(format!("entry too large in the archive: {name}"));
+        }
+        total_bytes += entry.size();
+        if total_bytes > MAX_TOTAL_BYTES {
+            return Err("archive is too large".to_string());
+        }
         let mut data = Vec::new();
         // 끝까지 읽어야 CRC까지 확인된다. 모두 읽은 뒤에야 파일을 바꾼다.
-        entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        // 선언 크기와 실제가 달라도 상한을 넘겨 읽지 않는다.
+        entry.by_ref().take(MAX_FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() as u64 > MAX_FILE_BYTES || (license && data.len() as u64 > MAX_LICENSE_BYTES) {
+            return Err(format!("entry too large in the archive: {name}"));
+        }
         files.push((target, data));
     }
     if !files.iter().any(|(target, _)| target == exe) {
@@ -244,6 +273,9 @@ pub fn wait_for_exit(pid: u32) {
 
 #[cfg(not(windows))]
 pub fn wait_for_exit(_: u32) {}
+
+/// 설치가 도는 중인지. 도는 동안은 앱을 끝내지 않는다.
+pub static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 화면에서 진행 상태를 나타낸다.
 pub enum Flow {
@@ -371,6 +403,22 @@ mod tests {
         assert_eq!(read(&dir, "my.exe"), "old exe");
         assert_eq!(read(&dir, "README.md"), "old readme");
         assert!(!dir.join("pdfium-licenses/a.txt").exists());
+    }
+
+    #[test]
+    fn duplicate_entries_and_too_many_licenses_are_rejected() {
+        let dir = installed("dup");
+        let zip = package(&dir, &[("rs-alldir/rs-alldir.exe", "new exe"), ("rs-alldir.exe", "other exe")]);
+        assert!(apply(&zip, &dir.join("my.exe")).is_err(), "같은 대상이 두 번이면 거부");
+        assert_eq!(read(&dir, "my.exe"), "old exe");
+        let many: Vec<(String, String)> = (0..65)
+            .map(|i| (format!("rs-alldir/pdfium-licenses/{i}.txt"), "x".to_string()))
+            .chain([("rs-alldir/rs-alldir.exe".to_string(), "new exe".to_string())])
+            .collect();
+        let refs: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let zip = package(&dir, &refs);
+        assert!(apply(&zip, &dir.join("my.exe")).is_err(), "라이선스가 너무 많으면 거부");
+        assert_eq!(read(&dir, "my.exe"), "old exe");
     }
 
     #[test]

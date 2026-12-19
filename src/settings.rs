@@ -169,9 +169,15 @@ pub fn font_px() -> f32 {
 }
 
 pub fn load() -> Settings {
-    match std::fs::read_to_string(settings_path()) {
+    let path = settings_path();
+    match std::fs::read_to_string(&path) {
         Ok(text) => Settings::parse(&text),
         Err(_) => {
+            // 파일은 있는데 못 읽었으면(깨진 인코딩 등) 기본값으로 덮어쓰기 전에
+            // 백업을 남긴다. 파일이 아예 없는 것은 처음 실행이라 백업할 것이 없다.
+            if path.exists() {
+                backup_broken(&path);
+            }
             let dir = settings_path().parent().map(PathBuf::from).unwrap_or_default();
             crate::migrate::from_egui(&dir, crate::lang::Lang::system().code())
                 .map(|s| Settings { autostart: crate::autostart_registered(), ..s })
@@ -179,6 +185,18 @@ pub fn load() -> Settings {
                 language: crate::lang::Lang::system().code().into(),
                 ..Settings::default()
             })
+        }
+    }
+}
+
+/// 못 읽은 설정 파일을 `settings.txt.bak`으로 복사해 둔다. 이미 있으면 번호를 붙인다.
+fn backup_broken(path: &std::path::Path) {
+    for n in 0..100 {
+        let name = if n == 0 { "settings.txt.bak".to_string() } else { format!("settings.txt.bak{n}") };
+        let dest = path.with_file_name(name);
+        if !dest.exists() {
+            let _ = std::fs::copy(path, dest);
+            return;
         }
     }
 }
@@ -453,7 +471,8 @@ impl Settings {
                 "index_on" => set_bool(&mut s.index_on, value),
                 "index_limit" => {
                     if let Ok(n) = value.parse::<usize>() {
-                        s.index_limit = n;
+                        // 설정창에서 고를 수 있는 범위 안으로 묶는다.
+                        s.index_limit = n.clamp(10_000, 3_000_000);
                     }
                 }
                 "conflict" if !value.is_empty() => s.conflict = value.into(),
@@ -550,6 +569,13 @@ mod tests {
             })],
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
+    }
+
+    #[test]
+    fn index_limit_is_clamped() {
+        assert_eq!(Settings::parse("index_limit=999999999\n").index_limit, 3_000_000);
+        assert_eq!(Settings::parse("index_limit=1\n").index_limit, 10_000);
+        assert_eq!(Settings::parse("index_limit=600000\n").index_limit, 600_000);
     }
 
     #[test]

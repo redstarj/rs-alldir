@@ -50,12 +50,13 @@ pub fn parse(text: &str) -> Option<Unc> {
     let mut parts = body.split(['\\', '/']).filter(|p| !p.is_empty());
     let server = parts.next()?;
     // `\\?\`·`\\.\`는 장치 경로라 서버가 아니다. 콜론이 든 이름(IPv6 글자 주소 등)은 지원하지 않는다.
-    if server.chars().all(|c| c == '.' || c == '?') || server.contains(['?', '*', '"', '<', '>', '|', ':']) {
+    // `.. `·`...`·` ..`처럼 Windows가 `..`/`.`로 접는 변형도 압축 경로와 같은 기준으로 거절한다.
+    if server.chars().all(|c| c == '.' || c == '?') || !crate::archive::safe_component(server) {
         return None;
     }
     let mut names = Vec::new();
     for part in parts {
-        if part.contains(['?', '*', '"', '<', '>', '|', ':']) || part == "." || part == ".." {
+        if !crate::archive::safe_component(part) {
             return None;
         }
         names.push(part.to_string());
@@ -436,6 +437,15 @@ mod tests {
         assert!(is_unc(Path::new(r"\\nas\docs\x")));
         assert!(!is_unc(Path::new(r"C:\x")));
         assert_eq!(server_of(Path::new(r"\\NAS")).as_deref(), Some("NAS"));
+    }
+
+    #[test]
+    fn dot_variants_and_reserved_names_are_rejected() {
+        for bad in [r"\\nas\docs\..", r"\\nas\docs\.. ", r"\\nas\docs\...", r"\\nas\docs\ ..", r"\\nas\docs\.. .", r"\\nas\CON", r"\\.. \docs", r"\\nas\docs\file.", r"\\nas\docs\a:b"] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+        assert!(parse(r"\\nas\docs\..hidden").is_some());
+        assert!(parse(r"\\nas\C$").is_some(), "관리자 공유는 그대로");
     }
 
     #[test]

@@ -114,6 +114,18 @@ fn is_reserved_name(comp: &str) -> bool {
 /// Windows는 조각 끝의 빈칸·점을 지우고 보므로 `.. `·`.. .`·`...` 같은 변형도
 /// `..`/`.`/빈 이름으로 접혀 탈출·덮어쓰기가 된다. 그런 조각과 예약 이름,
 /// 금지 문자(`< > : " | ? *`와 제어 문자)가 든 조각도 함께 걸러낸다.
+/// 경로 조각 하나가 안전한지. UNC 주소 해석도 같은 기준을 쓴다.
+pub(crate) fn safe_component(c: &str) -> bool {
+    // 끝 빈칸·점은 Windows가 지운다: `.. `→`..`, `...`→빈 이름, `file.`→`file`(충돌).
+    // 앞 빈칸만 있는 ` ..`도 같은 것으로 보고 거절한다.
+    !c.is_empty()
+        && !c.ends_with(' ')
+        && !c.ends_with('.')
+        && !matches!(c.trim_matches(' '), "." | "..")
+        && !c.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch))
+        && !is_reserved_name(c)
+}
+
 fn safe_path(name: &str) -> Option<String> {
     let name = name.replace('\\', "/");
     if name.starts_with('/') {
@@ -123,20 +135,11 @@ fn safe_path(name: &str) -> Option<String> {
     if comps.is_empty() {
         return None;
     }
-    for c in &comps {
-        // 끝 빈칸·점은 Windows가 지운다: `.. `→`..`, `...`→빈 이름, `file.`→`file`(충돌).
-        // 앞 빈칸만 있는 ` ..`도 같은 것으로 보고 거절한다.
-        if c.ends_with(' ') || c.ends_with('.') || matches!(c.trim_matches(' '), "." | "..") {
-            return None;
-        }
-        if c.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch)) {
-            return None;
-        }
-        if is_reserved_name(c) {
-            return None;
-        }
+    if comps.iter().all(|c| safe_component(c)) {
+        Some(comps.join("/"))
+    } else {
+        None
     }
-    Some(comps.join("/"))
 }
 
 struct Raw {
@@ -544,6 +547,23 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
     if !is_file && !inner.is_empty() && !raws.iter().any(|e| e.path == inner || e.path.starts_with(prefix.as_str())) {
         return Err(tf!("압축 파일 안에 없습니다: {inner}"; inner));
     }
+    // 풀기 전에 항목 수·총량을 본다 (zip 폭탄 방지). 실제 쓴 양도 아래에서 센다.
+    const MAX_EXTRACT_ENTRIES: usize = 200_000;
+    const MAX_EXTRACT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    let wanted: Vec<&Raw> = raws
+        .iter()
+        .filter(|e| !e.is_dir && (if is_file { e.path == inner } else { e.path.starts_with(prefix.as_str()) }))
+        .collect();
+    if wanted.len() > MAX_EXTRACT_ENTRIES {
+        return Err(tf!("압축 파일 안 항목이 너무 많습니다 ({}개)", wanted.len()));
+    }
+    // 같은 이름 항목이 여럿이면 파일 하나 풀기는 첫 번째만, 폴더 풀기는
+    // 아래에서 이름을 바꿔 나란히 둔다 (덮어쓰지 않는다).
+    let total: u64 = wanted.iter().map(|e| e.size).sum();
+    if !is_file && total > MAX_EXTRACT_BYTES {
+        return Err(crate::lang::tx("압축을 풀면 너무 커집니다 (64GB 넘음)").into());
+    }
+    let first_idx = wanted.first().map(|e| e.idx);
     std::fs::create_dir_all(dest_dir).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
     let dest = resolve_conflict(dest_dir, &name);
 
@@ -559,6 +579,8 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
                 }
             }
         }
+        let mut written_total: u64 = 0;
+        let mut written_names: HashSet<String> = HashSet::new();
         let mut sink = |r: &Raw, rd: &mut dyn Read| -> Result<(), String> {
             let target = if is_file {
                 dest.clone()
@@ -568,7 +590,14 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
                 if let Some(parent) = t.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
                 }
-                t
+                // 중복 항목(대소문자만 다른 것 포함)은 덮어쓰지 않고 새 이름으로 둔다.
+                if written_names.insert(rel.to_lowercase()) {
+                    t
+                } else {
+                    let parent = t.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone());
+                    let name = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    resolve_conflict(&parent, &name)
+                }
             };
             let mut out = File::create(&target).map_err(|e| tf!("파일 만들기 실패: {e}"; e))?;
             // 읽는 쪽 오류(암호 틀림·깨진 압축)와 쓰는 쪽 오류(디스크)를 나눠 본다.
@@ -584,6 +613,10 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
                 if n == 0 {
                     break;
                 }
+                written_total += n as u64;
+                if written_total > MAX_EXTRACT_BYTES {
+                    return Err(crate::lang::tx("압축을 풀면 너무 커집니다 (64GB 넘음)").into());
+                }
                 out.write_all(&buf[..n]).map_err(|e| tf!("파일 쓰기 실패: {e}"; e))?;
             }
             Ok(())
@@ -592,7 +625,7 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
             path,
             &raws,
             pw,
-            &|r| if is_file { r.path == inner } else { r.path.starts_with(prefix.as_str()) },
+            &|r| if is_file { Some(r.idx) == first_idx } else { r.path.starts_with(prefix.as_str()) },
             &mut sink,
         )
     })();
@@ -1268,6 +1301,14 @@ mod tests {
         // 이름 표기만 다르고 정리하면 같은 경로가 되는 항목 둘.
         make_zip(&z, &[("a.txt", b"first"), ("./a.txt", b"second-copy")]);
         assert_eq!(read(&z, "a.txt", 100).unwrap(), b"first");
+        // 전체를 풀면 중복 항목이 앞엣것을 덮지 않고 나란히 남는다.
+        let out = d.join("out");
+        let all = extract_to(&z, "", &out).unwrap();
+        assert_eq!(std::fs::read(all.join("a.txt")).unwrap(), b"first");
+        assert_eq!(std::fs::read(all.join("a (1).txt")).unwrap(), b"second-copy");
+        // 파일 하나만 풀면 첫 번째만 나온다.
+        let one = extract_to(&z, "a.txt", &d.join("one")).unwrap();
+        assert_eq!(std::fs::read(one).unwrap(), b"first");
     }
 
     #[cfg(unix)]

@@ -8,6 +8,8 @@ pub struct SearchHit {
     /// 크기(바이트)와 수정 시각(유닉스 초). 모르면 0.
     pub size: u64,
     pub secs: u64,
+    /// 문서 내부 검색에서 맞은 둘레 글. 이름 검색이면 비어 있다.
+    pub snippet: String,
 }
 
 /// 검색 창에 보여 줄 한 줄. 크기와 수정 시각은 색인에 든 값이다.
@@ -17,6 +19,8 @@ pub struct Found {
     pub is_dir: bool,
     pub size: u64,
     pub secs: u64,
+    /// 문서 내부 검색에서 맞은 둘레 글. 이름 검색이면 비어 있다.
+    pub snippet: String,
 }
 
 /// roots 아래를 순회하며 이름·종류 조건에 맞는 항목을 모은다 (최대 limit).
@@ -47,7 +51,7 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
                     .metadata()
                     .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
                     .unwrap_or((0, 0));
-                hits.push(SearchHit { path: path.clone(), is_dir, size: if is_dir { 0 } else { size }, secs });
+                hits.push(SearchHit { path: path.clone(), is_dir, size: if is_dir { 0 } else { size }, secs, snippet: String::new() });
                 if hits.len() >= limit {
                     break;
                 }
@@ -58,4 +62,126 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
         }
     }
     hits
+}
+
+/// 문서 내부 검색에서 읽을 파일인지. 문서 형식과 글 파일만 본다.
+pub fn is_searchable_content(path: &std::path::Path) -> bool {
+    if crate::docview::is_document(path) {
+        return true;
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "txt" | "md" | "log" | "ini" | "json" | "xml" | "csv" | "toml" | "yaml" | "yml" | "rs" | "py"
+            | "js" | "ts" | "html" | "css" | "sh" | "bat" | "ps1" | "c" | "cpp" | "h" | "java" | "go" | "srt"
+    )
+}
+
+/// 파일 하나의 글. 문서면 구조를 평문으로, 글 파일이면 앞부분만 읽는다.
+fn content_text(path: &std::path::Path) -> Option<String> {
+    if let Some(document) = crate::docview::extract(path) {
+        return document.ok();
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(match std::str::from_utf8(&bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => encoding_rs::EUC_KR.decode(&bytes).0.into_owned(),
+    })
+}
+
+/// 낱말이 모두 들어 있으면 첫 낱말 둘레의 한 토막을 돌려준다.
+fn snippet_of(text: &str, terms: &[String]) -> Option<String> {
+    let lower = text.to_lowercase();
+    if !terms.iter().all(|t| lower.contains(t.as_str())) {
+        return None;
+    }
+    let at = lower.find(terms.first()?.as_str())?;
+    let start = lower[..at].char_indices().rev().nth(30).map(|(i, _)| i).unwrap_or(0);
+    let end = lower[at..].char_indices().nth(70).map(|(i, _)| at + i).unwrap_or(lower.len());
+    // 소문자 변환으로 길이가 달라질 수 있어 원문 경계에 맞춘다.
+    let (mut start, mut end) = (start.min(text.len()), end.min(text.len()));
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    Some(text[start..end].split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// 후보 파일들의 내용에서 찾는다. 파일 수 상한 안에서만 읽는다 (백그라운드에서 부른다).
+pub fn search_contents_in(candidates: Vec<PathBuf>, query: &str, limit: usize) -> Vec<SearchHit> {
+    let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for path in candidates.into_iter().take(5_000) {
+        if hits.len() >= limit {
+            break;
+        }
+        let Some(text) = content_text(&path) else { continue };
+        if let Some(snippet) = snippet_of(&text, &terms) {
+            let (size, secs) = std::fs::metadata(&path)
+                .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+                .unwrap_or((0, 0));
+            hits.push(SearchHit { path, is_dir: false, size, secs, snippet });
+        }
+    }
+    hits
+}
+
+/// 폴더 아래 문서·글 파일 내용에서 찾는다 (백그라운드에서 부른다).
+pub fn search_contents_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHit> {
+    let mut candidates = Vec::new();
+    let mut stack: Vec<PathBuf> = roots.to_vec();
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if candidates.len() >= 5_000 || visited > 300_000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.filter_map(|e| e.ok()) {
+            visited += 1;
+            let path = entry.path();
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                stack.push(path);
+            } else if is_searchable_content(&path) {
+                candidates.push(path);
+            }
+        }
+    }
+    search_contents_in(candidates, query, limit)
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    #[test]
+    fn content_search_finds_words_inside_documents_and_text() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-content-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "오늘 회의에서 예산안을 확정했다").unwrap();
+        std::fs::write(dir.join("other.txt"), "아무 내용").unwrap();
+        // docx도 내용으로 찾는다.
+        let docx = dir.join("doc.docx");
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&docx).unwrap());
+            zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>예산안 첨부</w:t></w:r></w:p></w:body></w:document>"#.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let hits = search_contents_walk(&[dir.clone()], "예산안", 10);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.snippet.contains("예산안")));
+        assert!(search_contents_walk(&[dir.clone()], "없는말", 10).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -55,6 +55,10 @@ pub struct Indexing {
     /// 읽기 잠금을 못 잡을 때(검색 중) 상태 줄에 쓸 마지막 개수.
     len_cache: Cell<usize>,
     rx: Option<Receiver<IndexMsg>>,
+    /// 감시로 생긴 폴더 안을 백그라운드에서 읽는 통로 (전체 읽기와 따로 둔다).
+    walk_rx: Option<Receiver<IndexMsg>>,
+    /// 읽을 차례를 기다리는 폴더들.
+    pending_walks: Vec<PathBuf>,
     watcher: Option<notify::RecommendedWatcher>,
     watch_rx: Option<WatchRx>,
     watch_filter: Arc<Mutex<Vec<PathBuf>>>,
@@ -139,6 +143,8 @@ impl Indexing {
             index: Arc::new(RwLock::new(Index::default())),
             len_cache: Cell::new(0),
             rx: None,
+            walk_rx: None,
+            pending_walks: Vec::new(),
             watcher: None,
             watch_rx: None,
             watch_filter: Default::default(),
@@ -324,6 +330,8 @@ impl Indexing {
             self.starting = None;
             *self.index_write() = Index::default();
             self.rx = None;
+            self.walk_rx = None;
+            self.pending_walks.clear();
             self.watcher = None;
             self.watch_rx = None;
             self.pending.clear();
@@ -449,6 +457,26 @@ impl Indexing {
                 Err(_) => break,
             }
         }
+        // 감시로 생긴 폴더 안 읽기 (백그라운드). 전체 읽기의 끝 처리와 섞지 않는다.
+        if self.walk_rx.is_none() && !self.pending_walks.is_empty() && self.options.on {
+            let dirs = std::mem::take(&mut self.pending_walks);
+            self.walk_rx = Some(indexer::start_walk(self.scope(), dirs));
+        }
+        while let Some(rx) = &self.walk_rx {
+            match rx.try_recv() {
+                Ok(IndexMsg::Batch(batch)) => {
+                    for (path, meta) in batch {
+                        changed |= index.insert(&path, meta.0, meta.1);
+                    }
+                    self.dirty = true;
+                }
+                Ok(IndexMsg::Done) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.walk_rx = None;
+                }
+                Ok(_) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            }
+        }
         changed |= self.drain_watch(&mut index);
         if self.options.on && self.rx.is_none() && self.last_caught_up.elapsed() >= self.catch_up_every {
             self.last_caught_up = Instant::now();
@@ -509,7 +537,8 @@ impl Indexing {
         }
         self.first_event = None;
         let ops = std::mem::take(&mut self.pending);
-        let changed = indexer::apply_watch_ops(index, &ops);
+        let (changed, trees) = indexer::apply_watch_ops(index, &ops, &self.scope());
+        self.pending_walks.extend(trees);
         self.dirty |= changed;
         changed
     }
@@ -577,7 +606,7 @@ impl Indexing {
             .map(|item| {
                 let path = item.path();
                 let is_dir = path.is_dir();
-                SearchHit { path, is_dir, size: 0, secs: 0 }
+                SearchHit { path, is_dir, size: 0, secs: 0, snippet: String::new() }
             })
             .collect()
     }
@@ -626,7 +655,7 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
         } else {
             is_dir = item.is_known_dir();
         }
-        found.push(crate::search::Found { path: item.path(), is_dir, size: item.size(), secs: item.secs() });
+        found.push(crate::search::Found { path: item.path(), is_dir, size: item.size(), secs: item.secs(), snippet: String::new() });
         if found.len() >= limit {
             break;
         }
@@ -796,4 +825,20 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+}
+
+/// 문서 내부 검색 후보: 색인에서 문서·글 파일 경로만 상한까지 모은다.
+/// 실제 읽기는 잠금을 놓고 백그라운드에서 한다.
+pub fn content_candidates(index: &Index, limit: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for item in index.items() {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(name) = item.name() else { continue };
+        if crate::search::is_searchable_content(Path::new(name)) {
+            out.push(item.path());
+        }
+    }
+    out
 }

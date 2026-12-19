@@ -27,6 +27,12 @@ pub fn read() -> Result<Option<Files>, String> {
     real::read()
 }
 
+/// 시스템 클립보드를 비운다. 잘라내기 붙여넣기가 끝난 뒤에 쓴다.
+#[cfg(windows)]
+pub fn clear() -> Result<(), String> {
+    real::clear()
+}
+
 #[cfg(not(windows))]
 pub fn write(_files: &Files) -> Result<(), String> {
     Err(crate::lang::tx("파일 클립보드는 Windows에서만 지원합니다").to_string())
@@ -35,6 +41,11 @@ pub fn write(_files: &Files) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn read() -> Result<Option<Files>, String> {
     Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn clear() -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -141,12 +152,8 @@ mod real {
         bytes
     }
 
-    pub fn write(files: &Files) -> Result<(), String> {
-        if files.paths.is_empty() {
-            return Err(crate::lang::tx("복사할 파일이 없습니다").to_string());
-        }
-        // EmptyClipboard 뒤에 SetClipboardData가 되려면 소유 창이 있어야 한다.
-        // 메시지 전용 창을 잠깐 만들어 쓰고, Open의 Drop에서 없앤다.
+    /// 메시지 전용 소유 창을 만들어 클립보드를 연다. 닫기는 Open의 Drop이 한다.
+    fn open_owned() -> Result<Open, String> {
         let class = wide("STATIC");
         // SAFETY: 메시지 전용 창 하나를 만든다.
         let owner = unsafe {
@@ -166,10 +173,24 @@ mod real {
             )
         }
         .map_err(|_| crate::lang::tx("클립보드 소유 창을 만들 수 없습니다").to_string())?;
-        let _open = Open::new(Some(owner)).inspect_err(|_| {
+        Open::new(Some(owner)).inspect_err(|_| {
             // SAFETY: 위에서 만든 창 (Open이 못 열렸으니 여기서 없앤다).
             let _ = unsafe { DestroyWindow(owner) };
-        })?;
+        })
+    }
+
+    pub fn clear() -> Result<(), String> {
+        let _open = open_owned()?;
+        // SAFETY: 열린 클립보드를 비운다.
+        unsafe { EmptyClipboard() }.map_err(|e| tf!("클립보드를 비울 수 없습니다: {e}"; e))
+    }
+
+    pub fn write(files: &Files) -> Result<(), String> {
+        if files.paths.is_empty() {
+            return Err(crate::lang::tx("복사할 파일이 없습니다").to_string());
+        }
+        // EmptyClipboard 뒤에 SetClipboardData가 되려면 소유 창이 있어야 한다.
+        let _open = open_owned()?;
         // SAFETY: 열린 클립보드를 비운다.
         unsafe { EmptyClipboard() }.map_err(|e| tf!("클립보드를 비울 수 없습니다: {e}"; e))?;
         put(CF_HDROP.0 as u32, &drop_files(files))?;

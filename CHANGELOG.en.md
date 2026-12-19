@@ -2,6 +2,24 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.10 (2026-12-19)
+
+New
+- Document previews keep their structure: Word, Hangul and OpenDocument files show headings, paragraphs, lists and tables; Excel shows sheet names with tables; PowerPoint shows slide headings and tables
+- Search inside documents: only when "Document contents" is turned on in the search overlay or search window are document and text file contents read, with the matching passage shown in the results. It stays off otherwise, so everyday search is not slowed down
+
+Fixed
+- Grid view builds only the visible rows, and thumbnails are decoded in the background so the window does not freeze. Changed files get fresh thumbnails
+- Preview images use scaled-down copies, and images no longer shown are released from memory. The main preview also loads in the background
+- Dragging and the selection-size readout no longer slow down with many selected items. Sorting does not re-case names on every comparison, and clicking a sort header no longer re-reads the folder
+- The search overlay and Tools window no longer build every result row
+- Indexed files get their size and modification time updated, newly created folders are read in the background, and bursts of renames sweep the index only once
+- Tool jobs refuse to start twice and can be cancelled. The folder-size cache and concurrent network jobs are capped
+- Cut-and-paste clears the clipboard only after it succeeds, so a failed paste can be retried
+- The app cannot quit while an update is installing, and update zips with duplicate entries or too many license files are rejected
+- UNC addresses with `..` variants (`.. `, `...`, etc.) are rejected. Extraction caps entry count and total size, and duplicate entries are kept side by side instead of overwriting
+- CSV export neutralizes names that would be read as formulas, an unreadable settings file is backed up, and the index limit is clamped to its allowed range
+
 ## 0.21.9 (2026-12-19)
 
 Fixed

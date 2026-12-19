@@ -265,13 +265,26 @@ impl Index {
         });
     }
 
-    /// 새 경로면 넣고 true. 이미 있으면 "디스크에서 봤다"고만 표시한다.
+    /// 새 경로면 넣고 true. 이미 있으면 크기·수정시간을 새 값으로 고치고,
+    /// 달라졌으면 true. (0, 0)은 "모름"이라 옛 값을 지우지 않는다.
     pub fn insert(&mut self, path: &Path, size: u64, secs: u64) -> bool {
         let (dir, name) = split(path);
         let dir = self.dir_id(dir);
         if let Some(id) = self.find(dir, name) {
-            self.entries[id as usize].flags &= !STALE;
-            return false;
+            let entry = &mut self.entries[id as usize];
+            entry.flags &= !STALE;
+            if size == 0 && secs == 0 {
+                return false;
+            }
+            let capped = size.min(MAX_SIZE);
+            let secs = u32::try_from(secs).unwrap_or(u32::MAX);
+            let changed = entry.size_low != capped as u32
+                || entry.size_high != (capped >> 32) as u8
+                || entry.secs != secs;
+            entry.size_low = capped as u32;
+            entry.size_high = (capped >> 32) as u8;
+            entry.secs = secs;
+            return changed;
         }
         self.push(dir, name, size, u32::try_from(secs).unwrap_or(u32::MAX), 0);
         true
@@ -481,13 +494,15 @@ mod tests {
     }
 
     #[test]
-    fn inserting_twice_keeps_one_entry_with_its_first_details() {
+    fn inserting_twice_keeps_one_entry_and_updates_its_details() {
         let mut index = Index::default();
         assert!(index.insert(&p("d/a.txt"), 5, 100));
-        assert!(!index.insert(&p("d/a.txt"), 9, 900));
+        assert!(index.insert(&p("d/a.txt"), 9, 900), "크기·시간이 달라지면 바뀐 것으로 본다");
+        assert!(!index.insert(&p("d/a.txt"), 9, 900), "같으면 바뀌지 않았다");
+        assert!(!index.insert(&p("d/a.txt"), 0, 0), "모름(0,0)은 옛 값을 지우지 않는다");
         assert_eq!(index.len(), 1);
         let item = index.get(&p("d/a.txt")).unwrap();
-        assert_eq!((item.size(), item.secs()), (5, 100));
+        assert_eq!((item.size(), item.secs()), (9, 900));
     }
 
     #[test]

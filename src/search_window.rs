@@ -27,7 +27,7 @@ const ROW_H: f32 = 26.;
 enum Slot {
     Empty,
     Loading,
-    Ready(PathBuf, Preview),
+    Ready(Preview),
 }
 
 /// 열려 있는 검색 창 (하나만 둔다).
@@ -83,6 +83,8 @@ struct SearchView {
     input: Entity<InputState>,
     /// 켜 둔 종류의 비트 모음. 0이면 모든 종류.
     kinds: u8,
+    /// 문서 내부 검색. 평소 꺼져 있고, 켤 때만 문서 내용을 읽는다.
+    content: bool,
     /// 켜 둔 드라이브 글자. 비면 모든 드라이브.
     drives: Vec<char>,
     available_drives: Vec<char>,
@@ -127,6 +129,7 @@ impl SearchView {
             theme,
             input,
             kinds: 0,
+            content: false,
             drives: Vec::new(),
             available_drives,
             results: Vec::new(),
@@ -164,7 +167,7 @@ impl SearchView {
         self.search_ticket += 1;
         let ticket = self.search_ticket;
         let text = self.input.read(cx).value().to_string();
-        let (kinds, drives) = (self.kinds, self.drives.clone());
+        let (kinds, drives, content) = (self.kinds, self.drives.clone(), self.content);
         // 색인 공유본만 받아 온다. 실제 검색은 아래 백그라운드에서 한다.
         let shared = self.app.update(cx, |app, _| app.indexing.shared_index());
         let Ok(shared) = shared else {
@@ -186,8 +189,19 @@ impl SearchView {
             let hits = cx
                 .background_executor()
                 .spawn(async move {
-                    let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                    crate::indexing::search_in(&index, &text, kinds, &drives, LIMIT)
+                    if content {
+                        let candidates = {
+                            let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                            crate::indexing::content_candidates(&index, 5_000)
+                        };
+                        crate::search::search_contents_in(candidates, &text, LIMIT)
+                            .into_iter()
+                            .map(|h| Found { path: h.path, is_dir: h.is_dir, size: h.size, secs: h.secs, snippet: h.snippet })
+                            .collect()
+                    } else {
+                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                        crate::indexing::search_in(&index, &text, kinds, &drives, LIMIT)
+                    }
                 })
                 .await;
             let _ = this.update(cx, |this: &mut Self, cx| {
@@ -217,22 +231,22 @@ impl SearchView {
         // 이름·경로 키는 항목마다 한 번만 만든다. 비교마다 소문자로 바꾸면
         // 2,000건 정렬에서 수만 번 할당하게 된다. 자연 정렬(숫자 순서)은 그대로 둔다.
         let (column, ascending) = self.sort;
-        let mut decorated: Vec<((String, String), Found)> = std::mem::take(&mut self.results)
+        let mut decorated: Vec<((crate::NameKey, crate::NameKey), Found)> = std::mem::take(&mut self.results)
             .into_iter()
             .map(|f| {
-                let name = f.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let name = f.path.file_name().map(|n| crate::name_key(&n.to_string_lossy())).unwrap_or_else(|| crate::name_key(""));
                 let parent = if column == Column::Path {
-                    f.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+                    f.path.parent().map(|p| crate::name_key(&p.to_string_lossy())).unwrap_or_else(|| crate::name_key(""))
                 } else {
-                    String::new()
+                    crate::name_key("")
                 };
                 ((parent, name), f)
             })
             .collect();
         decorated.sort_by(|a, b| {
             let order = match column {
-                Column::Name => crate::natural_cmp(&a.0 .1, &b.0 .1),
-                Column::Path => crate::natural_cmp(&a.0 .0, &b.0 .0).then_with(|| crate::natural_cmp(&a.0 .1, &b.0 .1)),
+                Column::Name => a.0 .1.cmp(&b.0 .1),
+                Column::Path => a.0 .0.cmp(&b.0 .0).then_with(|| a.0 .1.cmp(&b.0 .1)),
                 Column::Size => a.1.size.cmp(&b.1.size),
                 Column::Date => a.1.secs.cmp(&b.1.secs),
             };
@@ -281,18 +295,24 @@ impl SearchView {
         cx.notify();
     }
 
-    /// 고른 파일의 미리보기를 준비한다. 그림은 바로, PDF·글은 따로 읽는다 (창이 멈추지 않게).
+    /// 보던 미리보기를 비우고 그림 자산을 뺀다.
+    fn clear_preview(&mut self, cx: &mut Context<Self>) {
+        if let Slot::Ready(preview) = std::mem::replace(&mut self.preview, Slot::Empty) {
+            if let Some(path) = preview.image_path() {
+                crate::release_image(cx, path);
+            }
+            preview.remove_temp();
+        }
+    }
+
+    /// 고른 파일의 미리보기를 준비한다. 그림도 축소본을 백그라운드에서 만든다.
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_ticket += 1;
         let ticket = self.preview_ticket;
+        self.clear_preview(cx);
         let Some(found) = self.selected_found().filter(|f| !f.is_dir && self.show_preview).cloned() else {
-            self.preview = Slot::Empty;
             return;
         };
-        if crate::thumbs::is_image(&found.path) {
-            self.preview = Slot::Ready(found.path, Preview::Image);
-            return;
-        }
         self.preview = Slot::Loading;
         let page = self.preview_page;
         let path = found.path;
@@ -301,8 +321,11 @@ impl SearchView {
             let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, page) }).await;
             let _ = this.update(cx, |this: &mut Self, cx| {
                 if this.preview_ticket == ticket {
-                    this.preview = Slot::Ready(path, loaded);
+                    this.clear_preview(cx);
+                    this.preview = Slot::Ready(loaded);
                     cx.notify();
+                } else {
+                    loaded.remove_temp();
                 }
             });
         })
@@ -321,8 +344,8 @@ impl SearchView {
         let body: AnyElement = match &self.preview {
             Slot::Empty => div().text_color(t.muted).child(tx("파일을 고르면 여기에 미리보기가 보입니다")).into_any_element(),
             Slot::Loading => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
-            Slot::Ready(path, Preview::Image) => img(path.clone()).max_w(px(380.)).max_h(px(560.)).into_any_element(),
-            Slot::Ready(_, Preview::Pdf(png, page, total)) => {
+            Slot::Ready(Preview::Image(path)) => img(path.clone()).max_w(px(380.)).max_h(px(560.)).into_any_element(),
+            Slot::Ready(Preview::Pdf(png, page, total)) => {
                 let nav = |id: &'static str, label: &'static str, delta: isize, cx: &mut Context<Self>| {
                     div()
                         .id(id)
@@ -351,8 +374,9 @@ impl SearchView {
                     })
                     .into_any_element()
             }
-            Slot::Ready(_, Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
-            Slot::Ready(_, Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
+            Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
+            Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
+            Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
         };
         let info = self.selected_found().map(|f| {
             let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -463,7 +487,11 @@ impl SearchView {
             .map(|(i, found)| {
                 let selected = self.selected == Some(i);
                 let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let parent = found.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                let parent = if found.snippet.is_empty() {
+                    found.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
+                } else {
+                    found.snippet.clone()
+                };
                 let size = if found.is_dir { String::new() } else { crate::fmt_size(found.size) };
                 let hover = t.hover_bg;
                 let cell = |w: Option<f32>| {
@@ -519,6 +547,10 @@ impl Render for SearchView {
             let on = self.kinds & kind.bit() != 0;
             kind_row = kind_row.child(self.chip(("kind", kind as usize), tx(kind.label()), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_kind(kind, cx))));
         }
+        kind_row = kind_row.child(self.chip("content", tx("문서 내용"), self.content).on_click(cx.listener(|this, _, _, cx| {
+            this.content = !this.content;
+            this.refresh(cx);
+        })));
 
         let mut drive_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(div().w(px(60.)).text_color(t.muted).child(tx("드라이브")));
         drive_row = drive_row.child(

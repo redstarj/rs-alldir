@@ -4,9 +4,14 @@
 use std::path::{Path, PathBuf};
 
 pub enum Preview {
-    Image,
+    /// 보여 줄 그림 파일. 원본이 아니라 표시 크기에 맞춘 축소본 임시 파일이다
+    /// (원본을 `img()`에 넣으면 gpui 자산 캐시에 원본이 그대로 쌓인다).
+    /// 축소할 수 없으면 원본 경로가 들어간다.
+    Image(PathBuf),
     /// 렌더링된 임시 PNG 경로, 현재 페이지(0부터), 전체 페이지 수
     Pdf(PathBuf, usize, usize),
+    /// 문서 구조 조각들 (제목·문단·목록·표·시트).
+    Doc(Vec<crate::docview::Block>),
     Text(String),
     None(String),
 }
@@ -26,7 +31,7 @@ pub fn ext_of(path: &Path) -> String {
 pub fn load_page(path: &Path, page: usize) -> Preview {
     let ext = ext_of(path);
     if IMAGE_EXTS.contains(&ext.as_str()) {
-        return Preview::Image;
+        return Preview::Image(scaled_image(path));
     }
     if ext == "pdf" {
         return match render_pdf(path, page) {
@@ -34,9 +39,10 @@ pub fn load_page(path: &Path, page: usize) -> Preview {
             Err(e) => Preview::None(e),
         };
     }
-    if let Some(document) = crate::docview::extract(path) {
+    if let Some(document) = crate::docview::extract_blocks(path) {
         return match document {
-            Ok(text) => Preview::Text(text),
+            Ok(blocks) if !blocks.is_empty() => Preview::Doc(blocks),
+            Ok(_) => Preview::None(crate::lang::tx("(글이 없는 문서)").into()),
             Err(why) => Preview::None(why),
         };
     }
@@ -70,9 +76,16 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Preview {
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if IMAGE_EXTS.contains(&ext.as_str()) {
+        // 원본 바이트를 그대로 쓰지 않고 축소본으로 만든다 (자산 누적 방지).
+        if let Ok(img) = image::load_from_memory(bytes) {
+            let tmp = temp_path(&format!("img-{:x}.png", bytes_hash(bytes)));
+            if img.thumbnail(PREVIEW_PX, PREVIEW_PX).save(&tmp).is_ok() {
+                return Preview::Image(tmp);
+            }
+        }
         let tmp = temp_path(&format!("img.{ext}"));
         if std::fs::write(&tmp, bytes).is_ok() {
-            return Preview::Pdf(tmp, 0, 1);
+            return Preview::Image(tmp);
         }
     }
     if TEXT_EXTS.contains(&ext.as_str()) || !bytes.contains(&0) {
@@ -159,4 +172,75 @@ fn render_pdf(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String
     let out = temp_path(&format!("pdf-{:x}-{idx}.png", path_hash(path)));
     img.save(&out).map_err(|e| tf!("임시 이미지 저장 실패: {e}"; e))?;
     Ok((out, total))
+}
+
+/// 미리보기 그림의 한 변 최대 크기. 표시 칸(최대 380×560)보다 조금 크게 둔다.
+const PREVIEW_PX: u32 = 640;
+
+fn bytes_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut hasher);
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 원본 그림을 축소본 임시 파일로 만든다. 이미 만든 것이 있으면 디코딩 없이 쓴다.
+/// 축소할 수 없으면 원본 경로를 돌려준다. 백그라운드에서 부른다.
+fn scaled_image(path: &Path) -> PathBuf {
+    let meta = std::fs::metadata(path).ok();
+    let modified = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let len = meta.map(|m| m.len()).unwrap_or(0);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    modified.hash(&mut hasher);
+    len.hash(&mut hasher);
+    let out = std::env::temp_dir()
+        .join("rs-alldir-gpui-preview")
+        .join(format!("{:x}.png", hasher.finish()));
+    if out.exists() {
+        return out;
+    }
+    let Ok(img) = image::open(path) else {
+        return path.to_path_buf();
+    };
+    if std::fs::create_dir_all(out.parent().unwrap()).is_err() {
+        return path.to_path_buf();
+    }
+    match img.thumbnail(PREVIEW_PX, PREVIEW_PX).save(&out) {
+        Ok(()) => out,
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+impl Preview {
+    /// `img()`에 넣은 파일 경로. 교체·닫을 때 자산 캐시에서 빼는 데 쓴다.
+    pub fn image_path(&self) -> Option<&Path> {
+        match self {
+            Preview::Image(path) | Preview::Pdf(path, _, _) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// 우리가 만든 임시 파일이면 지운다 (원본 파일은 건드리지 않는다).
+    pub fn remove_temp(&self) {
+        if let Some(path) = self.image_path() {
+            let temp = std::env::temp_dir();
+            let ours = path.starts_with(temp.join("rs-alldir-gpui-preview"))
+                || path.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    // PDF 임시 파일은 창끼리 나눠 쓰므로 지우지 않는다.
+                    n.starts_with(&format!("rs-alldir-gpui-{}-img", std::process::id()))
+                });
+            if ours {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }

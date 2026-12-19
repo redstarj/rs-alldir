@@ -69,6 +69,80 @@ use theme::Theme;
 use ui_panel::quick_places;
 
 static ARCHIVE_PW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `img(path)`로 넣은 그림을 gpui 자산 캐시에서 뺀다. 안 빼면 본 그림이 계속 쌓인다.
+pub(crate) fn release_image(cx: &mut gpui::App, path: &std::path::Path) {
+    cx.remove_asset::<ImgResourceLoader>(&Resource::Path(std::sync::Arc::from(path)));
+}
+
+/// 문서 구조 조각들을 그린다. 표·시트는 칸이 보이는 표 형태로, 제목은 크게.
+pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str) -> AnyElement {
+    fn table(rows: &[Vec<String>], t: &Theme, header: bool) -> AnyElement {
+        let shown = rows.len().min(200);
+        let mut out = div().flex().flex_col().border_1().border_color(t.border).rounded(px(4.)).overflow_hidden();
+        for (r, row) in rows.iter().take(shown).enumerate() {
+            let mut line = div().flex().flex_row();
+            if header && r == 0 {
+                line = line.bg(t.header_bg).font_weight(FontWeight::SEMIBOLD);
+            } else if r % 2 == 1 {
+                line = line.bg(t.hover_bg);
+            }
+            for cell in row.iter().take(12) {
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(48.))
+                        .px_1()
+                        .py(px(2.))
+                        .border_r_1()
+                        .border_color(t.border)
+                        .overflow_hidden()
+                        .child(cell.clone()),
+                );
+            }
+            out = out.child(line);
+        }
+        if rows.len() > shown {
+            out = out.child(div().px_1().text_color(t.muted).child(tf!("… 외 {}줄", rows.len() - shown)));
+        }
+        out.into_any_element()
+    }
+    let mut out = div().id(id).size_full().overflow_y_scroll().flex().flex_col().gap_1().text_sm();
+    for block in blocks.iter().take(500) {
+        out = match block {
+            docview::Block::Heading(level, text) => out.child(
+                div()
+                    .pt_2()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(match level {
+                        1 => 20.,
+                        2 => 17.,
+                        3 => 15.,
+                        _ => 13.5,
+                    }))
+                    .child(text.clone()),
+            ),
+            docview::Block::Para(text) => out.child(div().child(text.clone())),
+            docview::Block::Item(level, text) => out.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .pl(px(8. + *level as f32 * 14.))
+                    .child(div().text_color(t.muted).child("•"))
+                    .child(div().flex_1().min_w(px(0.)).child(text.clone())),
+            ),
+            docview::Block::Table(rows) => out.child(table(rows, t, true)),
+            docview::Block::Sheet(name, rows) => out
+                .child(div().pt_2().font_weight(FontWeight::BOLD).text_size(px(15.)).child(name.clone()))
+                .child(table(rows, t, true)),
+        };
+    }
+    if blocks.len() > 500 {
+        out = out.child(div().text_color(t.muted).child(tf!("… 외 {}개 조각", blocks.len() - 500)));
+    }
+    out.into_any_element()
+}
 #[derive(Clone)]
 struct Entry {
     name: String,
@@ -96,14 +170,21 @@ struct Panel {
     selected: HashSet<usize>,
     anchor: Option<usize>,
     scroll: UniformListScrollHandle,
-    /// 아이콘 보기의 스크롤. 칸마다의 자리도 여기서 읽는다.
-    grid_scroll: gpui::ScrollHandle,
+    /// 아이콘 보기에서 한 줄에 몇 칸인지와 칸 크기. 그릴 때 맞춘다.
+    /// (격자도 행 단위 uniform_list라 스크롤은 `scroll` 하나를 나눠 쓴다.)
+    grid_cols: usize,
+    grid_tile: (f32, f32),
+    /// 지금 격자로 그리는 중인지. 그릴 때 맞춘다.
+    grid_mode: bool,
+    /// 목록을 다시 읽을 때마다 는다. 선택 용량 캐시가 낡았는지 가른다.
+    generation: u64,
     /// 열 머리글로 고른 정렬. 비어 있으면 설정의 기본 정렬.
     sort: String,
 }
 
 /// `sort`는 "name"·"size"·"date"·"ext", 거꾸로면 뒤에 "_desc". 폴더는 늘 앞에 둔다.
 /// 탐색기처럼 이름을 비교한다: 대소문자를 무시하고, 숫자 덩어리는 크기로 비교한다(2 < 10).
+#[cfg(test)]
 pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
@@ -143,27 +224,93 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// 자연 정렬 키: 이름 하나에서 한 번만 만든다. 비교마다 소문자 변환·숫자 덩어리
+/// 할당을 하지 않기 위해서다. 순서는 [`natural_cmp`]와 같다.
+#[derive(Clone, PartialEq, Eq)]
+enum NameTok {
+    Ch(char),
+    /// 숫자 덩어리: (앞 0을 뗀 길이, 앞 0을 뗀 글자, 원래 길이)
+    Num(usize, String, usize),
+}
+
+impl PartialOrd for NameTok {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NameTok {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (NameTok::Ch(a), NameTok::Ch(b)) => a.cmp(b),
+            (NameTok::Num(al, at, ar), NameTok::Num(bl, bt, br)) => {
+                al.cmp(bl).then_with(|| at.cmp(bt)).then_with(|| ar.cmp(br))
+            }
+            // 숫자 덩어리는 '0'..='9' 자리에 있다.
+            (NameTok::Ch(c), NameTok::Num(..)) => {
+                if *c < '0' { Ordering::Less } else { Ordering::Greater }
+            }
+            (NameTok::Num(..), NameTok::Ch(c)) => {
+                if *c < '0' { Ordering::Greater } else { Ordering::Less }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct NameKey(Vec<NameTok>);
+
+pub(crate) fn name_key(name: &str) -> NameKey {
+    let mut toks = Vec::new();
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut run = String::from(c);
+            while let Some(&d) = chars.peek() {
+                if !d.is_ascii_digit() {
+                    break;
+                }
+                run.push(d);
+                chars.next();
+            }
+            let trimmed = run.trim_start_matches('0');
+            toks.push(NameTok::Num(trimmed.len(), trimmed.to_string(), run.len()));
+        } else {
+            toks.extend(c.to_lowercase().map(NameTok::Ch));
+        }
+    }
+    NameKey(toks)
+}
+
 fn sort_entries(entries: &mut [Entry], sort: &str) {
     let (key, desc) = match sort.strip_suffix("_desc") {
         Some(key) => (key, true),
         None => (sort, false),
     };
-    let ext = |name: &str| name.rsplit('.').next().unwrap_or("").to_lowercase();
-    entries.sort_by(|a, b| {
-        let dir_first = b.is_dir.cmp(&a.is_dir);
-        if dir_first != std::cmp::Ordering::Equal {
-            return dir_first;
-        }
-        let by_name = natural_cmp(&a.name, &b.name);
-        let order = match key {
-            "size" => a.size.cmp(&b.size),
-            "date" => a.modified.cmp(&b.modified),
-            "ext" => ext(&a.name).cmp(&ext(&b.name)),
-            _ => by_name,
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Primary {
+        Name(NameKey),
+        Size(u64),
+        Date(u64),
+        Ext(String),
+    }
+    // 거꾸로 정렬은 기준값만 뒤집고, 폴더 먼저·이름 순서는 그대로 둔다.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Directed {
+        Asc(Primary),
+        Desc(std::cmp::Reverse<Primary>),
+    }
+    entries.sort_by_cached_key(|e| {
+        let name = name_key(&e.name);
+        let primary = match key {
+            "size" => Primary::Size(e.size),
+            "date" => Primary::Date(e.modified),
+            "ext" => Primary::Ext(e.name.rsplit('.').next().unwrap_or("").to_lowercase()),
+            _ => Primary::Name(name.clone()),
         };
-        let order = if desc { order.reverse() } else { order };
-        // 같은 값끼리는 늘 이름 순서다.
-        order.then(by_name)
+        let directed = if desc { Directed::Desc(std::cmp::Reverse(primary)) } else { Directed::Asc(primary) };
+        (std::cmp::Reverse(e.is_dir), directed, name)
     });
 }
 
@@ -191,7 +338,10 @@ impl Panel {
             selected: HashSet::new(),
             anchor: None,
             scroll: UniformListScrollHandle::new(),
-            grid_scroll: gpui::ScrollHandle::new(),
+            grid_cols: 1,
+            grid_tile: (110., 114.),
+            grid_mode: false,
+            generation: 0,
             sort: String::new(),
         }
     }
@@ -219,24 +369,36 @@ impl Panel {
             None => self.path().display().to_string(),
         }
     }
-    /// 그 줄(칸)이 보이게 굴린다.
+    /// 그 줄(칸)이 보이게 굴린다. 격자에서는 칸이 든 행으로 굴린다.
     fn reveal(&self, i: usize) {
         let child = i + usize::from(self.has_parent());
-        self.scroll.scroll_to_item(child, ScrollStrategy::Nearest);
-        self.grid_scroll.scroll_to_item(child);
+        let item = if self.grid_mode { child / self.grid_cols.max(1) } else { child };
+        self.scroll.scroll_to_item(item, ScrollStrategy::Nearest);
     }
-    /// 아이콘 보기에서 위(`down`이 거짓)나 아래 줄의 가장 가까운 칸. 화면 자리를 아직 모르면 None.
+    /// 아이콘 보기에서 위(`down`이 거짓)나 아래 줄의 가장 가까운 칸.
     fn grid_neighbor(&self, i: usize, down: bool) -> Option<usize> {
+        let cols = self.grid_cols.max(1);
         let offset = usize::from(self.has_parent());
-        let here = self.grid_scroll.bounds_for_item(i + offset)?.origin;
-        let places: Vec<(f32, f32)> = (0..self.entries.len())
-            .map_while(|n| self.grid_scroll.bounds_for_item(n + offset))
-            .map(|b| (f32::from(b.origin.x), f32::from(b.origin.y)))
-            .collect();
-        Some(nearest_in_next_row(&places, (f32::from(here.x), f32::from(here.y)), down).unwrap_or(i))
+        let place = |n: usize| (((n + offset) % cols) as f32, ((n + offset) / cols) as f32);
+        let places: Vec<(f32, f32)> = (0..self.entries.len()).map(place).collect();
+        Some(nearest_in_next_row(&places, place(i), down).unwrap_or(i))
+    }
+    /// 다시 읽지 않고 지금 항목만 다시 정렬한다. 고른 항목·커서는 이름으로 따라간다.
+    fn resort(&mut self, sort: &str) {
+        if self.is_mypc() || network::is_server_path(self.path()) {
+            return;
+        }
+        let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
+        let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
+        let anchor = self.anchor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
+        sort_entries(&mut self.entries, sort);
+        self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
+        self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name));
+        self.anchor = anchor.and_then(|name| self.entries.iter().position(|e| e.name == name));
+        self.generation += 1;
     }
     fn reload(&mut self, show_hidden: bool, sort: &str) {
-        self.grid_scroll = gpui::ScrollHandle::new();
+        self.generation += 1;
         if self.is_mypc() {
             self.entries = mypc::items()
                 .into_iter()
@@ -316,10 +478,8 @@ impl Panel {
         let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| (i, e.name.clone())));
         let scroll = std::mem::replace(&mut self.scroll, UniformListScrollHandle::new());
-        let grid_scroll = std::mem::take(&mut self.grid_scroll);
         self.reload(show_hidden, sort);
         self.scroll = scroll;
-        self.grid_scroll = grid_scroll;
         self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
         if let Some((old, name)) = cursor {
             let last = self.entries.len().checked_sub(1);
@@ -507,11 +667,52 @@ pub(crate) fn watch_drag_out(app: WeakEntity<App>, paths: Vec<PathBuf>, cx: &mut
     .detach();
 }
 
+/// 끌어다 놓기 짐. 경로 목록은 그릴 때 만들지 않고, 실제로 끌기 시작할 때
+/// 한 번만 만든다 (줄마다 선택 전체를 복사하면 O(보이는 줄 × 고른 수)가 된다).
 #[derive(Clone)]
 struct DragPaths {
-    paths: Vec<PathBuf>,
     label: String,
+    inner: std::sync::Arc<DragInner>,
 }
+
+struct DragInner {
+    /// (패널, 항목 번호, 끌기 시작할 때 고른 항목이었는지). 비어 있으면 실을 것이 없다.
+    source: Option<(usize, usize, bool)>,
+    resolved: std::sync::Mutex<Option<Vec<PathBuf>>>,
+}
+
+impl DragPaths {
+    fn new(label: String, source: Option<(usize, usize, bool)>) -> DragPaths {
+        DragPaths { label, inner: std::sync::Arc::new(DragInner { source, resolved: std::sync::Mutex::new(None) }) }
+    }
+
+    fn empty() -> DragPaths {
+        DragPaths::new(String::new(), None)
+    }
+
+    /// 실을 경로. 처음 부를 때 한 번만 만들고 그 뒤로는 같은 것을 돌려준다.
+    fn paths(&self, app: &App) -> Vec<PathBuf> {
+        let mut slot = self.inner.resolved.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(paths) = &*slot {
+            return paths.clone();
+        }
+        let paths = match self.inner.source {
+            Some((panel, i, selected)) => match app.panels.get(panel) {
+                Some(p) if selected => p.selected_paths(),
+                Some(p) => p
+                    .entries
+                    .get(i)
+                    .map(|e| vec![p.path().join(&e.name)])
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        *slot = Some(paths.clone());
+        paths
+    }
+}
+
 impl Render for DragPaths {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         if self.label.is_empty() {
@@ -565,7 +766,17 @@ struct App {
     opened_by_press: bool,
     clipboard: Vec<PathBuf>,
     clipboard_cut: bool,
+    /// 잘라내기 붙여넣기가 성공하면 클립보드에서 지울 경로들.
+    pending_cut: Option<Vec<PathBuf>>,
     preview_cache: Option<(String, preview::Preview)>,
+    /// 늦게 끝난 옛 미리보기가 새것을 덮지 않게 하는 번호.
+    preview_ticket: u64,
+    /// 지금 백그라운드에서 읽는 중인 미리보기 열쇠.
+    preview_pending: Option<String>,
+    /// 자산 캐시에서 빼고 임시 파일을 지울 그림들. 그릴 때 비운다.
+    retired_images: Vec<PathBuf>,
+    /// 선택 용량 캐시: (패널, 목록 세대, 고른 수, 지문, 용량)
+    sel_bytes_cache: Option<(usize, u64, usize, u64, u64)>,
     preview_page: usize,
     input_mode: InputMode,
     input: input::TextInput,
@@ -582,6 +793,12 @@ struct App {
     tools_lines: Vec<String>,
     tools_scroll: gpui::ScrollHandle,
     tools_rx: Option<Receiver<tooljobs::Done>>,
+    /// 도구 작업 취소 표시. 새 작업마다 새로 만든다.
+    tools_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 지금 도는 폴더 크기 계산 수.
+    dir_size_running: usize,
+    /// 지금 도는 네트워크 작업 수 (버려진 기다림의 스레드 포함).
+    net_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 폴더 크기 캐시: 경로 → (크기, 본 때). 크기가 None이면 계산 중.
     dir_sizes: std::collections::HashMap<PathBuf, (Option<u64>, std::time::Instant)>,
     dir_size_tx: std::sync::mpsc::Sender<(PathBuf, u64)>,
@@ -603,9 +820,11 @@ struct App {
     hit_sort: (u8, bool),
     search_all: bool,
     search_kinds: u8,
+    /// 문서 내부 검색. 평소 꺼져 있고, 켤 때만 문서 내용을 읽는다.
+    search_content: bool,
     /// 마지막으로 찾은 말. 칸의 글이 그대로면 Enter는 고른 결과로 간다.
     search_query: String,
-    hit_scroll: gpui::ScrollHandle,
+    hit_scroll: UniformListScrollHandle,
     hit_preview: Option<(PathBuf, preview::Preview)>,
     hit_ticket: u64,
     indexing: indexing::Indexing,
@@ -685,12 +904,8 @@ impl App {
         let a = self.active;
         let next = toggled_sort(&self.panels[a].sort, key);
         self.panels[a].sort = next.clone();
-        let h = self.show_hidden();
-        if self.panels[a].archive_inner().is_none() && netjobs::is_remote(self.panels[a].path()) {
-            sort_entries(&mut self.panels[a].entries, &next);
-        } else {
-            self.panels[a].refresh(h, &next);
-        }
+        // 정렬만 바꾸는 것이므로 폴더를 다시 읽지 않는다 (먼 곳도 마찬가지).
+        self.panels[a].resort(&next);
         self.settings.sort = next;
         self.save_settings();
     }
@@ -898,17 +1113,18 @@ impl App {
         }
         if let Some(inner) = self.panels[panel].archive_inner().map(|x| x.to_string()) {
             let zip = self.panels[panel].path().clone();
-            if self.add_to_archive(paths, zip, inner, cut) && cut {
-                self.clipboard.clear();
-                let _ = clipboard::write(&clipboard::Files { paths: vec![], cut: false });
+            // 클립보드는 작업이 성공한 뒤에 비운다 (poll_job).
+            let pending = cut.then(|| paths.clone());
+            if self.add_to_archive(paths, zip, inner, cut) {
+                self.pending_cut = pending;
             }
             return;
         }
         let dest = self.panels[panel].path().clone();
-        // 잘라낸 것은 한 번만 옮긴다. 시작하지 못했으면 그대로 둬 다시 붙일 수 있게 한다.
-        if self.transfer(paths, dest, cut) && cut {
-            self.clipboard.clear();
-            let _ = clipboard::write(&clipboard::Files { paths: vec![], cut: false });
+        // 잘라낸 것은 한 번만 옮긴다. 시작하지 못했거나 실패하면 그대로 둬 다시 붙일 수 있게 한다.
+        let pending = cut.then(|| paths.clone());
+        if self.transfer(paths, dest, cut) {
+            self.pending_cut = pending;
         }
     }
 
@@ -970,7 +1186,7 @@ impl App {
                     self.search_hits = hits;
                     self.sort_hits();
                     self.search_sel = None;
-                    self.hit_preview = None;
+                    self.clear_hit_preview();
                     if !self.search_hits.is_empty() {
                         self.select_hit(0, cx);
                     }
@@ -1023,7 +1239,7 @@ impl App {
                 cx.notify();
             }
         }
-        if self.quit_requested && !jobs::BUSY.load(Ordering::SeqCst) {
+        if self.quit_requested && !jobs::BUSY.load(Ordering::SeqCst) && !update::INSTALLING.load(Ordering::SeqCst) {
             // 저장하지 않은 편집 창이 있으면 끝내지 않고 그 창에 묻는다.
             if editor_window::hold_quit(cx) {
                 self.quit_requested = false;
@@ -1146,7 +1362,7 @@ impl App {
         self.context_menu = None;
         self.search_hits.clear();
         self.search_sel = None;
-        self.hit_preview = None;
+        self.clear_hit_preview();
         self.search_query = String::from("\u{1}");
         self.start_input(InputMode::Search, "");
     }
@@ -1155,14 +1371,14 @@ impl App {
     fn sort_hits(&mut self) {
         // 이름·폴더 키는 항목마다 한 번만 만든다 (비교마다 소문자 변환 금지).
         let (col, asc) = self.hit_sort;
-        let mut decorated: Vec<((String, String), search::SearchHit)> = std::mem::take(&mut self.search_hits)
+        let mut decorated: Vec<((NameKey, NameKey), search::SearchHit)> = std::mem::take(&mut self.search_hits)
             .into_iter()
             .map(|h| {
-                let name = h.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let name = h.path.file_name().map(|n| name_key(&n.to_string_lossy())).unwrap_or_else(|| name_key(""));
                 let dir = if col == 3 {
-                    h.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+                    h.path.parent().map(|p| name_key(&p.to_string_lossy())).unwrap_or_else(|| name_key(""))
                 } else {
-                    String::new()
+                    name_key("")
                 };
                 ((dir, name), h)
             })
@@ -1171,8 +1387,8 @@ impl App {
             let o = match col {
                 1 => a.1.size.cmp(&b.1.size),
                 2 => a.1.secs.cmp(&b.1.secs),
-                3 => crate::natural_cmp(&a.0 .0, &b.0 .0).then_with(|| crate::natural_cmp(&a.0 .1, &b.0 .1)),
-                _ => crate::natural_cmp(&a.0 .1, &b.0 .1),
+                3 => a.0 .0.cmp(&b.0 .0).then_with(|| a.0 .1.cmp(&b.0 .1)),
+                _ => a.0 .1.cmp(&b.0 .1),
             };
             if asc { o } else { o.reverse() }
         });
@@ -1197,7 +1413,7 @@ impl App {
         self.cancel_input();
         self.search_hits.clear();
         self.search_sel = None;
-        self.hit_preview = None;
+        self.clear_hit_preview();
         self.search_query.clear();
     }
 
@@ -1212,10 +1428,11 @@ impl App {
         let ticket = self.search_ticket;
         self.search_busy = false;
         let kinds = self.search_kinds;
-        if text.is_empty() && kinds == 0 {
+        let content = self.search_content;
+        if text.is_empty() && (kinds == 0 || content) {
             self.search_hits.clear();
             self.search_sel = None;
-            self.hit_preview = None;
+            self.clear_hit_preview();
             return;
         }
         if self.search_all {
@@ -1230,8 +1447,20 @@ impl App {
                 let found = cx
                     .background_executor()
                     .spawn(async move {
-                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                        indexing::search_in(&index, &text, kinds, &[], 300)
+                        if content {
+                            // 후보만 색인에서 모으고, 읽기는 잠금을 놓고 한다.
+                            let candidates = {
+                                let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                                indexing::content_candidates(&index, 5_000)
+                            };
+                            search::search_contents_in(candidates, &text, 300)
+                        } else {
+                            let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                            indexing::search_in(&index, &text, kinds, &[], 300)
+                                .into_iter()
+                                .map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs, snippet: String::new() })
+                                .collect()
+                        }
                     })
                     .await;
                 let _ = this.update(cx, |this: &mut App, cx| {
@@ -1239,10 +1468,10 @@ impl App {
                         return;
                     }
                     this.search_busy = false;
-                    this.search_hits = found.into_iter().map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs }).collect();
+                    this.search_hits = found;
                     this.sort_hits();
                     this.search_sel = None;
-                    this.hit_preview = None;
+                    this.clear_hit_preview();
                     if !this.search_hits.is_empty() {
                         this.select_hit(0, cx);
                     }
@@ -1265,7 +1494,11 @@ impl App {
             self.search_busy = true;
             let (sender, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let hits = search::search_walk_kinds(&[here], &text, kinds, 500);
+                let hits = if content {
+                    search::search_contents_walk(&[here], &text, 500)
+                } else {
+                    search::search_walk_kinds(&[here], &text, kinds, 500)
+                };
                 let _ = sender.send((ticket, text, hits));
             });
             self.search_rx = Some(rx);
@@ -1273,24 +1506,33 @@ impl App {
     }
 
     /// 위 검색 결과 한 줄을 고른다. 이동하지 않고 미리보기만 바꾼다.
+    /// 검색 미리보기를 비우고, 보던 그림은 자산 캐시에서 빼도록 줄 세운다.
+    fn clear_hit_preview(&mut self) {
+        if let Some((_, preview)) = self.hit_preview.take() {
+            if let Some(path) = preview.image_path() {
+                self.retired_images.push(path.to_path_buf());
+            }
+            preview.remove_temp();
+        }
+    }
+
     fn select_hit(&mut self, i: usize, cx: &mut Context<Self>) {
         self.search_sel = Some(i);
         self.hit_ticket += 1;
-        self.hit_preview = None;
+        self.clear_hit_preview();
         let Some(hit) = self.search_hits.get(i).filter(|h| !h.is_dir) else { return };
         let path = hit.path.clone();
-        if thumbs::is_image(&path) {
-            self.hit_preview = Some((path, preview::Preview::Image));
-            return;
-        }
         let ticket = self.hit_ticket;
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, 0) }).await;
             let _ = this.update(cx, |this: &mut App, cx| {
                 if this.hit_ticket == ticket {
+                    this.clear_hit_preview();
                     this.hit_preview = Some((path, loaded));
                     cx.notify();
+                } else {
+                    loaded.remove_temp();
                 }
             });
         })
@@ -1299,7 +1541,7 @@ impl App {
 
     /// 방향키로 고른 줄이 보이게 결과 목록을 굴린다.
     fn scroll_hit_into_view(&self, i: usize) {
-        self.hit_scroll.scroll_to_item(i);
+        self.hit_scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
     /// 고른 결과의 폴더로 가서 그 파일을 고른다.
@@ -1314,7 +1556,7 @@ impl App {
             self.search_open = false;
             self.search_hits.clear();
             self.search_sel = None;
-            self.hit_preview = None;
+            self.clear_hit_preview();
             return;
         }
         self.panels[a].go(target, None, h, &s);
@@ -1329,7 +1571,7 @@ impl App {
         self.search_open = false;
         self.search_hits.clear();
         self.search_sel = None;
-        self.hit_preview = None;
+        self.clear_hit_preview();
     }
 
     fn open_search_window(&mut self, cx: &mut Context<Self>) {
@@ -1415,7 +1657,9 @@ impl App {
             "net_map_keep" => self.net_map(true),
             "net_unmap" => self.net_unmap(),
             "quit" => {
-                if jobs::BUSY.load(Ordering::SeqCst) {
+                if update::INSTALLING.load(Ordering::SeqCst) {
+                    self.status = tx("업데이트 설치가 끝난 뒤에 끝낼 수 있습니다").into();
+                } else if jobs::BUSY.load(Ordering::SeqCst) {
                     self.status = tx("파일 작업이 끝난 뒤에 끝낼 수 있습니다").into();
                 } else if !editor_window::hold_quit(cx) {
                     self.stop_tray();
@@ -2232,11 +2476,17 @@ impl App {
         }
         let child = p.cursor.map(|i| i + usize::from(p.has_parent()));
         let at = if grid {
-            let shift = p.grid_scroll.offset().y;
-            let area = p.grid_scroll.bounds();
+            let base = p.scroll.0.borrow().base_handle.clone();
+            let area = base.bounds();
+            let (tile_w, tile_h) = p.grid_tile;
+            let cols = p.grid_cols.max(1);
             child
-                .and_then(|c| p.grid_scroll.bounds_for_item(c))
-                .map(|b| point(b.origin.x + px(20.), b.origin.y + shift + px(20.)))
+                .map(|c| {
+                    point(
+                        area.origin.x + px((c % cols) as f32 * tile_w + 20.),
+                        (area.top() + base.offset().y + px((c / cols) as f32 * tile_h + 20.)).clamp(area.top(), area.bottom()),
+                    )
+                })
                 .unwrap_or_else(|| point(area.origin.x + px(20.), area.origin.y + px(20.)))
         } else {
             let base = p.scroll.0.borrow().base_handle.clone();
@@ -2538,6 +2788,67 @@ impl App {
 impl App {
     /// 가운데에 뜨는 검색 오버레이: 칸, 범위·종류 칩, 결과 목록, 오른쪽 미리보기.
     /// 뒤 화면을 밀지 않고 덮는다. 위·아래로 고르고 Enter로 이동, Esc로 닫는다.
+    /// 검색 오버레이의 결과 줄들 (보이는 범위만).
+    fn hit_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        const W_SIZE: f32 = 78.;
+        const W_DATE: f32 = 132.;
+        let t = self.theme.clone();
+        range
+            .filter_map(|i| {
+                let hit = self.search_hits.get(i)?;
+                let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = if hit.snippet.is_empty() {
+                    hit.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
+                } else {
+                    hit.snippet.clone()
+                };
+                let selected = self.search_sel == Some(i);
+                let sub = if selected { t.selected_text } else { t.muted };
+                let size = if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) };
+                let date = fmt_date(hit.secs);
+                let icon = if hit.is_dir { "📁" } else { "📄" };
+                Some(
+                    div()
+                        .id(("hit", i))
+                        .h(px(44.))
+                        .px_3()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                        .hover(|s| s.bg(if selected { t.selected_bg } else { t.hover_bg }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                if event.click_count >= 2 {
+                                    this.go_to_hit(i);
+                                    this.cancel_input();
+                                } else {
+                                    this.select_hit(i, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().flex_none().w(px(18.)).child(icon))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(div().h(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(sub).child(folder)),
+                        )
+                        .child(div().flex_none().w(px(W_SIZE)).text_right().text_size(px(12.5)).text_color(sub).child(size))
+                        .child(div().flex_none().w(px(W_DATE)).text_size(px(12.5)).text_color(sub).child(date))
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     fn search_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.search_open {
             return None;
@@ -2583,55 +2894,12 @@ impl App {
         // 열 너비: 이름은 늘어나고 나머지는 고정이다. 머리와 줄이 같은 값을 써서 어긋나지 않는다.
         const W_SIZE: f32 = 78.;
         const W_DATE: f32 = 132.;
-        let rows: Vec<AnyElement> = self
-            .search_hits
-            .iter()
-            .enumerate()
-            .take(500)
-            .map(|(i, hit)| {
-                let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let folder = hit.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                let selected = self.search_sel == Some(i);
-                let sub = if selected { t.selected_text } else { t.muted };
-                div()
-                    .id(("hit", i))
-                    .h(px(44.))
-                    .px_3()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
-                    .hover(|s| s.bg(if selected { t.selected_bg } else { t.hover_bg }))
-                    // 한 번 누르면 고르기(미리보기), 두 번 누르면 그 위치로 간다.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            if event.click_count >= 2 {
-                                this.go_to_hit(i);
-                                this.cancel_input();
-                            } else {
-                                this.select_hit(i, cx);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(div().flex_none().w(px(18.)).child(if hit.is_dir { "📁" } else { "📄" }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .child(div().h(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                            .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(sub).child(folder)),
-                    )
-                    .child(div().flex_none().w(px(W_SIZE)).text_right().text_size(px(12.5)).text_color(sub).child(if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) }))
-                    .child(div().flex_none().w(px(W_DATE)).text_size(px(12.5)).text_color(sub).child(fmt_date(hit.secs)))
-                    .into_any_element()
-            })
-            .collect();
+        // 보이는 줄만 만든다 (결과가 500개여도 마찬가지다).
+        let hit_count = self.search_hits.len().min(500);
+        let rows = uniform_list("searchresults", hit_count, cx.processor(|this: &mut App, range: Range<usize>, _, cx| this.hit_rows(range, cx)))
+            .track_scroll(&self.hit_scroll)
+            .flex_1()
+            .min_h(px(0.));
         let head = |col: u8, label: &'static str, w: Option<f32>, right: bool| {
             let arrow = if self.hit_sort.0 == col { if self.hit_sort.1 { " ▲" } else { " ▼" } } else { "" };
             let d = div()
@@ -2692,8 +2960,9 @@ impl App {
                 (None, _) => div().text_color(t.muted).child(tx("결과를 고르면 여기에 미리보기가 보입니다")).into_any_element(),
                 (Some(h), None) if h.is_dir => div().text_color(t.muted).child(tx("폴더입니다")).into_any_element(),
                 (Some(_), None) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
-                (_, Some((path, preview::Preview::Image))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
+                (_, Some((_, preview::Preview::Image(path)))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
                 (_, Some((_, preview::Preview::Pdf(png, _, _)))) => img(png.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
+                (_, Some((_, preview::Preview::Doc(blocks)))) => doc_element(blocks, &t, "hitpreviewdoc"),
                 (_, Some((_, preview::Preview::Text(text)))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
                 (_, Some((_, preview::Preview::None(msg)))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
             };
@@ -2766,7 +3035,21 @@ impl App {
                     .border_color(t.selected_bg)
                     .child(input_line(&self.input, &t)),
             )
-            .child(div().flex().flex_row().items_center().gap_1().flex_wrap().child(div().text_color(t.muted).pr_1().child(tx("종류"))).children(kind_chips))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(div().text_color(t.muted).pr_1().child(tx("종류")))
+                    .children(kind_chips)
+                    .child(chip(("scontent", 0), tx("문서 내용").to_string(), self.search_content).on_click(cx.listener(|this, _, _, cx| {
+                        this.search_content = !this.search_content;
+                        this.run_search(cx);
+                        cx.notify();
+                    }))),
+            )
             .child(
                 div()
                     .flex_none()
@@ -2792,7 +3075,7 @@ impl App {
                             .flex()
                             .flex_col()
                             .child(table_head)
-                            .child(div().id("searchresults").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.hit_scroll).flex().flex_col().children(rows)),
+                            .child(rows),
                     )
                     .child(pane),
             )
@@ -2828,10 +3111,6 @@ impl App {
 impl App {
     /// 목록 위쪽 가장자리의 창 좌표와 스크롤 양. 없으면 아직 그리지 않은 것이다.
     fn list_geometry(&self, idx: usize) -> (Pixels, Pixels) {
-        // 아이콘 보기의 칸 자리는 창 좌표(스크롤 전)라 위쪽 기준이 0이다.
-        if self.settings.is_grid() {
-            return (px(0.), self.panels[idx].grid_scroll.offset().y);
-        }
         let base = self.panels[idx].scroll.0.borrow().base_handle.clone();
         (base.bounds().top(), base.offset().y)
     }
@@ -2871,13 +3150,24 @@ impl App {
         let panel = &mut self.panels[band.panel];
         let offset = usize::from(panel.has_parent());
         if grid {
+            // 칸 자리는 열 수×칸 크기로 계산한다. 네모에 닿는 행·열만 훑는다.
             let (x0, x1) = if band.start.x < position.x { (band.start.x, position.x) } else { (position.x, band.start.x) };
+            let base = panel.scroll.0.borrow().base_handle.clone();
+            let left = f32::from(base.bounds().left());
+            let (tile_w, tile_h) = panel.grid_tile;
+            let cols = panel.grid_cols.max(1);
+            let col0 = (((f32::from(x0) - left) / tile_w).floor() as isize).max(0) as usize;
+            let col1 = (((f32::from(x1) - left) / tile_w).floor() as isize).max(0) as usize;
+            let row0 = (f32::from(y0).max(0.) / tile_h).floor() as usize;
+            let row1 = (f32::from(y1).max(0.) / tile_h).floor() as usize;
             panel.selected = band.base;
-            for n in 0..panel.entries.len() {
-                let Some(b) = panel.grid_scroll.bounds_for_item(n + offset) else { break };
-                if b.left() < x1 && b.right() > x0 && b.top() < y1 && b.bottom() > y0 {
-                    panel.selected.insert(n);
-                    panel.cursor = Some(n);
+            for row in row0..=row1 {
+                for col in col0..=col1.min(cols - 1) {
+                    let child = row * cols + col;
+                    if child >= offset && child - offset < panel.entries.len() {
+                        panel.selected.insert(child - offset);
+                        panel.cursor = Some(child - offset);
+                    }
                 }
             }
             return;
@@ -2918,6 +3208,10 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 보지 않게 된 그림은 자산 캐시에서 뺀다 (원본·축소본 누적 방지).
+        for path in std::mem::take(&mut self.retired_images) {
+            release_image(cx, &path);
+        }
         self.prepare_shell_menu();
         let t = self.theme.clone();
 
@@ -3168,25 +3462,69 @@ impl Render for App {
                     } else {
                         format!("{}:{}", self.panels[a].path().join(&e.name).display(), self.preview_page)
                     };
-                    let need_load = self.preview_cache.as_ref().map(|(k, _)| k != &key).unwrap_or(true);
-                    if need_load {
-                        let loaded = if let Some(inner) = self.panels[a].archive_inner().map(|s| s.to_string()) {
-                            let inner_path = if inner.is_empty() { e.name.clone() } else { format!("{inner}/{}", e.name) };
-                            match archive::read_pw(self.panels[a].path(), &inner_path, 8 * 1024 * 1024, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref()) {
-                                Ok(bytes) => preview::from_bytes(&e.name, &bytes),
-                                Err(err) => preview::Preview::None(err),
-                            }
-                        } else {
-                            preview::load_page(&self.panels[a].path().join(&e.name), self.preview_page)
-                        };
-                        self.preview_cache = Some((key, loaded));
+                    // 렌더 중에는 읽지 않는다. 백그라운드에서 읽고 티켓으로 낡은 결과를 버린다.
+                    let ready = self.preview_cache.as_ref().is_some_and(|(k, _)| k == &key);
+                    if !ready && self.preview_pending.as_deref() != Some(key.as_str()) {
+                        self.preview_ticket += 1;
+                        let ticket = self.preview_ticket;
+                        self.preview_pending = Some(key.clone());
+                        let inner = self.panels[a].archive_inner().map(|x| x.to_string());
+                        let base = self.panels[a].path().clone();
+                        let (name, page) = (e.name.clone(), self.preview_page);
+                        cx.spawn(async move |this, cx| {
+                            let loaded = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    if let Some(inner) = inner {
+                                        let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
+                                        match archive::read_pw(&base, &inner_path, 8 * 1024 * 1024, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref()) {
+                                            Ok(bytes) => preview::from_bytes(&name, &bytes),
+                                            Err(err) => preview::Preview::None(err),
+                                        }
+                                    } else {
+                                        preview::load_page(&base.join(&name), page)
+                                    }
+                                })
+                                .await;
+                            let _ = this.update(cx, |this: &mut App, cx| {
+                                if this.preview_ticket == ticket {
+                                    this.preview_pending = None;
+                                    if let Some((_, old)) = this.preview_cache.take() {
+                                        if let Some(path) = old.image_path() {
+                                            this.retired_images.push(path.to_path_buf());
+                                        }
+                                        old.remove_temp();
+                                    }
+                                    this.preview_cache = Some((key, loaded));
+                                    cx.notify();
+                                } else {
+                                    loaded.remove_temp();
+                                }
+                            });
+                        })
+                        .detach();
                     }
+                    if !ready {
+                        div().text_color(t.muted).child(tx("읽는 중…")).into_any_element()
+                    } else {
                     match &self.preview_cache.as_ref().unwrap().1 {
-                        preview::Preview::Image => {
-                            let path = self.panels[a].path().join(&e.name);
+                        preview::Preview::Image(path) => {
+                            let path = path.clone();
+                            // 비교 그림은 선택 항목에서 바로 찾고 축소본 썸네일로 보인다.
                             let second = if self.settings.compare_preview {
-                                self.panels[a].selected_paths().into_iter().find(|p| p != &path && thumbs::is_image(p))
-                            } else { None };
+                                let panel = &self.panels[a];
+                                let cursor = panel.cursor;
+                                let found = panel
+                                    .selected
+                                    .iter()
+                                    .filter(|&&i| Some(i) != cursor)
+                                    .filter_map(|&i| panel.entries.get(i))
+                                    .find(|other| !other.is_dir && thumbs::is_image(std::path::Path::new(&other.name)))
+                                    .map(|other| (panel.path().join(&other.name), other.modified, other.size));
+                                found.and_then(|(p, m, size)| self.thumb_path(&p, m, size, 320, cx))
+                            } else {
+                                None
+                            };
                             match second {
                                 Some(other) => div().flex().flex_row().gap_1()
                                     .child(img(path).max_w(px(160.)).max_h(px(480.)))
@@ -3235,6 +3573,7 @@ impl Render for App {
                                 )
                             })
                             .into_any_element(),
+                        preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
                         preview::Preview::Text(text) => div()
                             .id("previewtext")
                             .overflow_y_scroll()
@@ -3244,6 +3583,7 @@ impl Render for App {
                         preview::Preview::None(msg) => {
                             div().text_color(t.muted).child(msg.clone()).into_any_element()
                         }
+                    }
                     }
                 }
                 Some(e) => div()
@@ -3495,8 +3835,18 @@ impl Render for App {
                     d.child(div().text_color(t.danger).child(tx("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)")))
                 })
                 .when(selected > 0, |d| {
+                    // 선택이 그대로면 용량을 다시 합산하지 않는다.
                     let panel = &self.panels[self.active];
-                    let bytes: u64 = panel.selected.iter().filter_map(|&i| panel.entries.get(i)).filter(|e| !e.is_dir).map(|e| e.size).sum();
+                    let fingerprint = panel.selected.iter().fold(0u64, |acc, &i| acc ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23));
+                    let key = (self.active, panel.generation, selected, fingerprint);
+                    let bytes = match self.sel_bytes_cache {
+                        Some((a, g, n, f, bytes)) if (a, g, n, f) == key => bytes,
+                        _ => {
+                            let bytes: u64 = panel.selected.iter().filter_map(|&i| panel.entries.get(i)).filter(|e| !e.is_dir).map(|e| e.size).sum();
+                            self.sel_bytes_cache = Some((key.0, key.1, key.2, key.3, bytes));
+                            bytes
+                        }
+                    };
                     d.child(div().child(tf!("선택 {}개 · {}", selected, fmt_size(bytes))))
                 })
                 .when_some(self.free.1, |d, free| d.child(div().text_color(t.muted).child(tf!("남은 공간 {}", fmt_size(free)))))
@@ -3698,8 +4048,8 @@ fn main() {
                             return false;
                         }
                     }
-                    // 파일 작업 중에는 끝내지 않는다.
-                    if jobs::BUSY.load(Ordering::SeqCst) || editor_window::hold_quit(_cx) {
+                    // 파일 작업·업데이트 설치 중에는 끝내지 않는다.
+                    if jobs::BUSY.load(Ordering::SeqCst) || update::INSTALLING.load(Ordering::SeqCst) || editor_window::hold_quit(_cx) {
                         return false;
                     }
                     // 편집 창이 남아 있으면 앱이 안 끝나므로 함께 끝낸다.
@@ -3748,6 +4098,11 @@ fn main() {
                         opened_by_press: false,
                         clipboard: vec![],
                         clipboard_cut: false,
+                        pending_cut: None,
+                        preview_ticket: 0,
+                        preview_pending: None,
+                        retired_images: Vec::new(),
+                        sel_bytes_cache: None,
                         preview_cache: None,
                         preview_page: 0,
                         input_mode: InputMode::None,
@@ -3760,6 +4115,9 @@ fn main() {
                         tools_title: String::new(),
                         tools_lines: Vec::new(),
                         tools_scroll: gpui::ScrollHandle::new(),
+                        tools_cancel: Default::default(),
+                        dir_size_running: 0,
+                        net_inflight: Default::default(),
                         tools_rx: None,
                         dir_sizes: std::collections::HashMap::new(),
                         dir_size_tx,
@@ -3775,9 +4133,10 @@ fn main() {
                         search_open: false,
                         hit_sort: (0, true),
                         search_all: false,
+                        search_content: false,
                         search_kinds: 0,
                         search_query: String::new(),
-                        hit_scroll: gpui::ScrollHandle::new(),
+                        hit_scroll: UniformListScrollHandle::new(),
                         hit_preview: None,
                         hit_ticket: 0,
                         indexing: indexing::Indexing::new_background(
@@ -3922,6 +4281,15 @@ mod sort_tests {
         let mut v = vec!["10월", "1월", "2월", "11월", "9월", "a10", "A2", "file01", "file1"];
         v.sort_by(|a, b| crate::natural_cmp(a, b));
         assert_eq!(v, ["1월", "2월", "9월", "10월", "11월", "A2", "a10", "file1", "file01"]);
+        // 장식 키도 같은 순서다.
+        let mut by_key = v.clone();
+        by_key.sort_by_cached_key(|n| crate::name_key(n));
+        assert_eq!(by_key, v);
+        for a in ["a1", "A02", " 3", "-2", "file.10", "Ä2"] {
+            for b in ["a2", "a10", " 10", "-10", "file.2", "ä10"] {
+                assert_eq!(crate::name_key(a).cmp(&crate::name_key(b)), crate::natural_cmp(a, b), "{a} vs {b}");
+            }
+        }
     }
 
     fn names(sort: &str) -> Vec<String> {

@@ -9,7 +9,13 @@ pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
     Duplicates(PathBuf, Vec<tools::DupGroup>, usize),
     Compared(PathBuf, PathBuf, tools::CompareReport),
+    Cancelled,
 }
+
+/// 폴더 크기 캐시에 남기는 가장 많은 수.
+const DIR_SIZE_CACHE_MAX: usize = 512;
+/// 도구 창에 한 번에 그리는 줄 수 상한.
+const TOOLS_LINES_MAX: usize = 1000;
 
 /// 폴더 크기 캐시가 낡았다고 보는 시간.
 const DIR_SIZE_TTL: Duration = Duration::from_secs(120);
@@ -100,8 +106,24 @@ impl App {
     fn poll_dir_sizes(&mut self) -> bool {
         let mut changed = false;
         while let Ok((path, size)) = self.dir_size_rx.try_recv() {
+            self.dir_size_running = self.dir_size_running.saturating_sub(1);
             self.dir_sizes.insert(path, (Some(size), Instant::now()));
             changed = true;
+        }
+        // 캐시가 한없이 자라지 않게 오래된 완료 항목부터 버린다.
+        while self.dir_sizes.len() > DIR_SIZE_CACHE_MAX {
+            let oldest = self
+                .dir_sizes
+                .iter()
+                .filter(|(_, (size, _))| size.is_some())
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(path, _)| path.clone());
+            match oldest {
+                Some(path) => {
+                    self.dir_sizes.remove(&path);
+                }
+                None => break,
+            }
         }
         changed
     }
@@ -113,10 +135,10 @@ impl App {
                 return size.map(fmt_size).unwrap_or_else(|| "…".into());
             }
         }
-        let running = self.dir_sizes.values().filter(|(size, _)| size.is_none()).count();
-        if running >= DIR_SIZE_JOBS {
+        if self.dir_size_running >= DIR_SIZE_JOBS {
             return "…".into();
         }
+        self.dir_size_running += 1;
         self.dir_sizes.insert(path.clone(), (None, Instant::now()));
         let tx = self.dir_size_tx.clone();
         let target = path.clone();
@@ -127,17 +149,40 @@ impl App {
         "…".into()
     }
 
-    fn start_tools(&mut self, job: impl FnOnce() -> Done + Send + 'static, label: String) {
+    /// 도구 작업이 이미 돌고 있으면 true이고 까닭을 상태 줄에 적는다.
+    fn tools_busy(&mut self) -> bool {
+        if self.tools_rx.is_some() {
+            self.status = tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn start_tools(&mut self, job: impl FnOnce(&std::sync::atomic::AtomicBool) -> Done + Send + 'static, label: String) {
+        if self.tools_busy() {
+            return;
+        }
+        self.tools_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = self.tools_cancel.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            let _ = tx.send(job(&cancel));
         });
         self.tools_rx = Some(rx);
         self.status = label;
     }
 
+    pub(crate) fn cancel_tools(&mut self) {
+        self.tools_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.status = tx("도구 작업 취소 중…").into();
+    }
+
     /// 지금 패널의 목록을 CSV/TXT/HTML 파일로 같은 폴더에 쓴다.
     pub(crate) fn export_list(&mut self, format: &str) {
+        if self.tools_busy() {
+            return;
+        }
         let a = self.active;
         let panel = &self.panels[a];
         if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
@@ -181,7 +226,7 @@ impl App {
         let dest = fs_ops::unique_dest(panel.path(), &tf!("{stem}-목록.{format}"; stem, format));
         let shown = dest.clone();
         self.start_tools(
-            move || {
+            move |_| {
                 let result = std::fs::write(&dest, text).map_err(|e| e.to_string());
                 Done::Exported(dest, result)
             },
@@ -191,6 +236,9 @@ impl App {
     }
 
     pub(crate) fn find_duplicates(&mut self) {
+        if self.tools_busy() {
+            return;
+        }
         let panel = &self.panels[self.active];
         if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
             self.status = tx("이 위치에서는 중복 파일을 찾을 수 없습니다").into();
@@ -202,15 +250,18 @@ impl App {
         self.tools_open = true;
         let label = tx("중복 파일 찾는 중… (크기 → 해시)").into();
         self.start_tools(
-            move || {
-                let (groups, scanned) = tools::find_duplicates(&root);
-                Done::Duplicates(root, groups, scanned)
+            move |cancel| match tools::find_duplicates_cancel(&root, cancel) {
+                Some((groups, scanned)) => Done::Duplicates(root, groups, scanned),
+                None => Done::Cancelled,
             },
             label,
         );
     }
 
     pub(crate) fn compare_folders(&mut self) {
+        if self.tools_busy() {
+            return;
+        }
         if self.panels.len() < 2 {
             self.status = tx("비교할 반대 패널이 없습니다").into();
             return;
@@ -230,9 +281,9 @@ impl App {
         self.tools_open = true;
         let label = tx("폴더 비교 중…").into();
         self.start_tools(
-            move || {
-                let report = tools::compare_dirs(&left, &right);
-                Done::Compared(left, right, report)
+            move |cancel| match tools::compare_dirs_cancel(&left, &right, cancel) {
+                Some(report) => Done::Compared(left, right, report),
+                None => Done::Cancelled,
             },
             label,
         );
@@ -240,6 +291,10 @@ impl App {
 
     fn apply_tools(&mut self, done: Done) {
         match done {
+            Done::Cancelled => {
+                self.status = tx("도구 작업을 취소했습니다").into();
+                self.tools_lines = vec![tx("취소했습니다").into()];
+            }
             Done::Exported(path, Ok(())) => {
                 self.status = tf!("목록 내보내기 완료: {}", path.display());
                 self.refresh_all();
@@ -536,10 +591,22 @@ impl App {
         let lines: Vec<AnyElement> = if self.tools_lines.is_empty() {
             vec![div().text_color(t.muted).child(tx("결과가 여기에 보입니다")).into_any_element()]
         } else {
-            self.tools_lines
+            // 결과가 수만 줄이어도 보이는 만큼만 만든다.
+            let mut shown: Vec<AnyElement> = self
+                .tools_lines
                 .iter()
+                .take(TOOLS_LINES_MAX)
                 .map(|line| div().whitespace_nowrap().child(line.clone()).into_any_element())
-                .collect()
+                .collect();
+            if self.tools_lines.len() > TOOLS_LINES_MAX {
+                shown.push(
+                    div()
+                        .text_color(t.muted)
+                        .child(tf!("… 외 {}줄 (표시 상한)", self.tools_lines.len() - TOOLS_LINES_MAX))
+                        .into_any_element(),
+                );
+            }
+            shown
         };
 
         let panel = div()
@@ -568,6 +635,12 @@ impl App {
                     } else {
                         self.tools_title.clone()
                     }))
+                    .when(self.tools_rx.is_some(), |d| {
+                        d.child(ui_panel::small_button(&t, "tools_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_tools();
+                            cx.notify();
+                        })))
+                    })
                     .child(ui_panel::small_button(&t, "tools_close").child(tx("닫기")).on_click(cx.listener(|this, _, _, cx| {
                         this.tools_open = false;
                         cx.notify();

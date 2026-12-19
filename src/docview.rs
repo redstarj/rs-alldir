@@ -1,5 +1,6 @@
 //! 문서 열람: 워드(docx)·엑셀(xlsx)·파워포인트(pptx)·한글(hwpx)·오픈도큐먼트(odt·ods·odp)에서 글을 뽑아 미리보기로 보여 준다.
-//! 모두 zip 안의 XML이라 외부 프로그램 없이 읽는다. 서식은 버리고 글과 표(칸은 탭으로 나눔)만 남긴다.
+//! 모두 zip 안의 XML이라 외부 프로그램 없이 읽는다. 글자 서식은 버리되
+//! 제목·문단·목록·표·시트 같은 구조는 [`Block`]으로 남겨 화면이 구조 있게 그린다.
 //! 옛 형식(doc·xls·ppt·hwp)은 아직 읽지 못한다.
 
 use std::io::Read;
@@ -44,8 +45,36 @@ fn kind_of(path: &Path) -> Option<Kind> {
     })
 }
 
-/// 문서 형식이면 글을 뽑아 돌려준다. 문서 형식이 아니면 None.
-pub fn extract(path: &Path) -> Option<Result<String, String>> {
+/// 미리보기에 구조 있게 그릴 문서 조각.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    /// 제목 (단계 1부터, 작을수록 큼)
+    Heading(u8, String),
+    Para(String),
+    /// 목록 항목 (들여쓰기 단계 0부터)
+    Item(u8, String),
+    /// 표: 줄마다 칸들
+    Table(Vec<Vec<String>>),
+    /// 엑셀 시트: 이름과 줄들
+    Sheet(String, Vec<Vec<String>>),
+}
+
+impl Block {
+    /// 검색·글 미리보기용 평문.
+    fn text(&self) -> String {
+        match self {
+            Block::Heading(_, t) | Block::Para(t) | Block::Item(_, t) => t.clone(),
+            Block::Table(rows) => rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n"),
+            Block::Sheet(name, rows) => {
+                let body = rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n");
+                format!("── {name} ──\n{body}")
+            }
+        }
+    }
+}
+
+/// 문서 형식이면 구조 조각들을 뽑아 돌려준다. 문서 형식이 아니면 None.
+pub fn extract_blocks(path: &Path) -> Option<Result<Vec<Block>, String>> {
     let kind = kind_of(path)?;
     if std::fs::metadata(path).map(|m| m.len() > MAX_FILE).unwrap_or(false) {
         return Some(Err(tx("문서가 커서 미리볼 수 없습니다").into()));
@@ -56,9 +85,23 @@ pub fn extract(path: &Path) -> Option<Result<String, String>> {
             return Some(read(path, kind).map_err(|e| tf!("문서를 읽지 못했습니다: {e}"; e)));
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        return Some(crate::legacy::read(path, &ext).map(finish));
+        return Some(crate::legacy::read(path, &ext).map(|lines| {
+            lines.into_iter().filter(|l| !l.trim().is_empty()).map(Block::Para).collect()
+        }));
     }
     Some(read(path, kind).map_err(|e| tf!("문서를 읽지 못했습니다: {e}"; e)))
+}
+
+/// 문서 형식이면 평문을 뽑아 돌려준다 (문서 내부 검색용). 문서 형식이 아니면 None.
+pub fn extract(path: &Path) -> Option<Result<String, String>> {
+    extract_blocks(path).map(|result| {
+        result.map(|blocks| finish(blocks.iter().map(|b| b.text()).collect()))
+    })
+}
+
+/// 문서 내부 검색 대상 확장자인지.
+pub fn is_document(path: &Path) -> bool {
+    kind_of(path).is_some()
 }
 
 /// 파일이 zip이면 안에 든 부분으로 문서 종류를 알아낸다.
@@ -85,10 +128,10 @@ fn sniff_zip(path: &Path) -> Option<Kind> {
     }
 }
 
-fn read(path: &Path, kind: Kind) -> Result<String, String> {
+fn read(path: &Path, kind: Kind) -> Result<Vec<Block>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let lines = match kind {
+    let blocks = match kind {
         Kind::Word => paragraphs(&entry(&mut zip, "word/document.xml")?, Flavor::Ooxml)?,
         Kind::Hwpx => {
             let mut names: Vec<String> = zip.file_names().filter(|n| n.starts_with("Contents/section") && n.ends_with(".xml")).map(String::from).collect();
@@ -105,7 +148,7 @@ fn read(path: &Path, kind: Kind) -> Result<String, String> {
         Kind::Sheet => sheets(&mut zip)?,
         Kind::Legacy => unreachable!(),
     };
-    Ok(finish(lines))
+    Ok(blocks)
 }
 
 /// zip 안의 XML 한 부분을 글로 읽는다.
@@ -138,42 +181,117 @@ fn parse(xml: &str) -> Result<Document<'_>, String> {
     Document::parse(xml).map_err(|e| e.to_string())
 }
 
-/// 본문의 문단과 표를 줄로 늘어놓는다. 표의 한 줄은 칸을 탭으로 이어 한 줄로 만든다.
-fn paragraphs(xml: &str, flavor: Flavor) -> Result<Vec<String>, String> {
+/// 본문의 문단·제목·목록·표를 구조 조각으로 늘어놓는다.
+fn paragraphs(xml: &str, flavor: Flavor) -> Result<Vec<Block>, String> {
     let doc = parse(xml)?;
-    let mut lines = Vec::new();
-    walk(doc.root_element(), flavor, &mut lines);
-    Ok(lines)
+    let mut blocks = Vec::new();
+    walk(doc.root_element(), flavor, &mut blocks);
+    Ok(blocks)
 }
 
-fn walk(node: Node, flavor: Flavor, lines: &mut Vec<String>) {
+fn walk(node: Node, flavor: Flavor, blocks: &mut Vec<Block>) {
     if !node.is_element() {
         return;
     }
     match node.tag_name().name() {
-        "tr" | "table-row" => {
-            let mut cells = Vec::new();
-            for cell in node.children().filter(|c| matches!(c.tag_name().name(), "tc" | "table-cell")) {
-                let mut inner = Vec::new();
-                walk(cell, flavor, &mut inner);
-                cells.push(inner.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));
-            }
-            let row = cells.join("\t");
-            if !row.trim().is_empty() {
-                lines.push(row);
+        // 표는 통째로 한 조각이다. 안의 문단은 칸 글로 합친다.
+        "tbl" | "table" => {
+            let mut rows = Vec::new();
+            collect_rows(node, flavor, &mut rows);
+            if rows.iter().any(|r| r.iter().any(|c| !c.trim().is_empty())) {
+                // ODS 표는 이름이 시트 이름이다.
+                match node.attributes().find(|a| a.name() == "name").map(|a| a.value()) {
+                    Some(name) if !name.is_empty() => blocks.push(Block::Sheet(name.to_string(), rows)),
+                    _ => blocks.push(Block::Table(rows)),
+                }
             }
         }
         "p" | "h" => {
             let mut line = String::new();
             inline(node, flavor, &mut line);
-            lines.push(line);
+            let line = line.trim().to_string();
+            if line.is_empty() {
+                return;
+            }
+            if let Some(level) = heading_level(node) {
+                blocks.push(Block::Heading(level, line));
+            } else if let Some(level) = list_level(node) {
+                blocks.push(Block::Item(level, line));
+            } else {
+                blocks.push(Block::Para(line));
+            }
         }
         _ => {
             for child in node.children() {
-                walk(child, flavor, lines);
+                walk(child, flavor, blocks);
             }
         }
     }
+}
+
+fn collect_rows(node: Node, flavor: Flavor, rows: &mut Vec<Vec<String>>) {
+    for child in node.children().filter(|c| c.is_element()) {
+        match child.tag_name().name() {
+            "tr" | "table-row" => {
+                let mut cells = Vec::new();
+                for cell in child.children().filter(|c| matches!(c.tag_name().name(), "tc" | "table-cell")) {
+                    let mut inner = Vec::new();
+                    walk(cell, flavor, &mut inner);
+                    cells.push(
+                        inner
+                            .iter()
+                            .map(|b| b.text())
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                }
+                if cells.iter().any(|c| !c.trim().is_empty()) {
+                    rows.push(cells);
+                }
+            }
+            // 표 머리말(thead 등) 안의 줄도 줍는다. 중첩 표는 칸 글로 이미 들어갔다.
+            "tbl" | "table" => {}
+            _ => collect_rows(child, flavor, rows),
+        }
+    }
+}
+
+/// 문단이 제목이면 단계. 워드 pStyle(Heading1·제목 1), ODF h의 outline-level.
+fn heading_level(node: Node) -> Option<u8> {
+    if node.tag_name().name() == "h" {
+        let level = node
+            .attributes()
+            .find(|a| a.name() == "outline-level")
+            .and_then(|a| a.value().parse::<u8>().ok())
+            .unwrap_or(1);
+        return Some(level.clamp(1, 6));
+    }
+    let style = node
+        .descendants()
+        .find(|n| n.tag_name().name() == "pStyle")
+        .and_then(|n| n.attributes().find(|a| a.name() == "val").map(|a| a.value().to_string()))?;
+    // w:val처럼 네임스페이스가 붙어도 위에서 지역 이름으로 찾는다.
+    let lower = style.to_lowercase();
+    for prefix in ["heading", "제목", "title"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let level = rest.trim().parse::<u8>().unwrap_or(1);
+            return Some(level.clamp(1, 6));
+        }
+    }
+    None
+}
+
+/// 문단이 목록 항목이면 들여쓰기 단계 (워드 numPr/ilvl).
+fn list_level(node: Node) -> Option<u8> {
+    let num_pr = node.descendants().find(|n| n.tag_name().name() == "numPr")?;
+    let level = num_pr
+        .descendants()
+        .find(|n| n.tag_name().name() == "ilvl")
+        .and_then(|n| n.attributes().find(|a| a.name() == "val").and_then(|a| a.value().parse::<u8>().ok()))
+        .unwrap_or(0);
+    Some(level.min(8))
 }
 
 /// 한 문단 안의 글: 글 조각, 탭, 줄바꿈.
@@ -198,21 +316,20 @@ fn inline(node: Node, flavor: Flavor, out: &mut String) {
     }
 }
 
-fn slides(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, String> {
+fn slides(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<Block>, String> {
     let mut names: Vec<String> = zip.file_names().filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).map(String::from).collect();
     names.sort_by_key(|n| number_in(n));
     names.truncate(MAX_PARTS);
-    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        lines.push(String::new());
-        lines.push(format!("── {} ──", tf!("슬라이드 {}", i + 1)));
-        lines.extend(paragraphs(&entry(zip, name)?, Flavor::Ooxml)?);
+        blocks.push(Block::Heading(2, tf!("슬라이드 {}", i + 1)));
+        blocks.extend(paragraphs(&entry(zip, name)?, Flavor::Ooxml)?);
     }
-    Ok(lines)
+    Ok(blocks)
 }
 
-/// 엑셀: 시트마다 이름 줄 뒤에 칸을 탭으로 이은 줄들.
-fn sheets(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, String> {
+/// 엑셀: 시트마다 이름과 칸 줄들을 구조 조각으로.
+fn sheets(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<Block>, String> {
     let shared = match entry(zip, "xl/sharedStrings.xml") {
         Ok(xml) => {
             let doc = parse(&xml)?;
@@ -227,16 +344,16 @@ fn sheets(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, Strin
     let mut files: Vec<String> = zip.file_names().filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml")).map(String::from).collect();
     files.sort_by_key(|n| number_in(n));
     files.truncate(MAX_PARTS);
-    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
     for (i, file) in files.iter().enumerate() {
-        lines.push(String::new());
-        lines.push(format!("── {} ──", names.get(i).cloned().unwrap_or_else(|| format!("{} {}", tx("시트"), i + 1))));
+        let sheet_name = names.get(i).cloned().unwrap_or_else(|| format!("{} {}", tx("시트"), i + 1));
+        let mut lines: Vec<Vec<String>> = Vec::new();
         let xml = entry(zip, file)?;
         let doc = parse(&xml)?;
         let mut shown = 0;
         for row in doc.descendants().filter(|n| n.tag_name().name() == "row") {
             if shown >= MAX_ROWS {
-                lines.push(format!("… {}", tx("(이하 생략)")));
+                lines.push(vec![format!("… {}", tx("(이하 생략)"))]);
                 break;
             }
             let mut cells: Vec<String> = Vec::new();
@@ -251,12 +368,13 @@ fn sheets(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Vec<String>, Strin
                 cells[col] = cell_value(cell, &shared);
             }
             if cells.iter().any(|c| !c.is_empty()) {
-                lines.push(cells.join("\t"));
+                lines.push(cells);
                 shown += 1;
             }
         }
+        blocks.push(Block::Sheet(sheet_name, lines));
     }
-    Ok(lines)
+    Ok(blocks)
 }
 
 /// 공유 문자열 하나: 서식 조각들을 이어 붙이되 발음 표기(rPh)는 뺀다.
@@ -350,6 +468,28 @@ mod tests {
             </w:body></w:document>"#;
         let out = text(&make("a.docx", &[("word/document.xml", xml)]));
         assert_eq!(out, "안녕\t세상\n이름\t값\n");
+    }
+
+    #[test]
+    fn word_headings_lists_and_tables_keep_structure() {
+        let xml = r#"<w:document xmlns:w="w"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>제목</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>항목</w:t></w:r></w:p>
+            <w:p><w:r><w:t>본문</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>"#;
+        let path = make("blocks.docx", &[("word/document.xml", xml)]);
+        let blocks = extract_blocks(&path).unwrap().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::Heading(1, "제목".into()),
+                Block::Item(1, "항목".into()),
+                Block::Para("본문".into()),
+                Block::Table(vec![vec!["a".into(), "b".into()]]),
+            ]
+        );
     }
 
     #[test]

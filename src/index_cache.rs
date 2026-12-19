@@ -69,6 +69,7 @@ pub fn load_cache(path: &Path, home: &Path, mut add: impl FnMut(&Path, u64, u64)
 }
 
 /// 파일 메타데이터를 (크기, 수정시간 초, 수정시간 나노초)로 바꾼다.
+#[cfg(test)]
 pub fn meta_of(path: &Path) -> Option<(u64, u64, u32)> {
     meta_from(&fs::metadata(path).ok()?)
 }

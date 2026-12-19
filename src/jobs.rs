@@ -10,11 +10,17 @@ pub static BUSY: AtomicBool = AtomicBool::new(false);
 pub struct JobDone {
     pub status: String,
     pub undo: Option<undo::UndoEntry>,
+    /// 전부 성공했는지. 잘라내기 클립보드는 성공한 뒤에만 비운다.
+    pub ok: bool,
 }
 
 impl JobDone {
     fn status(status: impl Into<String>) -> Self {
-        JobDone { status: status.into(), undo: None }
+        JobDone { status: status.into(), undo: None, ok: true }
+    }
+
+    fn failed(status: impl Into<String>) -> Self {
+        JobDone { status: status.into(), undo: None, ok: false }
     }
 }
 
@@ -39,10 +45,11 @@ fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str) -> JobDone {
     if report.aborted {
         status.push_str(crate::lang::tx(" · 취소했거나 건너뛴 것이 있습니다"));
     }
+    let ok = !report.aborted && report.error.is_none() && count == items.len();
     if let Some(error) = report.error {
         status.push_str(&tf!(" · 오류: {error}"; error));
     }
-    JobDone { status, undo }
+    JobDone { status, undo, ok }
 }
 
 fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result<(), String> {
@@ -96,6 +103,19 @@ impl App {
                 self.status = done.status;
                 if let Some(entry) = done.undo {
                     self.undo.push(entry);
+                }
+                // 잘라내기 붙여넣기는 성공한 뒤에만 클립보드에서 지운다.
+                // 그 사이 다른 것을 복사했으면 그건 건드리지 않는다.
+                if let Some(paths) = self.pending_cut.take() {
+                    if done.ok {
+                        if self.clipboard == paths {
+                            self.clipboard.clear();
+                            self.clipboard_cut = false;
+                        }
+                        if matches!(clipboard::read(), Ok(Some(files)) if files.cut && files.paths == paths) {
+                            let _ = clipboard::clear();
+                        }
+                    }
                 }
             }
             Err(TryRecvError::Empty) => return false,
@@ -294,19 +314,24 @@ impl App {
         self.run_job(crate::lang::tx("압축 파일에 넣는 중…"), move || match archive::add_to_zip_at(&zip, &inner, &files) {
             Ok(n) => {
                 let mut status = tf!("{n}개를 {}에 넣었습니다", zip.display(); n);
+                let mut ok = true;
                 if moving {
                     let items: Vec<ops::Item> = files
                         .iter()
                         .filter(|f| *f != &zip)
                         .map(|from| ops::Item { from: fs_ops::native(from), to_dir: PathBuf::new(), name: None })
                         .collect();
-                    if let Some(error) = ops::run(ops::Kind::Trash, &items, true).error {
+                    let report = ops::run(ops::Kind::Trash, &items, true);
+                    if report.aborted || report.error.is_some() {
+                        ok = false;
+                    }
+                    if let Some(error) = report.error {
                         status.push_str(&tf!(" · 원본을 휴지통으로 보내지 못했습니다: {error}"; error));
                     }
                 }
-                JobDone::status(status)
+                if ok { JobDone::status(status) } else { JobDone::failed(status) }
             }
-            Err(e) => JobDone::status(e),
+            Err(e) => JobDone::failed(e),
         })
     }
 

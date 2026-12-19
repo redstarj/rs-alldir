@@ -893,8 +893,8 @@ impl App {
                     self.refresh_all();
                 }
                 "limit" => {
-                    if let Ok(n) = value.parse() {
-                        self.settings.index_limit = n;
+                    if let Ok(n) = value.parse::<usize>() {
+                        self.settings.index_limit = n.clamp(10_000, 3_000_000);
                         self.apply_index_options();
                     }
                 }
