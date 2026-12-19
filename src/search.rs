@@ -46,11 +46,29 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
             let real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             let is_dir = real_dir || path.is_dir();
             let kind_ok = kinds == 0 || (is_dir && want_folders) || (!is_dir && crate::kinds::name_in(kinds, &name));
-            if kind_ok && (q.is_empty() || q.matches(&name)) {
-                let (size, secs) = entry
-                    .metadata()
-                    .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
-                    .unwrap_or((0, 0));
+            // 크기·날짜 조건이 있을 때만, 이름만으로 확실히 아닌 것을 거른 뒤에 메타데이터를 읽는다.
+            let mut meta = None;
+            let name_ok = kind_ok
+                && (q.is_empty()
+                    || if q.has_meta() {
+                        q.matches(&name) && {
+                            let (size, secs) = entry
+                                .metadata()
+                                .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+                                .unwrap_or((0, 0));
+                            meta = Some((size, secs));
+                            q.matches_meta(&name, if is_dir { 0 } else { size }, secs)
+                        }
+                    } else {
+                        q.matches(&name)
+                    });
+            if name_ok {
+                let (size, secs) = meta.unwrap_or_else(|| {
+                    entry
+                        .metadata()
+                        .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+                        .unwrap_or((0, 0))
+                });
                 hits.push(SearchHit { path: path.clone(), is_dir, size: if is_dir { 0 } else { size }, secs, snippet: String::new() });
                 if hits.len() >= limit {
                     break;
@@ -182,6 +200,29 @@ mod content_tests {
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.snippet.contains("예산안")));
         assert!(search_contents_walk(&[dir.clone()], "없는말", 10).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_search_applies_size_and_or_conditions() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("큰 보고서.bin"), vec![0u8; 2048]).unwrap();
+        std::fs::write(dir.join("작은 보고서.bin"), b"x").unwrap();
+        std::fs::write(dir.join("계약.bin"), b"x").unwrap();
+        let names = |q: &str| {
+            let mut found: Vec<String> = search_walk_kinds(&[dir.clone()], q, 0, 10)
+                .iter()
+                .map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(names("보고서 size:>1kb"), ["큰 보고서.bin"]);
+        assert_eq!(names("계약|size:>1kb"), ["계약.bin", "큰 보고서.bin"]);
+        assert_eq!(names("보고서 !size:>1kb"), ["작은 보고서.bin"]);
+        assert_eq!(names("date:>2020-01-01"), ["계약.bin", "작은 보고서.bin", "큰 보고서.bin"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

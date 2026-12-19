@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.15 (2026-12-20)
+
+New
+- PDF preview now uses the built-in Windows.Data.Pdf first, so it works without pdfium.dll; files it cannot open fall back to pdfium
+- Richer search syntax: `a | b` (or), `!word` (exclude), `(a|b) c` (groups), and size/date filters such as `size:>10mb`, `date:>2026-01-01`, `date:today`
+- Settings → Search gains a "Document content index" option (off by default). When on, text read during content search is cached for faster repeat searches; turning it off clears the cache
+
 ## 0.21.14 (2026-12-19)
 
 Fixed

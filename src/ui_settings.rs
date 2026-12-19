@@ -587,7 +587,18 @@ impl App {
                         .child(button(&t, tx("폴더 고르기…"), "exclude_pick", cx))
                         .into_any_element(),
                 ));
-                vec![card(&t, tx("검색할 곳"), places), card(&t, tx("색인"), index), card(&t, tx("검색에서 뺄 폴더"), excluded)]
+                let content = vec![row(
+                    &t,
+                    tx("문서 내용 색인"),
+                    tx("검색할 때 읽은 문서 글을 설정 폴더에 최대 32MB까지 저장해 다음 문서 내용 검색을 빠르게 합니다. 미리 전체를 읽지는 않으며, 끄면 저장한 글을 지웁니다"),
+                    switch(&t, "content_index", s.content_index, cx),
+                )];
+                vec![
+                    card(&t, tx("검색할 곳"), places),
+                    card(&t, tx("색인"), index),
+                    card(&t, tx("문서 내용"), content),
+                    card(&t, tx("검색에서 뺄 폴더"), excluded),
+                ]
             }
             MENU_PAGE if s.context_profile == 4 => {
                 let items: Vec<Item> = vec![
@@ -936,6 +947,13 @@ impl App {
                 "index_on" => {
                     self.settings.index_on = !self.settings.index_on;
                     self.apply_index_options();
+                }
+                "content_index" => {
+                    self.settings.content_index = !self.settings.content_index;
+                    if !self.settings.content_index {
+                        // 끄면 저장해 둔 문서 글도 함께 지운다.
+                        crate::content_index::clear();
+                    }
                 }
                 "exclude_here" => {
                     let here = self.panels[self.active].path().display().to_string();

@@ -121,6 +121,8 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("파일을 고르면 여기에 미리보기가 보입니다", "Pick a file to see its preview here", "ファイルを選ぶとここにプレビューが表示されます", "选择文件后在此显示预览"),
     ("읽는 중…", "Reading…", "読み込み中…", "读取中…"),
     ("문서 내용", "Document contents", "ドキュメントの内容", "文档内容"),
+    ("문서 내용 색인", "Document content index", "ドキュメント内容のインデックス", "文档内容索引"),
+    ("검색할 때 읽은 문서 글을 설정 폴더에 최대 32MB까지 저장해 다음 문서 내용 검색을 빠르게 합니다. 미리 전체를 읽지는 않으며, 끄면 저장한 글을 지웁니다", "Stores text read during document-content searches (up to 32 MB) in the settings folder to speed up later searches. It does not scan everything in advance, and turning it off deletes the stored text", "検索時に読んだドキュメントのテキストを設定フォルダーに最大 32MB まで保存し、次回のドキュメント内容検索を速くします。事前に全体を読むことはなく、オフにすると保存したテキストを削除します", "将文档内容搜索时读取的文本保存到设置文件夹(最多 32MB),加快下次搜索。不会预先扫描全部内容,关闭时会删除已保存的文本"),
     ("제목", "Title", "タイトル", "标题"),
     ("압축 파일 안 항목이 너무 많습니다 ({}개)", "Too many entries in the archive ({})", "アーカイブ内の項目が多すぎます({} 件)", "压缩文件中的条目过多({} 个)"),
     ("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요", "A tool job is already running. Wait for it or cancel it first", "ツール作業がすでに実行中です。終了するかキャンセルしてから再試行してください", "工具任务已在运行。请等待完成或先取消"),

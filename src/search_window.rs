@@ -169,8 +169,9 @@ impl SearchView {
         let text = self.input.read(cx).value().to_string();
         let (kinds, drives, content) = (self.kinds, self.drives.clone(), self.content);
         // 색인 공유본만 받아 온다. 실제 검색은 아래 백그라운드에서 한다.
-        let shared = self.app.update(cx, |app, _| app.indexing.shared_index());
-        let Ok(shared) = shared else {
+        // 문서 내용 색인(캐시) 설정도 함께 받아 온다. 꺼져 있으면 매번 읽는다.
+        let shared = self.app.update(cx, |app, _| (app.indexing.shared_index(), app.settings.content_index));
+        let Ok((shared, content_index)) = shared else {
             self.searching = false;
             self.note = tx("메인 창이 닫혀 찾을 수 없습니다").into();
             cx.notify();
@@ -194,7 +195,11 @@ impl SearchView {
                             let index = shared.read().unwrap_or_else(|e| e.into_inner());
                             crate::indexing::content_candidates(&index, 5_000)
                         };
-                        crate::search::search_contents_in(candidates, &text, LIMIT)
+                        if content_index {
+                            crate::content_index::search_contents_in(candidates, &text, LIMIT)
+                        } else {
+                            crate::search::search_contents_in(candidates, &text, LIMIT)
+                        }
                             .into_iter()
                             .map(|h| Found { path: h.path, is_dir: h.is_dir, size: h.size, secs: h.secs, snippet: h.snippet })
                             .collect()

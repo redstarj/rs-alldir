@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir-gpui"
-version = "0.21.14"
+version = "0.21.15"
 edition = "2021"
 
 # 0.17.1의 업데이트는 `rs-alldir.exe`가 든 압축만 설치한다.
@@ -56,6 +56,11 @@ windows = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_Time",
     "Win32_Graphics_Gdi",
+    # PDF 미리보기(preview.rs): Windows 내장 Windows.Data.Pdf 렌더러.
+    # Data_Pdf가 Foundation을, Storage_Streams가 Storage를 함께 끌어온다.
+    "Data_Pdf",
+    "Storage_Streams",
+    "Win32_System_WinRT",
 ] }
 
 [build-dependencies]

@@ -30,6 +30,9 @@ pub struct Settings {
     pub ntfs_index: bool,
     pub index_on: bool,
     pub index_limit: usize,
+    /// 문서 내용 색인(캐시). 켜면 문서 내용 검색에서 읽은 글을 캐시에 담아
+    /// 다음 검색에서 다시 읽지 않는다. 기본은 꺼짐.
+    pub content_index: bool,
     pub conflict: String,
     pub trash: bool,
     /// 휴지통으로 보내기 전에도 물을지.
@@ -94,6 +97,7 @@ impl Default for Settings {
             ntfs_index: false,
             index_on: true,
             index_limit: 1_500_000,
+            content_index: false,
             conflict: "keep".into(),
             trash: true,
             confirm_trash: false,
@@ -281,6 +285,7 @@ impl Settings {
         line("ntfs_index", bool_text(self.ntfs_index));
         line("index_on", bool_text(self.index_on));
         line("index_limit", &self.index_limit.to_string());
+        line("content_index", bool_text(self.content_index));
         line("conflict", &self.conflict);
         line("trash", bool_text(self.trash));
         line("confirm_trash", bool_text(self.confirm_trash));
@@ -479,6 +484,7 @@ impl Settings {
                         s.index_limit = n.clamp(10_000, 3_000_000);
                     }
                 }
+                "content_index" => set_bool(&mut s.content_index, value),
                 "conflict" if !value.is_empty() => s.conflict = value.into(),
                 "trash" => set_bool(&mut s.trash, value),
                 "confirm_trash" => set_bool(&mut s.confirm_trash, value),
@@ -541,6 +547,7 @@ mod tests {
             ntfs_index: false,
             index_on: false,
             index_limit: 500_000,
+            content_index: true,
             conflict: "skip".into(),
             trash: false,
             confirm_trash: true,

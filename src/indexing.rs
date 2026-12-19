@@ -629,10 +629,12 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
     let want_folders = kinds & Kind::Folder.bit() != 0;
     let file_kinds = kinds & !Kind::Folder.bit();
     let no_extension = |name: &str| Path::new(name).extension().is_none();
+    // 크기·날짜 조건이 있을 때만 색인에 든 값을 함께 평가한다.
+    let has_meta = query.has_meta();
     let mut found = Vec::with_capacity(limit.min(2_000));
     for item in index.items() {
         let Some(name) = item.name() else { continue };
-        if !query.is_empty() && !query.matches(name) {
+        if !query.is_empty() && !(if has_meta { query.matches_meta(name, item.size(), item.secs()) } else { query.matches(name) }) {
             continue;
         }
         if !drives.is_empty() && !item.drive_letter().is_some_and(|c| drives.contains(&c)) {

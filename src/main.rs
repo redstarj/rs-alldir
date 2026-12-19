@@ -17,6 +17,7 @@ mod mft;
 mod ntfs;
 mod preview;
 mod search;
+mod content_index;
 mod search_window;
 mod settings;
 mod theme;
@@ -975,6 +976,8 @@ impl App {
         self.search_busy = false;
         let kinds = self.search_kinds;
         let content = self.search_content;
+        // 문서 내용 색인(캐시) 설정. 꺼져 있으면 기존처럼 매번 읽는다.
+        let content_index = self.settings.content_index;
         if text.is_empty() && (kinds == 0 || content) {
             self.search_hits.clear();
             self.search_sel = None;
@@ -999,7 +1002,11 @@ impl App {
                                 let index = shared.read().unwrap_or_else(|e| e.into_inner());
                                 indexing::content_candidates(&index, 5_000)
                             };
-                            search::search_contents_in(candidates, &text, 300)
+                            if content_index {
+                                content_index::search_contents_in(candidates, &text, 300)
+                            } else {
+                                search::search_contents_in(candidates, &text, 300)
+                            }
                         } else {
                             let index = shared.read().unwrap_or_else(|e| e.into_inner());
                             indexing::search_in(&index, &text, kinds, &[], 300)
@@ -1040,7 +1047,9 @@ impl App {
             self.search_busy = true;
             let (sender, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let hits = if content {
+                let hits = if content && content_index {
+                    content_index::search_contents_walk(&[here], &text, 500)
+                } else if content {
                     search::search_contents_walk(&[here], &text, 500)
                 } else {
                     search::search_walk_kinds(&[here], &text, kinds, 500)

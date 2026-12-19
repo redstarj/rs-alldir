@@ -1,6 +1,7 @@
-//! 미리보기: 이미지(gpui img) + 텍스트 + PDF(pdfium.dll 동적 로드).
-//! PDF는 pdfium-render로 페이지를 렌더링해 임시 PNG로 저장하고 gpui img로 보여준다.
-//! pdfium.dll이 없으면 안내 문구를 표시한다.
+//! 미리보기: 이미지(gpui img) + 텍스트 + PDF.
+//! PDF는 Windows 내장 Windows.Data.Pdf로 먼저 렌더링하고, 실패하면
+//! pdfium.dll 동적 로드(pdfium-render)로 폴백한다. 어느 쪽이든 페이지를
+//! 임시 PNG로 저장해 gpui img로 보여준다. 비Windows는 pdfium 경로만 쓴다.
 use std::path::{Path, PathBuf};
 
 pub enum Preview {
@@ -118,6 +119,132 @@ fn temp_path(name: &str) -> PathBuf {
 }
 
 fn render_pdf(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
+    // Windows에서는 내장 렌더러를 먼저 쓴다. 암호 PDF·긴 경로·손상 파일처럼
+    // 내장 렌더러가 거절하는 경우는 아래 pdfium 경로로 폴백한다.
+    #[cfg(windows)]
+    if let Ok(done) = render_pdf_winrt(path, page_index) {
+        return Ok(done);
+    }
+    render_pdf_pdfium(path, page_index)
+}
+
+/// Windows.Data.Pdf로 한 페이지를 임시 PNG로 렌더링한다. 반환은 pdfium 경로와 같다.
+///
+/// 호출 스레드의 COM 아파트먼트가 STA면 비동기 완료 통지가 그 스레드의
+/// 메시지 펌프를 기다려 블로킹 대기와 교착할 수 있어, 전용 스레드를 띄워
+/// MTA로 초기화한 뒤 그 안에서만 WinRT를 쓴다.
+#[cfg(windows)]
+fn render_pdf_winrt(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
+    let owned = path.to_path_buf();
+    std::thread::spawn(move || render_pdf_winrt_here(&owned, page_index))
+        .join()
+        .map_err(|_| "Windows.Data.Pdf thread panicked".to_string())?
+}
+
+#[cfg(windows)]
+fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
+    use windows::core::HSTRING;
+    use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+    use windows::Storage::StorageFile;
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+    // 이 오류 문자열은 폴백에서 버려지고 사용자에게 보이지 않아 번역 표에 넣지 않는다.
+    fn fail(e: windows::core::Error) -> String {
+        format!("Windows.Data.Pdf failed: {e}")
+    }
+
+    // 이미 초기화된 경우(S_FALSE)도 성공으로 돌아오며, 실패는 무시하고 진행한다
+    // (실패하면 아래 첫 WinRT 호출에서 오류가 나 pdfium으로 폴백한다).
+    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let result = (|| -> Result<(PathBuf, usize), String> {
+        // StorageFile은 절대 경로만 받는다. canonicalize는 `\\?\` 접두사를
+        // 붙여 오히려 거절당할 수 있어 쓰지 않고, 붙어 온 접두사만 벗긴다.
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("current_dir failed: {e}"))?
+                .join(path)
+        };
+        let absolute = match absolute.to_str() {
+            Some(s) if s.starts_with(r"\\?\UNC\") => PathBuf::from(format!(r"\\{}", &s[8..])),
+            Some(s) if s.starts_with(r"\\?\") => PathBuf::from(&s[4..]),
+            _ => absolute,
+        };
+
+        // 비동기 API는 windows-future의 get()으로 블로킹 대기한다
+        // (완료 이벤트를 기다리므로 상태 폴링보다 헛돎이 없다).
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(absolute.as_os_str()))
+            .and_then(|op| op.get())
+            .map_err(fail)?;
+        // 암호가 걸린 PDF는 여기서 실패해 pdfium으로 폴백한다.
+        let doc = PdfDocument::LoadFromFileAsync(&file)
+            .and_then(|op| op.get())
+            .map_err(fail)?;
+        let total = doc.PageCount().map_err(fail)? as usize;
+        if total == 0 {
+            return Err("PDF에 페이지가 없습니다".into());
+        }
+        let idx = page_index.min(total - 1);
+        let page = doc.GetPage(idx as u32).map_err(fail)?;
+
+        // Size는 DIP(96dpi) 단위다. pdfium 경로의 150dpi 상당으로 키우되
+        // 최대 변은 1600px로 맞춘다.
+        let size = page.Size().map_err(fail)?;
+        let longest = size.Width.max(size.Height);
+        if !longest.is_finite() || longest <= 0.0 {
+            return Err("unknown PDF page size".into());
+        }
+        let scale = (150.0f32 / 96.0).min(1600.0 / longest);
+        let dest = |v: f32| ((v * scale).round() as u32).clamp(1, 1600);
+        let options = PdfPageRenderOptions::new().map_err(fail)?;
+        options.SetDestinationWidth(dest(size.Width)).map_err(fail)?;
+        options.SetDestinationHeight(dest(size.Height)).map_err(fail)?;
+        // 고대비 모드에서도 문서 원래 색으로 그린다 (pdfium 경로와 맞춤).
+        options.SetIsIgnoringHighContrast(true).map_err(fail)?;
+
+        // 기본 인코더는 PNG다. 아래에서 PNG 서명을 확인해 아니면 폴백한다.
+        let stream = InMemoryRandomAccessStream::new().map_err(fail)?;
+        page.RenderWithOptionsToStreamAsync(&stream, &options)
+            .and_then(|op| op.get())
+            .map_err(fail)?;
+        let _ = page.Close();
+
+        let len = stream.Size().map_err(fail)?;
+        if len == 0 || len > 64 * 1024 * 1024 {
+            return Err(format!("unexpected Windows.Data.Pdf render size: {len}"));
+        }
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).map_err(fail)?)
+            .map_err(fail)?;
+        let mut bytes = Vec::with_capacity(len as usize);
+        while (bytes.len() as u64) < len {
+            let want = (len - bytes.len() as u64) as u32;
+            let got = reader.LoadAsync(want).and_then(|op| op.get()).map_err(fail)?;
+            if got == 0 {
+                return Err("short read from Windows.Data.Pdf render stream".into());
+            }
+            let start = bytes.len();
+            bytes.resize(start + got as usize, 0);
+            reader.ReadBytes(&mut bytes[start..]).map_err(fail)?;
+        }
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("Windows.Data.Pdf render result is not PNG".into());
+        }
+
+        // pdfium 경로와 같은 임시 파일 이름을 쓴다 (창끼리 나눠 쓰는 규칙 유지).
+        let out = temp_path(&format!("pdf-{:x}-{idx}.png", path_hash(path)));
+        std::fs::write(&out, &bytes).map_err(|e| tf!("임시 이미지 저장 실패: {e}"; e))?;
+        Ok((out, total))
+    })();
+    // WinRT 객체는 위 클로저 안에서 모두 떨어진 뒤에 초기화 해제를 맞춘다.
+    if initialized {
+        unsafe { RoUninitialize() };
+    }
+    result
+}
+
+fn render_pdf_pdfium(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
     use pdfium_render::prelude::*;
     let lib_name = Pdfium::pdfium_platform_library_name();
     let lib_display = lib_name.to_string_lossy().into_owned();
