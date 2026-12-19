@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.13 (2026-12-19)
+
+Fixed
+- Internal cleanup: panel data and sorting moved from main.rs to panel.rs, size/date and other display text to format.rs, and screen rendering to ui_main.rs. No behavior changes
+
 ## 0.21.12 (2026-12-19)
 
 New

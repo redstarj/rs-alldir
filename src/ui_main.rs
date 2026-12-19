@@ -1,0 +1,879 @@
+//! 앱 전체 화면 그리기 (Render for App). main.rs에서 분리했다.
+
+use super::*;
+
+impl Render for App {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 보지 않게 된 그림은 자산 캐시에서 뺀다 (원본·축소본 누적 방지).
+        for path in std::mem::take(&mut self.retired_images) {
+            release_image(cx, &path);
+        }
+        self.prepare_shell_menu();
+        let t = self.theme.clone();
+
+        let mut dropdown: Option<AnyElement> = self.open_menu.map(|mi| {
+            let items: Vec<AnyElement> = theme::MENUS[mi]
+                .items
+                .iter()
+                .enumerate()
+                .map(|(ii, (label, id))| {
+                    let id = *id;
+                    if id.is_empty() {
+                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                    }
+                    if let Some(sub) = theme::submenu(id) {
+                        let open = self.open_submenu == Some(id);
+                        let flyout: Option<AnyElement> = open.then(|| {
+                            let items: Vec<AnyElement> = sub
+                                .iter()
+                                .enumerate()
+                                .map(|(si, (label, id))| {
+                                    let id = *id;
+                                    div()
+                                        .id(("submenuitem", mi * 1000 + ii * 100 + si))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover_bg))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                                        .child(self.menu_label(label, id))
+                                        .into_any_element()
+                                })
+                                .collect();
+                            div()
+                                .absolute()
+                                .top(px(-5.))
+                                .left(px(212.))
+                                .min_w(px(240.))
+                                .whitespace_nowrap()
+                                .rounded(px(10.))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .p_1()
+                                .bg(t.menu_bg)
+                                .border_1()
+                                .border_color(t.border)
+                                .occlude()
+                                .children(items)
+                                .into_any_element()
+                        });
+                        return div()
+                            .id(("menuitem", mi * 100 + ii))
+                            .relative()
+                            .px_3()
+                            .py_1()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .when(open, |d| d.bg(t.hover_bg))
+                            .hover(|s| s.bg(t.hover_bg))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && this.open_submenu != Some(id) {
+                                    this.open_submenu = Some(id);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_submenu = if this.open_submenu == Some(id) { None } else { Some(id) };
+                                cx.notify();
+                            }))
+                            .child(div().flex_1().child(tx(label)))
+                            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
+                            .children(flyout.map(|f| deferred(f).with_priority(2)))
+                            .into_any_element();
+                    }
+                    div()
+                        .id(("menuitem", mi * 100 + ii))
+                        .px_3()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_bg))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered && this.open_submenu.is_some() {
+                                this.open_submenu = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                        .child(self.menu_label(label, id))
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .absolute()
+                .top(px(MENU_H - 4.))
+                .left(px(0.))
+                .min_w(px(220.))
+                .whitespace_nowrap()
+                .rounded(px(10.))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .py_1()
+                .bg(t.menu_bg)
+                .border_1()
+                .border_color(t.border)
+                .occlude()
+                // 메뉴 밖을 누르면 닫는다. 맨 위 메뉴 줄은 제목을 누르는 쪽이 여닫는다.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.menu_closed = this.open_menu.map(|m| (m, std::time::Instant::now()));
+                    this.open_menu = None;
+                    cx.notify();
+                }))
+                .children(items)
+                .into_any_element()
+        });
+        let mut menu_bar: Vec<AnyElement> = Vec::new();
+        for (mi, menu) in theme::MENUS.iter().enumerate() {
+            menu_bar.push(
+                div()
+                    .id(("menu", mi))
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .when(self.open_menu == Some(mi), |d| d.bg(t.selected_bg))
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        // 열려 있던 같은 제목을 누르면 닫기만 한다(바깥 누름 처리가 먼저 닫아 둔다).
+                        let just_closed = this.menu_closed.take().is_some_and(|(m, at)| m == mi && at.elapsed().as_millis() < 300);
+                        this.open_menu = if just_closed || this.open_menu == Some(mi) { None } else { Some(mi) };
+                        this.open_submenu = None;
+                        cx.notify();
+                    }))
+                    // 하나라도 열려 있으면 다른 제목 위로 마우스를 옮기는 것만으로 그 메뉴가 열린다.
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && this.open_menu.is_some() && this.open_menu != Some(mi) {
+                            this.open_menu = Some(mi);
+                            this.open_submenu = None;
+                            cx.notify();
+                        }
+                    }))
+                    .relative()
+                    .when(self.open_menu == Some(mi), |d| match dropdown.take() {
+                        Some(menu) => d.child(deferred(menu).with_priority(1)),
+                        None => d,
+                    })
+                    .child(match menu.title { "파일" => lang::t("menu.file"), "편집" => lang::t("menu.edit"), "보기" => lang::t("menu.view"), "설정" => lang::t("menu.settings"), _ => lang::t("menu.help") })
+                    .into_any_element(),
+            );
+        }
+        let search_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_1()
+            .child(
+                div()
+                    .id("searchbox")
+                    .w(px(320.))
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .bg(t.input_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .cursor_text()
+                    .hover(|s| s.border_color(t.selected_bg))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_search(false);
+                        cx.notify();
+                    }))
+                    .child(ui_panel::glyph(winicons::SEARCH, t.muted)).child(div().whitespace_nowrap().text_color(t.muted).child(tx("이 폴더에서 찾기…"))),
+            )
+            .child(
+                ui_panel::small_button(&t, "searchwindow")
+                    .bg(t.selected_bg)
+                    .text_color(t.selected_text)
+                    .flex().flex_row().items_center().gap_1()
+                    .child(ui_panel::glyph(winicons::SEARCH, t.selected_text))
+                    .child(tx("전체 검색"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_search(true);
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_size(px(12.5)).text_color(t.muted).child(format!("{} · {}", self.keymap.label(keymap::Action::QuickSearch), self.keymap.label(keymap::Action::FindWindow))))
+            .child(
+                ui_panel::small_button(&t, "previewtoggle")
+                    .when(self.settings.preview, |d| d.bg(t.header_active_bg).text_color(t.accent))
+                    .child(tx("미리보기"))
+                    .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
+            )
+            .child(div().flex_1())
+            .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER, "새 폴더").on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
+            .child(ui_panel::global_tool(&t, "view", if self.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }, "보기 방식 바꾸기").on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
+            .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH, "새로 고침").on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
+
+
+        let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
+            let panel = &self.panels[self.active];
+            let cursor_pc_group = panel.cursor.and_then(|i| panel.entries.get(i)).and_then(|e| e.pc.as_ref()).map(|i| i.group);
+            let entries: Vec<(&'static str, &'static str)> = if !self.context_blank && network::is_server_path(panel.path()) {
+                // 공유 폴더: 열기·드라이브 연결(유지 옵션 포함)·즐겨찾기·경로 복사.
+                vec![
+                    ("열기 (Enter)", "open"),
+                    ("", ""),
+                    ("드라이브로 연결", "net_map"),
+                    ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"),
+                    ("", ""),
+                    ("즐겨찾기에 추가", "fav_add"),
+                    ("경로 복사", "copy_path"),
+                ]
+            } else if !self.context_blank && panel.is_mypc() && cursor_pc_group == Some(2) {
+                // 네트워크 드라이브: 열기·연결 해제·즐겨찾기·경로 복사.
+                vec![
+                    ("열기 (Enter)", "open"),
+                    ("", ""),
+                    ("드라이브 연결 해제", "net_unmap"),
+                    ("", ""),
+                    ("즐겨찾기에 추가", "fav_add"),
+                    ("경로 복사", "copy_path"),
+                ]
+            } else if self.context_blank {
+                // egui판의 빈 곳 메뉴와 같은 항목. 빈 id는 구분선이다.
+                let mut list = Vec::new();
+                if self.panels[self.active].archive_inner().is_none() {
+                    list.extend([("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")]);
+                    list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
+                    list.extend([("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
+                } else {
+                    list.extend([("새 폴더", "new_folder"), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
+                }
+                list.extend([("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", "")]);
+                if network::parse(&self.panels[self.active].path().to_string_lossy()).is_some_and(|u| u.share.is_some() && u.rest.is_empty()) {
+                    list.extend([("드라이브로 연결", "net_map"), ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), ("", "")]);
+                }
+                list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
+                if self.panels[self.active].archive_inner().is_none() {
+                    list.extend([
+                        ("", ""),
+                        ("목록 내보내기 CSV", "export_csv"),
+                        ("중복 파일 찾기", "find_duplicates"),
+                        ("폴더 비교 (반대 패널과)", "compare_folders"),
+                        ("작업공간·도구…", "tools"),
+                    ]);
+                }
+                if self.panels[self.active].archive_inner().is_none() {
+                    list.extend([("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
+                }
+                list
+            } else {
+                self.context_items()
+            };
+            let items: Vec<AnyElement> = entries
+                .into_iter()
+                .enumerate()
+                .map(|(ii, (label, id))| {
+                    if id.is_empty() {
+                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                    }
+                    div()
+                        .id(("ctxitem", ii))
+                        .px_3()
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                        .child(self.menu_label(label, id))
+                        .into_any_element()
+                })
+                .collect();
+            anchored()
+                .position(point(px(x), px(y)))
+                .snap_to_window()
+                .child(
+                    div()
+                        .id("context")
+                        .occlude()
+                        // 창보다 긴 메뉴는 안에서 굴려 본다.
+                        .max_h(window.viewport_size().height - px(16.))
+                        .overflow_y_scroll()
+                        .min_w(px(220.))
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .rounded(px(10.))
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow_lg()
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.context_menu = None;
+                            cx.notify();
+                        }))
+                        .children(items),
+                )
+                .into_any_element()
+        });
+
+        let search_overlay = self.search_overlay(window, cx);
+        let tools_overlay = self.tools_overlay(window, cx);
+
+        // 미리보기 (오른쪽/아래/끔)
+        let preview_panel: Option<AnyElement> = if self.settings.preview && self.settings.preview_side != "off" {
+            let a = self.active;
+            let entry = self.panels[a]
+                .cursor
+                .and_then(|i| self.panels[a].entries.get(i).cloned());
+            let body: AnyElement = match entry {
+                Some(e) if !e.is_dir => {
+                    let key = if let Some(inner) = self.panels[a].archive_inner() {
+                        format!("zip:{}:{inner}/{}:{}", self.panels[a].path().display(), e.name, self.preview_page)
+                    } else {
+                        format!("{}:{}", self.panels[a].path().join(&e.name).display(), self.preview_page)
+                    };
+                    // 렌더 중에는 읽지 않는다. 백그라운드에서 읽고 티켓으로 낡은 결과를 버린다.
+                    let ready = self.preview_cache.as_ref().is_some_and(|(k, _)| k == &key);
+                    if !ready && self.preview_pending.as_deref() != Some(key.as_str()) {
+                        self.preview_ticket += 1;
+                        let ticket = self.preview_ticket;
+                        self.preview_pending = Some(key.clone());
+                        let inner = self.panels[a].archive_inner().map(|x| x.to_string());
+                        let base = self.panels[a].path().clone();
+                        let (name, page) = (e.name.clone(), self.preview_page);
+                        cx.spawn(async move |this, cx| {
+                            let loaded = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    if let Some(inner) = inner {
+                                        let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
+                                        match archive::read_pw(&base, &inner_path, 8 * 1024 * 1024, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref()) {
+                                            Ok(bytes) => preview::from_bytes(&name, &bytes),
+                                            Err(err) => preview::Preview::None(err),
+                                        }
+                                    } else {
+                                        preview::load_page(&base.join(&name), page)
+                                    }
+                                })
+                                .await;
+                            let _ = this.update(cx, |this: &mut App, cx| {
+                                if this.preview_ticket == ticket {
+                                    this.preview_pending = None;
+                                    if let Some((_, old)) = this.preview_cache.take() {
+                                        if let Some(path) = old.image_path() {
+                                            this.retired_images.push(path.to_path_buf());
+                                        }
+                                        old.remove_temp();
+                                    }
+                                    this.preview_cache = Some((key, loaded));
+                                    cx.notify();
+                                } else {
+                                    loaded.remove_temp();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    if !ready {
+                        div().text_color(t.muted).child(tx("읽는 중…")).into_any_element()
+                    } else {
+                    match &self.preview_cache.as_ref().unwrap().1 {
+                        preview::Preview::Image(path) => {
+                            let path = path.clone();
+                            // 비교 그림은 선택 항목에서 바로 찾고 축소본 썸네일로 보인다.
+                            let second = if self.settings.compare_preview {
+                                let panel = &self.panels[a];
+                                let cursor = panel.cursor;
+                                let found = panel
+                                    .selected
+                                    .iter()
+                                    .filter(|&&i| Some(i) != cursor)
+                                    .filter_map(|&i| panel.entries.get(i))
+                                    .find(|other| !other.is_dir && thumbs::is_image(std::path::Path::new(&other.name)))
+                                    .map(|other| (panel.path().join(&other.name), other.modified, other.size));
+                                found.and_then(|(p, m, size)| self.thumb_path(&p, m, size, 320, cx))
+                            } else {
+                                None
+                            };
+                            match second {
+                                Some(other) => div().flex().flex_row().gap_1()
+                                    .child(img(path).max_w(px(160.)).max_h(px(480.)))
+                                    .child(img(other).max_w(px(160.)).max_h(px(480.)))
+                                    .into_any_element(),
+                                None => img(path).max_w(px(320.)).max_h(px(480.)).into_any_element(),
+                            }
+                        }
+                        preview::Preview::Pdf(png, page, total) => div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(img(png.clone()).max_w(px(320.)).max_h(px(440.)).into_any_element())
+                            .when(*total > 1, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id("pdfprev")
+                                                .px_2()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(t.hover_bg))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.preview_page = this.preview_page.saturating_sub(1);
+                                                    cx.notify();
+                                                }))
+                                                .child(tx("◀ 이전")),
+                                        )
+                                        .child(tf!("{} / {}쪽", page + 1, total))
+                                        .child(
+                                            div()
+                                                .id("pdfnext")
+                                                .px_2()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(t.hover_bg))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.preview_page += 1;
+                                                    cx.notify();
+                                                }))
+                                                .child(tx("다음 ▶")),
+                                        ),
+                                )
+                            })
+                            .into_any_element(),
+                        preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
+                        preview::Preview::Text(text) => div()
+                            .id("previewtext")
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .child(text.clone())
+                            .into_any_element(),
+                        preview::Preview::None(msg) => {
+                            div().text_color(t.muted).child(msg.clone()).into_any_element()
+                        }
+                    }
+                    }
+                }
+                Some(e) => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .text_color(t.muted)
+                    .child(ui_panel::icon(winicons::Kind::Folder, 32.))
+                    .child(tf!("{}\n폴더는 미리보기가 없습니다", e.name))
+                    .into_any_element(),
+                None => div().text_color(t.muted).child(tx("파일을 선택하세요")).into_any_element(),
+            };
+            let bottom_side = self.settings.preview_side == "bottom";
+            Some(
+                div()
+                    .when(bottom_side, |d| d.h(px(240.)).border_t_1())
+                    .when(!bottom_side, |d| d.w(px(PREVIEW_WIDTH)).border_l_1())
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .bg(t.panel_bg)
+                    .border_color(t.border)
+                    .child(div().px_3().py_2().bg(t.header_bg).text_color(t.muted).child(if self.settings.compare_preview { tx("미리보기 (비교: 2개 선택 시 나란히)") } else { tx("미리보기") }))
+                    .child(div().flex_1().p_2().overflow_hidden().child(body))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let delete_dialog: Option<AnyElement> = self.confirm_delete.as_ref().map(|(paths, permanent)| {
+            let names: Vec<AnyElement> = paths
+                .iter()
+                .take(8)
+                .map(|p| div().child(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into_any_element())
+                .collect();
+            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                    .child(label)
+            };
+            // 뒤의 목록은 눌리지 않는다.
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.danger)
+                        .child(if *permanent {
+                            div().text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len()))
+                        } else {
+                            div().child(tf!("{}개를 휴지통으로 보낼까요?", paths.len()))
+                        })
+                        .children(names)
+                        .when(paths.len() > 8, |d| d.child(tf!("… 외 {}개", paths.len() - 8)))
+                        .child(div().flex().flex_row().justify_between().gap_2().pt_2().child(button("delete_cancel", tx("취소 (Esc)"), false, cx)).child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, *permanent, cx))),
+                )
+                .into_any_element()
+        });
+
+        let archive_delete_dialog: Option<AnyElement> = self.confirm_archive_delete.as_ref().map(|(_, inners)| {
+            let names: Vec<AnyElement> = inners
+                .iter()
+                .take(8)
+                .map(|inner| div().child(inner.rsplit('/').next().unwrap_or(inner).to_string()).into_any_element())
+                .collect();
+            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                    .child(label)
+            };
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.danger)
+                        .child(
+                            div()
+                                .text_color(t.danger)
+                                .child(tf!("압축 파일 안에서 {}개를 삭제할까요? 휴지통에 보관되지 않고 되돌릴 수 없습니다.", inners.len())),
+                        )
+                        .children(names)
+                        .when(inners.len() > 8, |d| d.child(tf!("… 외 {}개", inners.len() - 8)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .gap_2()
+                                .pt_2()
+                                .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
+                                .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        let zip_dialog: Option<AnyElement> = (self.input_mode == InputMode::ZipName).then(|| {
+            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                ui_panel::small_button(&t, id).child(label).on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+            };
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(460.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(10.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("R.S AllDir로 압축하기")))
+                        .child(div().child(tf!("{}개를 압축합니다", self.input_targets.len())))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .bg(t.input_bg)
+                                        .border_1()
+                                        .border_color(t.accent)
+                                        .child(input_line(&self.input, &t)),
+                                )
+                                .child(".zip"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .child(button("zip_name_ok", tx("압축하기 (Enter)"), cx))
+                                .child(button("zip_name_cancel", tx("취소 (Esc)"), cx)),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        let bottom: AnyElement = if !matches!(self.input_mode, InputMode::None | InputMode::Rename | InputMode::Search | InputMode::Path | InputMode::SettingsFind | InputMode::ZipName) {
+            let label = match self.input_mode {
+                InputMode::Search => tx("검색"),
+                InputMode::Rename => tx("이름 변경"),
+                InputMode::NewFolder => tx("새 폴더"),
+                InputMode::Path => tx("경로"),
+                InputMode::ZipName => tx("압축 파일 이름"),
+                InputMode::Password => tx("압축 암호"),
+                InputMode::BatchRename => tx("일괄 이름 패턴 {name}_{n}"),
+                InputMode::WorkspaceName => tx("작업공간 이름"),
+                InputMode::ExtColor => tx("확장자 색상 규칙 (예: jpg,png=#e5c07b)"),
+                InputMode::None | InputMode::SettingsFind => "",
+            };
+            div()
+                .px_3()
+                .py_2()
+                .bg(t.input_bg)
+                .flex()
+                .flex_row()
+                .child(format!("{label}: "))
+                .child(if self.input_mode == InputMode::Password {
+                    div().child(format!("{}▏", "●".repeat(self.input.text.chars().count()))).into_any_element()
+                } else {
+                    input_line(&self.input, &t)
+                })
+                .child(tx("  (Enter 확인 · Esc 취소)"))
+                .into_any_element()
+        } else {
+            let index = if !self.settings.index_on {
+                tx("색인 꺼짐").to_string()
+            } else if self.indexing.is_scanning() {
+                tf!("{}개 · 읽는 중", self.indexing.len())
+            } else {
+                tf!("인덱싱 완료: {}개 파일", self.indexing.len())
+            };
+            let selected = self.panels[self.active].selected.len();
+            let total = self.panels[self.active].entries.len();
+            // 왼쪽: 알림이 있으면 알림, 없으면 항목·선택 수. 오른쪽: 색인 상태(흐리게).
+            let message = if self.status.is_empty() {
+                tf!("{}개", total)
+            } else {
+                self.status.clone()
+            };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .h(px(26.))
+                .flex_none()
+                .border_t_1()
+                .border_color(t.border)
+                .text_size(px(12.5))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().child(message))
+                .when(self.settings.index_on && !self.indexing.is_scanning() && self.indexing.len() >= self.settings.index_limit, |d| {
+                    d.child(div().text_color(t.danger).child(tx("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)")))
+                })
+                .when(selected > 0, |d| {
+                    // 선택이 그대로면 용량을 다시 합산하지 않는다.
+                    let panel = &self.panels[self.active];
+                    let fingerprint = panel.selected.iter().fold(0u64, |acc, &i| acc ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23));
+                    let key = (self.active, panel.generation, selected, fingerprint);
+                    let bytes = match self.sel_bytes_cache {
+                        Some((a, g, n, f, bytes)) if (a, g, n, f) == key => bytes,
+                        _ => {
+                            let bytes: u64 = panel.selected.iter().filter_map(|&i| panel.entries.get(i)).filter(|e| !e.is_dir).map(|e| e.size).sum();
+                            self.sel_bytes_cache = Some((key.0, key.1, key.2, key.3, bytes));
+                            bytes
+                        }
+                    };
+                    d.child(div().child(tf!("선택 {}개 · {}", selected, fmt_size(bytes))))
+                })
+                .when_some(self.free.1, |d, free| d.child(div().text_color(t.muted).child(tf!("남은 공간 {}", fmt_size(free)))))
+                .child(div().text_color(t.muted).child(index))
+                .into_any_element()
+        };
+
+        // IME 입력 핸들러 등록용 캔버스 (보이지 않음)
+        let weak = self.weak.clone();
+        let focus = self.focus.clone();
+        let ime_canvas = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                if let Some(entity) = weak.as_ref().and_then(|w| w.upgrade()) {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                }
+            },
+        )
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .w(px(1.))
+        .h(px(1.));
+
+        let panel_count = self.panels.len();
+        let side = if self.settings.preview && !matches!(self.settings.preview_side.as_str(), "off" | "bottom") { PREVIEW_WIDTH } else { 0. };
+        self.panel_width = (f32::from(window.viewport_size().width) - side - 8.) / panel_count.max(1) as f32 - 8.;
+        let mut panel_row: Vec<AnyElement> = Vec::new();
+        for i in 0..panel_count {
+            panel_row.push(ui_panel::render_panel(self, i, cx).into_any_element());
+        }
+        let preview_bottom = self.settings.preview_side == "bottom";
+        let (preview_panel, preview_panel_bottom) = if preview_bottom {
+            (None, preview_panel)
+        } else {
+            (preview_panel, None)
+        };
+        let settings_overlay = if self.show_settings {
+            Some(self.render_settings(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height), cx))
+        } else {
+            None
+        };
+
+        let path_popup = ui_panel::path_popup(self, cx);
+
+        div()
+            .id("root")
+            // 일본어·중국어는 그 언어의 글꼴을 써야 글자 간격과 자형이 맞는다.
+            .when_some(ui_font(lang::current()), |d, font| d.font_family(font))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let a = this.active;
+                this.nav(a, netjobs::Nav::Back);
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let a = this.active;
+                this.nav(a, netjobs::Nav::Fwd);
+                cx.notify();
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if event.modifiers.control {
+                    let dy = match event.delta {
+                        ScrollDelta::Pixels(p) => f32::from(p.y),
+                        ScrollDelta::Lines(l) => l.y,
+                    };
+                    if dy != 0. {
+                        this.settings.zoom_view(dy > 0.);
+                        this.save_settings();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((column, from, width)) = this.resizing {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.settings.col_widths[column] = (width + from - f32::from(event.position.x)).clamp(40., 400.) as u32;
+                    } else {
+                        this.resizing = None;
+                        this.save_settings();
+                    }
+                    cx.notify();
+                }
+                if this.band.is_some() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.move_band(event.position);
+                    } else {
+                        this.band = None;
+                        BAND_ACTIVE.store(false, Ordering::SeqCst);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.row_pressed = false;
+                if this.resizing.take().is_some() {
+                    this.save_settings();
+                }
+                BAND_ACTIVE.store(false, Ordering::SeqCst);
+                if let Some(band) = this.band.take() {
+                    // 움직이지 않고 떼면 줄을 한 번 누른 것이다(이름 칸이 아닌 곳도 탐색기처럼 선택된다).
+                    if !band.moved {
+                        if let Some(i) = band.row {
+                            this.click(band.panel, i, 1, band.mods, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg)
+            .text_color(t.text)
+            .text_size(px(crate::settings::font_px()))
+            .child(div().flex().flex_row().items_center().h(px(MENU_H)).flex_shrink_0().px_1().children(menu_bar))
+            .child(search_row)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .p_2()
+                    .overflow_hidden()
+                    .children(panel_row)
+                    .when_some(if preview_bottom { None } else { preview_panel }, |d, p| d.child(p)),
+            )
+            .when_some(if preview_bottom { preview_panel_bottom } else { None }, |d, p| d.child(p))
+            .child(bottom)
+            .child(ime_canvas)
+            .when_some(self.band_overlay(), |d, p| d.child(p))
+            .when_some(context, |d, p| d.child(p))
+            .when_some(path_popup, |d, p| d.child(p))
+            .when_some(settings_overlay, |d, p| d.child(p))
+            .when_some(search_overlay, |d, p| d.child(p))
+            .when_some(tools_overlay, |d, p| d.child(p))
+            .when_some(delete_dialog, |d, p| d.child(p))
+            .when_some(archive_delete_dialog, |d, p| d.child(p))
+            .when_some(zip_dialog, |d, p| d.child(p))
+    }
+}
