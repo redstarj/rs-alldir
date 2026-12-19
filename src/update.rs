@@ -150,7 +150,8 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = entry.name().strip_prefix("rs-alldir/").map(str::to_string) else { continue };
+        // 배포 zip은 `rs-alldir/` 폴더로 감싸지만, 루트에 파일이 든 zip도 받는다.
+        let name = entry.name().strip_prefix("rs-alldir/").unwrap_or(entry.name()).to_string();
         // Windows는 이름 끝의 점·공백을 떼어 내므로 ".. " 같은 조각이 ".."가 될 수 있다.
         // ':'는 ADS, 예약 이름(CON 등)은 장치가 된다. 그런 조각이 하나라도 있으면 받지 않는다.
         let plain = !name.is_empty()
@@ -332,6 +333,18 @@ mod tests {
         remove_old_files(&dir);
         assert!(!dir.join("my.exe.old").exists() && !dir.join("README.md.old").exists());
         assert!(dir.join("my.exe").exists());
+    }
+
+    #[test]
+    fn an_archive_with_files_at_the_root_also_installs() {
+        let dir = installed("root");
+        let zip = package(&dir, &[("README.md", "new readme"), ("pdfium-licenses/a.txt", "license"), ("portable.txt", ""), ("data/settings.txt", "overwritten"), ("rs-alldir.exe", "new exe")]);
+        apply(&zip, &dir.join("my.exe")).unwrap();
+        assert_eq!(read(&dir, "my.exe"), "new exe");
+        assert_eq!(read(&dir, "README.md"), "new readme");
+        assert_eq!(read(&dir, "pdfium-licenses/a.txt"), "license");
+        assert_eq!(read(&dir, "portable.txt"), "mine");
+        assert_eq!(read(&dir, "data/settings.txt"), "keep");
     }
 
     #[test]

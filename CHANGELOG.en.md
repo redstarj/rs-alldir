@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.8 (2026-12-19)
+
+Fixed
+- Update installation failing: release zips whose files sit at the archive root, without an `rs-alldir/` folder, are now accepted too
+
 ## 0.21.7 (2026-12-18)
 
 Fixed
