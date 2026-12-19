@@ -10,6 +10,17 @@ pub(crate) fn icon(kind: winicons::Kind, size: f32) -> AnyElement {
     }
 }
 
+/// Segoe 아이콘 글꼴 그림 하나.
+pub(crate) fn glyph(glyph: &'static str, color: Rgba) -> AnyElement {
+    div().flex_none().font_family(winicons::FONT).text_color(color).child(glyph).into_any_element()
+}
+
+/// 단추에 도움말을 단다.
+pub(crate) fn with_tip(d: Stateful<Div>, t: &Theme, text: SharedString) -> Stateful<Div> {
+    let (bg, fg, border) = (t.menu_bg, t.text, t.border);
+    d.tooltip(move |_, cx| cx.new(|_| tip::Tip { text: text.clone(), bg, fg, border }).into())
+}
+
 /// 작은 단추 (×, +, ▼ 등).
 pub(crate) fn small_button(t: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
     let hover = t.hover_bg;
@@ -28,9 +39,9 @@ pub(crate) fn small_button(t: &Theme, id: impl Into<ElementId>) -> Stateful<Div>
 }
 
 /// 도구줄의 아이콘 글꼴 단추. 꺼져 있으면 흐리게 보이고 눌리지 않는다.
-fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool) -> Stateful<Div> {
+fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool, tip_text: SharedString) -> Stateful<Div> {
     let hover = t.hover_bg;
-    div()
+    let d = div()
         .id(id)
         .w(px(28.))
         .h(px(24.))
@@ -40,9 +51,10 @@ fn tool(t: &Theme, id: (&'static str, usize), glyph: &'static str, enabled: bool
         .rounded(px(6.))
         .font_family(winicons::FONT)
         .text_size(px(crate::settings::font_px()))
-        .text_color(if enabled { t.text } else { t.border })
+        .text_color(if enabled { t.text } else { t.disabled })
         .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
-        .child(glyph)
+        .child(glyph);
+    with_tip(d, t, tip_text)
 }
 
 /// 주소창 ▼ 목록과 시작에 쓰는 곳: 기본 폴더, 클라우드, 드라이브.
@@ -200,16 +212,17 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
 }
 
 /// 위 도구줄(새 폴더·보기 방식·새로 고침)의 아이콘 단추. 지금 활성 패널에 적용된다.
-pub(crate) fn global_tool(t: &Theme, id: &'static str, glyph: &'static str) -> Stateful<Div> {
-    tool(t, (id, 99), glyph, true)
+pub(crate) fn global_tool(t: &Theme, id: &'static str, glyph: &'static str, tip_text: &'static str) -> Stateful<Div> {
+    tool(t, (id, 99), glyph, true, tx(tip_text).into())
 }
 
 fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let panel = &app.panels[idx];
     let tab = &panel.tabs[panel.tab];
-    let go = |id: &'static str, glyph: &'static str, enabled: bool, cx: &mut Context<App>| {
-        tool(t, (id, idx), glyph, enabled).when(enabled, |d| {
+    let go = |id: &'static str, glyph: &'static str, enabled: bool, label: &'static str, reason: &'static str, cx: &mut Context<App>| {
+        let tip_text: SharedString = if enabled { tx(label).into() } else { format!("{} · {}", tx(label), tx(reason)).into() };
+        tool(t, (id, idx), glyph, enabled, tip_text).when(enabled, |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
                 this.active = idx;
                 match id {
@@ -229,9 +242,9 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(2.))
-        .child(go("back", winicons::BACK, !tab.back.is_empty(), cx))
-        .child(go("fwd", winicons::FORWARD, !tab.fwd.is_empty(), cx))
-        .child(go("up", winicons::UP, panel.has_parent(), cx))
+        .child(go("back", winicons::BACK, !tab.back.is_empty(), "뒤로", "이전 항목이 없습니다", cx))
+        .child(go("fwd", winicons::FORWARD, !tab.fwd.is_empty(), "앞으로", "다음 항목이 없습니다", cx))
+        .child(go("up", winicons::UP, panel.has_parent(), "상위 폴더", "이미 맨 위입니다", cx))
 }
 
 /// 한 줄: 폴더 아이콘, 주소창, ▼(즐겨찾기·폴더·드라이브).
@@ -364,7 +377,7 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
         .child(
             small_button(t, ("drop", idx))
                 .font_family(winicons::FONT)
-                .text_size(px(11.))
+                .text_size(px(12.5))
                 .child(winicons::DOWN)
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let at = event.position();
@@ -452,7 +465,7 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
         let add = here.clone();
         list.push(
             small_button(t, "favadd")
-                .child(tx("★ 현재 폴더를 즐겨찾기에 추가"))
+                .flex().flex_row().items_center().gap_1().child(glyph(winicons::STAR, t.folder)).child(tx("현재 폴더를 즐겨찾기에 추가"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings.favorites.push(add.clone());
                     this.save_settings();
@@ -610,7 +623,8 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let is_active = app.active == idx;
     let grid = app.settings.is_grid();
     let simple = app.settings.view == "simple";
-    let count = app.panels[idx].entries.len() + usize::from(app.panels[idx].has_parent());
+    app.panels[idx].show_parent = app.settings.show_parent_row;
+    let count = app.panels[idx].entries.len() + app.panels[idx].parent_offset();
     let scroll = app.panels[idx].scroll.clone();
     // 격자 기하를 패널에 적어 둔다 (방향키·네모 선택·굴리기가 같은 값을 쓴다).
     let (tile_w, _, _, thumb_h) = app.settings.tile();
@@ -641,7 +655,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                         .px(px(6.))
                         .pt(px(if n == 0 { 2. } else { 12. }))
                         .pb(px(4.))
-                        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(format!("{title} ({total})")))
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(format!("{title} ({total})")))
                         .child(div().flex_1().h(px(1.)).bg(t.border))
                         .into_any_element(),
                 );
@@ -649,6 +663,36 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
             children.push(row);
         }
         div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_col().children(children).into_any_element()
+    } else if app.panels[idx].entries.is_empty() {
+        // 빈 폴더: ".." 줄이 있어도 안내를 함께 보여 준다.
+        let t = app.theme.clone();
+        let parent_row: Vec<AnyElement> = if app.panels[idx].parent_offset() > 0 { app.rows(idx, 0..1, cx) } else { Vec::new() };
+        div()
+            .id(("list", idx))
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .children(parent_row)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_4()
+                    .child(div().font_family(winicons::FONT).text_size(px(20.)).text_color(t.muted).child(winicons::FOLDER))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("이 폴더는 비어 있습니다")))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("새 폴더를 만들거나 파일을 끌어다 놓으세요")))
+                    .child(small_button(&t, ("emptynew", idx)).child(tx("새 폴더")).on_click(cx.listener(move |this, _, _, cx| {
+                        this.active = idx;
+                        this.action("new_folder", cx);
+                        cx.notify();
+                    }))),
+            )
+            .into_any_element()
     } else if grid {
         // 격자도 보이는 행만 만든다 (칸이 수만 개여도 마찬가지다).
         let row_count = count.div_ceil(cols);
@@ -817,7 +861,7 @@ impl App {
     pub(crate) fn grid_rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let cols = self.panels[idx].grid_cols.max(1);
         let tile_h = self.panels[idx].grid_tile.1;
-        let count = self.panels[idx].entries.len() + usize::from(self.panels[idx].has_parent());
+        let count = self.panels[idx].entries.len() + self.panels[idx].parent_offset();
         range
             .map(|row| {
                 let start = row * cols;
@@ -840,7 +884,7 @@ impl App {
             // 간단히: 이름만 보인다.
             shown = Columns { date: false, kind: false, size: false };
         }
-        let offset = usize::from(self.panels[idx].has_parent());
+        let offset = self.panels[idx].parent_offset();
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
         let mut rows = Vec::with_capacity(range.len());

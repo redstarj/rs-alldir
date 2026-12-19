@@ -37,7 +37,7 @@ pub(crate) struct Card {
 }
 
 /// 켜고 끄는 스위치.
-fn switch(t: &Theme, id: impl Into<SharedString>, on: bool, cx: &mut Context<App>) -> AnyElement {
+pub(crate) fn switch(t: &Theme, id: impl Into<SharedString>, on: bool, cx: &mut Context<App>) -> AnyElement {
     let action: SharedString = id.into();
     div()
         .id(ElementId::Name(action.clone()))
@@ -148,7 +148,7 @@ fn render_card(t: &Theme, card: Card, page_name: Option<&str>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(div().px_1().text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.muted).child(heading))
+        .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(heading))
         .child(body)
         .into_any_element()
 }
@@ -195,7 +195,7 @@ impl App {
                 }
                 cx.notify();
             }))
-            .child(div().font_family(winicons::FONT).text_size(px(13.)).text_color(t.muted).child("\u{E721}"))
+            .child(div().font_family(winicons::FONT).text_size(px(12.5)).text_color(t.muted).child("\u{E721}"))
             .child(if finding {
                 input_line(&self.input, &t)
             } else {
@@ -236,7 +236,7 @@ impl App {
                         this.capture_shortcut = None;
                         cx.notify();
                     }))
-                    .child(div().w(px(18.)).font_family(winicons::FONT).text_size(px(15.)).child(*glyph))
+                    .child(div().w(px(18.)).font_family(winicons::FONT).text_size(px(12.5)).child(*glyph))
                     .child(tx(name)),
             );
         }
@@ -285,7 +285,7 @@ impl App {
                     .flex_row()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child(title))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(title))
                     .child(
                         small_button(&t, "setclose")
                             .font_family(winicons::FONT)
@@ -373,7 +373,7 @@ impl App {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(div().px_1().text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("우클릭하면 이렇게 나옵니다")))
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("우클릭하면 이렇게 나옵니다")))
             .child(tabs)
             .child(
                 div()
@@ -470,6 +470,7 @@ impl App {
                         vec![
                             row(&t, tx("숨김 파일 보기"), tx("점(.)으로 시작하는 이름"), switch(&t, "show_hidden", s.show_hidden, cx)),
                             row(&t, tx("파일 확장명 표시"), tx("끄면 report.txt를 report로 보여 줍니다"), switch(&t, "show_ext", s.show_ext, cx)),
+                            row(&t, tx("상위 폴더(..) 줄 표시"), tx("끄면 목록 맨 위의 .. 줄이 사라집니다. 위로 가기는 도구줄 단추와 Backspace로 합니다"), switch(&t, "show_parent_row", s.show_parent_row, cx)),
                         ],
                     ),
                     card(&t, tx("열기"), vec![row(&t, tx("한 번 눌러서 열기"), tx("끄면 두 번 눌러야 합니다"), switch(&t, "single_click", s.single_click, cx))]),
@@ -956,6 +957,12 @@ impl App {
                 }
                 "trash" => self.settings.trash = !self.settings.trash,
                 "show_ext" => self.settings.show_ext = !self.settings.show_ext,
+                "show_parent_row" => {
+                    self.settings.show_parent_row = !self.settings.show_parent_row;
+                    for p in &mut self.panels {
+                        p.show_parent = self.settings.show_parent_row;
+                    }
+                }
                 "single_click" => self.settings.single_click = !self.settings.single_click,
                 "sync_nav" => self.toggle_sync_nav(),
                 "folder_size" => self.toggle_folder_size(),

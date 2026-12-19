@@ -22,6 +22,8 @@ pub struct Theme {
     pub button_bg: Rgba,
     pub folder: Rgba,
     pub danger: Rgba,
+    /// 비활성 단추 글자. 테두리색과 따로 둬서 배경 위에서도 읽힌다.
+    pub disabled: Rgba,
 }
 
 /// `RRGGBB`(앞의 #은 있어도 된다)를 색으로.
@@ -63,7 +65,8 @@ impl Theme {
     pub fn with_accent(mut self, color: Rgba) -> Self {
         self.selected_bg = color;
         self.accent = if self.name == "dark" {
-            Rgba { r: color.r + (1.0 - color.r) * 0.3, g: color.g + (1.0 - color.g) * 0.3, b: color.b + (1.0 - color.b) * 0.3, a: 1.0 }
+            // 어두운 바탕에서 강조 글자가 4.5:1 아래로 떨어지지 않게 충분히 밝힌다.
+            Rgba { r: color.r + (1.0 - color.r) * 0.45, g: color.g + (1.0 - color.g) * 0.45, b: color.b + (1.0 - color.b) * 0.45, a: 1.0 }
         } else {
             color
         };
@@ -80,7 +83,7 @@ impl Theme {
             header_active_bg: rgb(0x2d2e35),
             text: rgb(0xd6d8de),
             muted: rgb(0x8b8e98),
-            accent: rgb(0xbe4650),
+            accent: rgb(0xe07a82),
             selected_bg: rgb(0x962630),
             selected_text: rgb(0xffebeb),
             hover_bg: rgb(0x393a43),
@@ -90,6 +93,7 @@ impl Theme {
             button_bg: rgb(0x2d2e35),
             folder: rgb(0xf0be5a),
             danger: rgb(0xff7878),
+            disabled: rgb(0x9a9daa),
         }
     }
 
@@ -101,7 +105,7 @@ impl Theme {
             header_bg: rgb(0xf3f4f6),
             header_active_bg: rgb(0xe7e9ed),
             text: rgb(0x26282e),
-            muted: rgb(0x767983),
+            muted: rgb(0x646874),
             accent: rgb(0xc83c46),
             selected_bg: rgb(0xc83c46),
             selected_text: rgb(0xffffff),
@@ -112,6 +116,7 @@ impl Theme {
             button_bg: rgb(0xe7e9ed),
             folder: rgb(0xaa6e0a),
             danger: rgb(0xb41e28),
+            disabled: rgb(0x6f737e),
         }
     }
 
@@ -155,6 +160,7 @@ impl Theme {
                 "menu_bg" => theme.menu_bg = color,
                 "input_bg" => theme.input_bg = color,
                 "danger" => theme.danger = color,
+                "disabled" => theme.disabled = color,
                 _ => {}
             }
         }
@@ -183,19 +189,12 @@ pub const MENUS: &[MenuDef] = &[
             ("삭제 (Delete)", "delete"),
             ("되돌리기 (Ctrl+Z)", "undo"),
             ("", ""),
-            ("zip으로 압축", "zip_create"),
-            ("R.S AllDir로 압축하기…", "zip_create_named"),
-            ("여기에 압축 풀기", "zip_extract"),
-            ("이름 폴더에 압축 풀기", "zip_extract_folder"),
-            ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
-            ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+            ("압축 파일", "submenu_archive"),
             ("", ""),
             ("즐겨찾기에 추가", "fav_add"),
             ("탐색기에서 위치 열기", "reveal"),
             ("", ""),
-            ("목록 내보내기 CSV", "export_csv"),
-            ("목록 내보내기 TXT", "export_txt"),
-            ("목록 내보내기 HTML", "export_html"),
+            ("목록 내보내기", "submenu_export"),
             ("중복 파일 찾기", "find_duplicates"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
             ("", ""),
@@ -272,6 +271,26 @@ pub const MENUS: &[MenuDef] = &[
     },
 ];
 
+/// 파일 메뉴의 하위 메뉴. id가 `submenu_`로 시작하는 항목을 가리키면 옆에 열린다.
+pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match id {
+        "submenu_archive" => Some(&[
+            ("zip으로 압축", "zip_create"),
+            ("R.S AllDir로 압축하기…", "zip_create_named"),
+            ("여기에 압축 풀기", "zip_extract"),
+            ("이름 폴더에 압축 풀기", "zip_extract_folder"),
+            ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
+            ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+        ]),
+        "submenu_export" => Some(&[
+            ("목록 내보내기 CSV", "export_csv"),
+            ("목록 내보내기 TXT", "export_txt"),
+            ("목록 내보내기 HTML", "export_html"),
+        ]),
+        _ => None,
+    }
+}
+
 /// 바로 가기 메뉴의 기본 항목과 순서. 묶음이 바뀌는 곳마다 구분선이 들어간다.
 pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("열기 (Enter)", "open"),
@@ -329,5 +348,32 @@ pub fn context_group(id: &str) -> u8 {
         "fav_add" | "reveal" | "copy_path" => 3,
         "new_folder" | "rename" | "batch_rename" | "undo" | "delete" => 4,
         _ => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Rgba) -> f32 {
+        let f = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn contrast_meets_readability_floor() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for bg in [theme.bg, theme.panel_bg, theme.header_bg, theme.menu_bg] {
+                assert!(contrast(theme.text, bg) >= 4.5, "{} text", theme.name);
+                assert!(contrast(theme.muted, bg) >= 4.5, "{} muted", theme.name);
+                assert!(contrast(theme.accent, bg) >= 4.5, "{} accent", theme.name);
+                assert!(contrast(theme.disabled, bg) >= 3.0, "{} disabled", theme.name);
+            }
+            assert!(contrast(theme.selected_text, theme.selected_bg) >= 4.5, "{} selected", theme.name);
+        }
     }
 }

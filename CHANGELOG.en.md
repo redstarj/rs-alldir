@@ -2,6 +2,20 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.12 (2026-12-19)
+
+New
+- Settings → Navigation can show or hide the ".." (parent folder) row at the top of the list. Hiding it reduces mouse slips; go up with the toolbar button or Backspace
+- Empty folders show a hint and a New folder button
+- Archive commands and list export in the File menu are folded into submenus
+
+Fixed
+- Emoji icons in search, preview and search results are replaced with the Segoe icon font and Explorer icons
+- The Tools window uses the same cards as Settings, with switches for on/off items and CSV/TXT/HTML grouped as one export control
+- Muted text in the light theme and accent text in the dark theme now meet 4.5:1 contrast, and disabled buttons no longer reuse the border color. Icon buttons have tooltips, including the reason when disabled
+- In delete confirmations, Cancel sits on the left and the destructive button on the right in red, with the same corner radius as other dialogs
+- Text sizes are reduced to three: 12.5 captions, body (your setting), and 20 titles
+
 ## 0.21.11 (2026-12-19)
 
 Fixed

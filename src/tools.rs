@@ -236,7 +236,7 @@ pub fn export_html(rows: &[ListRow], title: &str, labels: &ListLabels, fmt_size:
         let size = row.size.map(&fmt_size).unwrap_or_default();
         out.push_str(&format!(
             "<tr><td>{}{}</td><td>{}</td><td class=\"n\">{}</td><td>{}</td></tr>\n",
-            if row.is_dir { "📁 " } else { "" },
+            if row.is_dir { format!("[{}] ", labels.folder) } else { String::new() },
             html_escape(&row.name),
             html_escape(if row.is_dir {
                 labels.folder

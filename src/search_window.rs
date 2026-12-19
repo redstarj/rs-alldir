@@ -517,7 +517,7 @@ impl SearchView {
                             this.open_selected(cx);
                         }
                     }))
-                    .child(cell(Some(260.)).child(format!("{} {name}", if found.is_dir { "📁" } else { "📄" })))
+                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(crate::ui_panel::icon(crate::winicons::Kind::of(&name, found.is_dir), 16.)).child(name))
                     .child(cell(None).child(parent))
                     .child(cell(Some(90.)).flex().justify_end().child(size))
                     .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
@@ -526,8 +526,18 @@ impl SearchView {
             .collect()
     }
 
-    fn action_button(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
-        crate::ui_panel::small_button(&self.theme, id).child(tx(label)).on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
+    fn action_button(&self, id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        let t = &self.theme;
+        let d = crate::ui_panel::small_button(t, id)
+            .when(!enabled, |d| d.text_color(t.disabled))
+            .child(tx(label));
+        let d = if enabled {
+            d.on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
+        } else {
+            d
+        };
+        let tip: SharedString = if enabled { tx(label).into() } else { format!("{} · {}", tx(label), tx("결과를 먼저 고르세요")).into() };
+        crate::ui_panel::with_tip(d, t, tip)
     }
 }
 
@@ -584,7 +594,6 @@ impl Render for SearchView {
         let preview_pane = if self.show_preview { Some(self.preview_pane(cx)) } else { None };
         let preview_on = self.show_preview;
         let have = self.selected.is_some();
-        let dim = |on: bool| if on { 1.0 } else { 0.4 };
 
         div()
             .size_full()
@@ -667,20 +676,20 @@ impl Render for SearchView {
                     .gap_2()
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(format!("{status}{scanning} {}", self.note)))
                     .child(
-                        self.action_button("act_preview", "미리보기", cx, |this, cx| {
+                        self.action_button("act_preview", "미리보기", true, cx, |this, cx| {
                             this.show_preview = !this.show_preview;
                             this.load_preview(cx);
                             cx.notify();
                         })
                         .when(preview_on, |d| d.bg(t.selected_bg).text_color(t.selected_text)),
                     )
-                    .child(self.action_button("act_open", "열기", cx, |this, cx| this.open_selected(cx)).opacity(dim(have)))
-                    .child(self.action_button("act_main", "메인 창에서 위치 보기", cx, |this, cx| {
+                    .child(self.action_button("act_open", "열기", have, cx, |this, cx| this.open_selected(cx)))
+                    .child(self.action_button("act_main", "메인 창에서 위치 보기", have, cx, |this, cx| {
                         if let Some(path) = this.selected_found().map(|f| f.path.clone()) {
                             this.show_in_main(path, cx);
                         }
-                    }).opacity(dim(have)))
-                    .child(self.action_button("act_reveal", "탐색기로 보기", cx, |this, _| this.reveal_selected()).opacity(dim(have))),
+                    }))
+                    .child(self.action_button("act_reveal", "탐색기로 보기", have, cx, |this, _| this.reveal_selected())),
             )
     }
 }

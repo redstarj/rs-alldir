@@ -475,63 +475,91 @@ impl App {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 40.).clamp(520., 980.);
         let height = (f32::from(size.height) - 90.).clamp(340., 700.);
-        let button = |id: &'static str, label: String, on: bool| {
-            ui_panel::small_button(&t, id)
-                .when(on, |d| d.bg(t.header_active_bg).text_color(t.accent))
-                .child(label)
+        // 설정창과 같은 카드 모양: 이름·설명 왼쪽, 조작 오른쪽.
+        let card = |title: &'static str, desc: &'static str, control: AnyElement| {
+            div()
+                .flex_1()
+                .min_w(px(260.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.header_bg)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tx(title)))
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(desc))),
+                )
+                .child(control)
         };
+        let export = div()
+            .flex()
+            .flex_row()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(t.button_bg)
+            .child(ui_panel::small_button(&t, "tools_csv").child("CSV").on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("csv");
+                cx.notify();
+            })))
+            .child(ui_panel::small_button(&t, "tools_txt").child("TXT").on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("txt");
+                cx.notify();
+            })))
+            .child(ui_panel::small_button(&t, "tools_html").child("HTML").on_click(cx.listener(|this, _, _, cx| {
+                this.export_list("html");
+                cx.notify();
+            })))
+            .into_any_element();
         let actions = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap_2()
-            .child(
-                button("tools_sync", format!("{} {}", if self.settings.sync_nav { "●" } else { "○" }, tx("동기 탐색")), self.settings.sync_nav)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_sync_nav();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                button(
-                    "tools_foldersize",
-                    format!("{} {}", if self.settings.folder_size { "●" } else { "○" }, tx("폴더 크기 표시")),
-                    self.settings.folder_size,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_folder_size();
+            .child(card("동기 탐색", "한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다", crate::ui_settings::switch(&t, "sync_nav", self.settings.sync_nav, cx)))
+            .child(card("폴더 크기 표시", "크기 칸에 폴더 크기를 계산해 보여 줍니다", crate::ui_settings::switch(&t, "folder_size", self.settings.folder_size, cx)))
+            .child(card("목록 내보내기", "지금 목록을 파일로 저장합니다", export))
+            .child(card(
+                "중복 파일 찾기",
+                "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
+                ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
+                    this.find_duplicates();
                     cx.notify();
-                })),
-            )
-            .child(button("tools_csv", tx("목록 내보내기 CSV").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.export_list("csv");
-                cx.notify();
-            })))
-            .child(button("tools_txt", tx("목록 내보내기 TXT").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.export_list("txt");
-                cx.notify();
-            })))
-            .child(button("tools_html", tx("목록 내보내기 HTML").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.export_list("html");
-                cx.notify();
-            })))
-            .child(button("tools_dup", tx("중복 파일 찾기").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.find_duplicates();
-                cx.notify();
-            })))
-            .child(button("tools_cmp", tx("폴더 비교 (반대 패널과)").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.compare_folders();
-                cx.notify();
-            })))
-            .child(button("tools_wssave", tx("작업공간 저장…").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                let n = this.settings.workspaces.len() + 1;
-                this.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
-                cx.notify();
-            })))
-            .child(button("tools_extadd", tx("확장자 색상 규칙 추가…").into(), false).on_click(cx.listener(|this, _, _, cx| {
-                this.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
-                cx.notify();
-            })));
+                })).into_any_element(),
+            ))
+            .child(card(
+                "폴더 비교 (반대 패널과)",
+                "반대 패널과 비교해 다른 항목을 골라 둡니다",
+                ui_panel::small_button(&t, "tools_cmp").child(tx("비교")).on_click(cx.listener(|this, _, _, cx| {
+                    this.compare_folders();
+                    cx.notify();
+                })).into_any_element(),
+            ))
+            .child(card(
+                "작업공간 저장…",
+                "지금 패널·탭 구성을 이름 붙여 저장합니다",
+                ui_panel::small_button(&t, "tools_wssave").child(tx("저장")).on_click(cx.listener(|this, _, _, cx| {
+                    let n = this.settings.workspaces.len() + 1;
+                    this.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
+                    cx.notify();
+                })).into_any_element(),
+            ))
+            .child(card(
+                "확장자 색상 규칙 추가…",
+                "확장자마다 이름 색을 정합니다",
+                ui_panel::small_button(&t, "tools_extadd").child(tx("추가")).on_click(cx.listener(|this, _, _, cx| {
+                    this.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
+                    cx.notify();
+                })).into_any_element(),
+            ));
 
         let mut side: Vec<AnyElement> = Vec::new();
         side.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("저장한 작업공간")).into_any_element());
@@ -630,7 +658,7 @@ impl App {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::BOLD).child(if self.tools_title.is_empty() {
+                    .child(div().flex_1().text_size(px(20.)).font_weight(FontWeight::BOLD).child(if self.tools_title.is_empty() {
                         tx("도구").to_string()
                     } else {
                         self.tools_title.clone()

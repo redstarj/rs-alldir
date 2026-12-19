@@ -116,9 +116,9 @@ pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(match level {
                         1 => 20.,
-                        2 => 17.,
+                        2 => 20.,
                         3 => 15.,
-                        _ => 13.5,
+                        _ => 12.5,
                     }))
                     .child(text.clone()),
             ),
@@ -134,7 +134,7 @@ pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str
             ),
             docview::Block::Table(rows) => out.child(table(rows, t, true)),
             docview::Block::Sheet(name, rows) => out
-                .child(div().pt_2().font_weight(FontWeight::BOLD).text_size(px(15.)).child(name.clone()))
+                .child(div().pt_2().font_weight(FontWeight::BOLD).text_size(px(12.5)).child(name.clone()))
                 .child(table(rows, t, true)),
         };
     }
@@ -180,6 +180,8 @@ struct Panel {
     generation: u64,
     /// 열 머리글로 고른 정렬. 비어 있으면 설정의 기본 정렬.
     sort: String,
+    /// ".." 줄을 그릴지. 설정에서 가져와 그릴 때 맞춘다.
+    show_parent: bool,
 }
 
 /// `sort`는 "name"·"size"·"date"·"ext", 거꾸로면 뒤에 "_desc". 폴더는 늘 앞에 둔다.
@@ -343,6 +345,7 @@ impl Panel {
             grid_mode: false,
             generation: 0,
             sort: String::new(),
+            show_parent: true,
         }
     }
     fn effective_sort<'a>(&'a self, default: &'a str) -> &'a str {
@@ -371,14 +374,14 @@ impl Panel {
     }
     /// 그 줄(칸)이 보이게 굴린다. 격자에서는 칸이 든 행으로 굴린다.
     fn reveal(&self, i: usize) {
-        let child = i + usize::from(self.has_parent());
+        let child = i + self.parent_offset();
         let item = if self.grid_mode { child / self.grid_cols.max(1) } else { child };
         self.scroll.scroll_to_item(item, ScrollStrategy::Nearest);
     }
     /// 아이콘 보기에서 위(`down`이 거짓)나 아래 줄의 가장 가까운 칸.
     fn grid_neighbor(&self, i: usize, down: bool) -> Option<usize> {
         let cols = self.grid_cols.max(1);
-        let offset = usize::from(self.has_parent());
+        let offset = self.parent_offset();
         let place = |n: usize| (((n + offset) % cols) as f32, ((n + offset) / cols) as f32);
         let places: Vec<(f32, f32)> = (0..self.entries.len()).map(place).collect();
         Some(nearest_in_next_row(&places, place(i), down).unwrap_or(i))
@@ -490,6 +493,10 @@ impl Panel {
     /// 내 PC가 맨 위다. 드라이브의 뿌리에서도 한 단계 위가 있다(내 PC).
     fn has_parent(&self) -> bool {
         !self.is_mypc()
+    }
+    /// 목록에서 ".." 줄이 차지하는 칸 수. 숨기면 0이라 커서·선택 계산이 그대로 맞는다.
+    fn parent_offset(&self) -> usize {
+        usize::from(self.show_parent && self.has_parent())
     }
     fn go(&mut self, path: PathBuf, inner: Option<String>, show_hidden: bool, sort: &str) {
         let cur = (self.path().clone(), self.tabs[self.tab].archive_inner.clone());
@@ -731,6 +738,8 @@ struct App {
     focus: FocusHandle,
     weak: Option<WeakEntity<App>>,
     open_menu: Option<usize>,
+    /// 파일 메뉴에서 펼쳐 둔 하위 메뉴 id.
+    open_submenu: Option<&'static str>,
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
     typeahead: (String, std::time::Instant),
     /// 너비를 바꾸는 중인 칸: (칸 번호, 누른 x, 그때 너비).
@@ -1061,6 +1070,7 @@ impl App {
         self.active = panel;
         self.context_menu = None;
         self.open_menu = None;
+        self.open_submenu = None;
         self.preview_page = 0;
         // 다른 곳을 누르면 입력을 그만둔다. 이름을 고치는 그 줄은 그대로 둔다.
         if self.input_mode != InputMode::None {
@@ -1359,6 +1369,7 @@ impl App {
         self.search_open = true;
         self.search_all = all;
         self.open_menu = None;
+        self.open_submenu = None;
         self.context_menu = None;
         self.search_hits.clear();
         self.search_sel = None;
@@ -1621,6 +1632,7 @@ impl App {
 
     fn action(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.open_submenu = None;
         self.context_menu = None;
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
@@ -2409,6 +2421,7 @@ impl App {
             }
             "escape" => {
                 self.open_menu = None;
+                self.open_submenu = None;
                 self.context_menu = None;
                 self.path_popup = None;
                 self.tools_open = false;
@@ -2474,7 +2487,7 @@ impl App {
                 p.selected.insert(i);
             }
         }
-        let child = p.cursor.map(|i| i + usize::from(p.has_parent()));
+        let child = p.cursor.map(|i| i + p.parent_offset());
         let at = if grid {
             let base = p.scroll.0.borrow().base_handle.clone();
             let area = base.bounds();
@@ -2495,6 +2508,7 @@ impl App {
             point(area.origin.x + px(60.), (area.top() + base.offset().y + px(row * ROW_H)).clamp(area.top(), area.bottom()))
         };
         self.open_menu = None;
+        self.open_submenu = None;
         self.context_blank = child.is_none();
         self.context_menu = Some((f32::from(at.x), f32::from(at.y)));
     }
@@ -2806,7 +2820,6 @@ impl App {
                 let sub = if selected { t.selected_text } else { t.muted };
                 let size = if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) };
                 let date = fmt_date(hit.secs);
-                let icon = if hit.is_dir { "📁" } else { "📄" };
                 Some(
                     div()
                         .id(("hit", i))
@@ -2831,7 +2844,7 @@ impl App {
                                 cx.notify();
                             }),
                         )
-                        .child(div().flex_none().w(px(18.)).child(icon))
+                        .child(div().flex_none().w(px(18.)).child(ui_panel::icon(winicons::Kind::of(&name, hit.is_dir), 16.)))
                         .child(
                             div()
                                 .flex_1()
@@ -2839,7 +2852,7 @@ impl App {
                                 .flex()
                                 .flex_col()
                                 .child(div().h(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                                .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(sub).child(folder)),
+                                .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(sub).child(folder)),
                         )
                         .child(div().flex_none().w(px(W_SIZE)).text_right().text_size(px(12.5)).text_color(sub).child(size))
                         .child(div().flex_none().w(px(W_DATE)).text_size(px(12.5)).text_color(sub).child(date))
@@ -3126,6 +3139,7 @@ impl App {
         self.active = idx;
         self.cancel_input();
         self.open_menu = None;
+        self.open_submenu = None;
         let base = if mods.control || mods.shift { self.panels[idx].selected.clone() } else { HashSet::new() };
         if !(mods.control || mods.shift) {
             self.panels[idx].selected.clear();
@@ -3148,7 +3162,7 @@ impl App {
         let (y0, y1) = if band.start.y < cur_y { (band.start.y, cur_y) } else { (cur_y, band.start.y) };
         let grid = self.settings.is_grid();
         let panel = &mut self.panels[band.panel];
-        let offset = usize::from(panel.has_parent());
+        let offset = panel.parent_offset();
         if grid {
             // 칸 자리는 열 수×칸 크기로 계산한다. 네모에 닿는 행·열만 훑는다.
             let (x0, x1) = if band.start.x < position.x { (band.start.x, position.x) } else { (position.x, band.start.x) };
@@ -3225,12 +3239,83 @@ impl Render for App {
                     if id.is_empty() {
                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                     }
+                    if let Some(sub) = theme::submenu(id) {
+                        let open = self.open_submenu == Some(id);
+                        let flyout: Option<AnyElement> = open.then(|| {
+                            let items: Vec<AnyElement> = sub
+                                .iter()
+                                .enumerate()
+                                .map(|(si, (label, id))| {
+                                    let id = *id;
+                                    div()
+                                        .id(("submenuitem", mi * 1000 + ii * 100 + si))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover_bg))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                                        .child(self.menu_label(label, id))
+                                        .into_any_element()
+                                })
+                                .collect();
+                            div()
+                                .absolute()
+                                .top(px(-5.))
+                                .left(px(212.))
+                                .min_w(px(240.))
+                                .whitespace_nowrap()
+                                .rounded(px(10.))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .p_1()
+                                .bg(t.menu_bg)
+                                .border_1()
+                                .border_color(t.border)
+                                .occlude()
+                                .children(items)
+                                .into_any_element()
+                        });
+                        return div()
+                            .id(("menuitem", mi * 100 + ii))
+                            .relative()
+                            .px_3()
+                            .py_1()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .when(open, |d| d.bg(t.hover_bg))
+                            .hover(|s| s.bg(t.hover_bg))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && this.open_submenu != Some(id) {
+                                    this.open_submenu = Some(id);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_submenu = if this.open_submenu == Some(id) { None } else { Some(id) };
+                                cx.notify();
+                            }))
+                            .child(div().flex_1().child(tx(label)))
+                            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
+                            .children(flyout.map(|f| deferred(f).with_priority(2)))
+                            .into_any_element();
+                    }
                     div()
                         .id(("menuitem", mi * 100 + ii))
                         .px_3()
                         .py_1()
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_bg))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered && this.open_submenu.is_some() {
+                                this.open_submenu = None;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                         .child(self.menu_label(label, id))
                         .into_any_element()
@@ -3275,12 +3360,14 @@ impl Render for App {
                         // 열려 있던 같은 제목을 누르면 닫기만 한다(바깥 누름 처리가 먼저 닫아 둔다).
                         let just_closed = this.menu_closed.take().is_some_and(|(m, at)| m == mi && at.elapsed().as_millis() < 300);
                         this.open_menu = if just_closed || this.open_menu == Some(mi) { None } else { Some(mi) };
+                        this.open_submenu = None;
                         cx.notify();
                     }))
                     // 하나라도 열려 있으면 다른 제목 위로 마우스를 옮기는 것만으로 그 메뉴가 열린다.
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered && this.open_menu.is_some() && this.open_menu != Some(mi) {
                             this.open_menu = Some(mi);
+                            this.open_submenu = None;
                             cx.notify();
                         }
                     }))
@@ -3319,13 +3406,15 @@ impl Render for App {
                         this.open_search(false);
                         cx.notify();
                     }))
-                    .child(div().whitespace_nowrap().text_color(t.muted).child(tx("🔍 이 폴더에서 찾기…"))),
+                    .child(ui_panel::glyph(winicons::SEARCH, t.muted)).child(div().whitespace_nowrap().text_color(t.muted).child(tx("이 폴더에서 찾기…"))),
             )
             .child(
                 ui_panel::small_button(&t, "searchwindow")
                     .bg(t.selected_bg)
                     .text_color(t.selected_text)
-                    .child(tx("🔎 전체 검색"))
+                    .flex().flex_row().items_center().gap_1()
+                    .child(ui_panel::glyph(winicons::SEARCH, t.selected_text))
+                    .child(tx("전체 검색"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_search(true);
                         cx.notify();
@@ -3339,9 +3428,9 @@ impl Render for App {
                     .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
             )
             .child(div().flex_1())
-            .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER).on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
-            .child(ui_panel::global_tool(&t, "view", if self.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }).on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
-            .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH).on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
+            .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER, "새 폴더").on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
+            .child(ui_panel::global_tool(&t, "view", if self.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }, "보기 방식 바꾸기").on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
+            .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH, "새로 고침").on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
 
 
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
@@ -3587,8 +3676,14 @@ impl Render for App {
                     }
                 }
                 Some(e) => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
                     .text_color(t.muted)
-                    .child(tf!("📁 {}\n항목 미리보기 없음", e.name))
+                    .child(ui_panel::icon(winicons::Kind::Folder, 32.))
+                    .child(tf!("{}\n폴더는 미리보기가 없습니다", e.name))
                     .into_any_element(),
                 None => div().text_color(t.muted).child(tx("파일을 선택하세요")).into_any_element(),
             };
@@ -3616,14 +3711,15 @@ impl Render for App {
                 .take(8)
                 .map(|p| div().child(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into_any_element())
                 .collect();
-            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
                 div()
                     .id(id)
                     .px_3()
                     .py_1()
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .bg(t.input_bg)
-                    .hover(|s| s.bg(t.hover_bg))
+                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                     .child(label)
             };
@@ -3644,6 +3740,8 @@ impl Render for App {
                         .flex_col()
                         .gap_2()
                         .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
                         .bg(t.menu_bg)
                         .border_1()
                         .border_color(t.danger)
@@ -3654,7 +3752,7 @@ impl Render for App {
                         })
                         .children(names)
                         .when(paths.len() > 8, |d| d.child(tf!("… 외 {}개", paths.len() - 8)))
-                        .child(div().flex().flex_row().gap_2().child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, cx)).child(button("delete_cancel", tx("취소 (Esc)"), cx))),
+                        .child(div().flex().flex_row().justify_between().gap_2().pt_2().child(button("delete_cancel", tx("취소 (Esc)"), false, cx)).child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, *permanent, cx))),
                 )
                 .into_any_element()
         });
@@ -3665,14 +3763,15 @@ impl Render for App {
                 .take(8)
                 .map(|inner| div().child(inner.rsplit('/').next().unwrap_or(inner).to_string()).into_any_element())
                 .collect();
-            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
                 div()
                     .id(id)
                     .px_3()
                     .py_1()
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .bg(t.input_bg)
-                    .hover(|s| s.bg(t.hover_bg))
+                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                     .child(label)
             };
@@ -3692,6 +3791,8 @@ impl Render for App {
                         .flex_col()
                         .gap_2()
                         .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
                         .bg(t.menu_bg)
                         .border_1()
                         .border_color(t.danger)
@@ -3706,9 +3807,11 @@ impl Render for App {
                             div()
                                 .flex()
                                 .flex_row()
+                                .justify_between()
                                 .gap_2()
-                                .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), cx))
-                                .child(button("archive_delete_cancel", tx("취소 (Esc)"), cx)),
+                                .pt_2()
+                                .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
+                                .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
                         ),
                 )
                 .into_any_element()
@@ -4079,6 +4182,7 @@ fn main() {
                         focus,
                         weak: None,
                         open_menu: None,
+                        open_submenu: None,
                         typeahead: (String::new(), std::time::Instant::now()),
                         band: None,
                         resizing: None,

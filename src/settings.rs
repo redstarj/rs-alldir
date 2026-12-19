@@ -59,6 +59,8 @@ pub struct Settings {
     pub show_ext: bool,
     /// 한 번 눌러서 열지(끄면 두 번).
     pub single_click: bool,
+    /// 목록 맨 위의 ".."(상위 폴더) 줄을 보일지. 끄면 마우스 오조작이 줄고, 위로 가기는 도구줄·단축키로 한다.
+    pub show_parent_row: bool,
     /// 처음 열 곳: "pc"(내 PC) 또는 "home"(사용자 폴더).
     pub start_in: String,
     /// 강조 색 `RRGGBB`. 비면 테마 기본.
@@ -113,6 +115,7 @@ impl Default for Settings {
             compare_preview: false,
             show_ext: true,
             single_click: false,
+            show_parent_row: true,
             start_in: "pc".into(),
             accent: String::new(),
             font_size: 12,
@@ -292,6 +295,7 @@ impl Settings {
         line("compare_preview", bool_text(self.compare_preview));
         line("show_ext", bool_text(self.show_ext));
         line("single_click", bool_text(self.single_click));
+        line("show_parent_row", bool_text(self.show_parent_row));
         line("start_in", &self.start_in);
         line("accent", &self.accent);
         line("font_size", &self.font_size.to_string());
@@ -489,6 +493,7 @@ impl Settings {
                 "compare_preview" => set_bool(&mut s.compare_preview, value),
                 "show_ext" => set_bool(&mut s.show_ext, value),
                 "single_click" => set_bool(&mut s.single_click, value),
+                "show_parent_row" => set_bool(&mut s.show_parent_row, value),
                 "font_size" => {
                     if let Ok(n) = value.trim().parse::<u32>() {
                         s.font_size = n.clamp(10, 20);
@@ -557,6 +562,7 @@ mod tests {
             compare_preview: true,
             show_ext: false,
             single_click: true,
+            show_parent_row: false,
             start_in: "home".into(),
             accent: "1f6fcb".into(),
             font_size: 14,

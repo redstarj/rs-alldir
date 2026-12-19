@@ -18,6 +18,9 @@ pub const PICTURES: &str = "\u{E91B}";
 pub const REFRESH: &str = "\u{E72C}";
 pub const DOWN: &str = "\u{E70D}";
 pub const CLOSE: &str = "\u{E711}";
+pub const SEARCH: &str = "\u{E721}";
+pub const FOLDER: &str = "\u{E8B7}";
+pub const STAR: &str = "\u{E734}";
 
 /// 셸에서 가져올 아이콘.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
