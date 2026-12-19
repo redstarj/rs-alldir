@@ -102,6 +102,26 @@ impl<'a> Item<'a> {
         path
     }
 
+    /// 자식이 색인돼 있어 폴더임이 확실한 항목인지. 빈 폴더는 자식이 없어 여기서 알 수 없다.
+    /// 디스크를 읽지 않으므로 검색에서 `path.is_dir()`(stat) 대신 먼저 쓴다.
+    pub fn is_known_dir(&self) -> bool {
+        self.index.find_dir_part(self.entry().dir, self.raw_name()).is_some()
+    }
+
+    /// 경로 맨 앞 글자(대문자). 드라이브 조건을 경로 문자열을 만들지 않고 거른다.
+    pub fn drive_letter(&self) -> Option<char> {
+        let mut chain = vec![self.entry().dir];
+        let mut at = self.entry().dir;
+        while self.index.dirs[at as usize].parent != NO_PARENT {
+            at = self.index.dirs[at as usize].parent;
+            chain.push(at);
+        }
+        chain.iter().rev().find_map(|&d| {
+            let d = &self.index.dirs[d as usize];
+            slice(&self.index.names, d.name_off, d.name_len).to_str().and_then(|n| n.chars().next())
+        }).map(|c| c.to_ascii_uppercase())
+    }
+
     pub fn size(&self) -> u64 {
         u64::from(self.entry().size_high) << 32 | u64::from(self.entry().size_low)
     }

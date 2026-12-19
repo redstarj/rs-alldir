@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use notify::Watcher;
@@ -48,7 +49,11 @@ pub struct Indexing {
     home: PathBuf,
     cache_file: PathBuf,
     options: Options,
-    index: Index,
+    /// 검색은 백그라운드에서 읽기 잠금으로, 반영은 화면 쪽에서 쓰기 잠금으로 한다.
+    /// 화면이 멈추지 않게 반영 쪽은 잠금을 못 잡으면 다음 차례로 미룬다(`drain`).
+    index: Arc<RwLock<Index>>,
+    /// 읽기 잠금을 못 잡을 때(검색 중) 상태 줄에 쓸 마지막 개수.
+    len_cache: Cell<usize>,
     rx: Option<Receiver<IndexMsg>>,
     watcher: Option<notify::RecommendedWatcher>,
     watch_rx: Option<WatchRx>,
@@ -131,7 +136,8 @@ impl Indexing {
             home,
             cache_file,
             options,
-            index: Index::default(),
+            index: Arc::new(RwLock::new(Index::default())),
+            len_cache: Cell::new(0),
             rx: None,
             watcher: None,
             watch_rx: None,
@@ -189,6 +195,19 @@ impl Indexing {
         indexer::excluded(&self.excluded, self.root_of(path), path)
     }
 
+    fn index_read(&self) -> std::sync::RwLockReadGuard<'_, Index> {
+        self.index.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn index_write(&self) -> RwLockWriteGuard<'_, Index> {
+        self.index.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 백그라운드 검색이 쓸 공유 색인.
+    pub fn shared_index(&self) -> Arc<RwLock<Index>> {
+        self.index.clone()
+    }
+
     /// 지난번 캐시를 읽어 스캔이 끝나기 전에도 검색할 수 있게 한다.
     fn load(&mut self) -> bool {
         let mut index = Index::default();
@@ -197,7 +216,7 @@ impl Indexing {
                 index.insert(path, size, secs);
             }
         });
-        self.index = index;
+        *self.index_write() = index;
         loaded
     }
 
@@ -244,13 +263,19 @@ impl Indexing {
     }
 
     fn scan(&mut self) {
+        let shared = self.index.clone();
+        let mut index = shared.write().unwrap_or_else(|e| e.into_inner());
+        self.scan_with(&mut index);
+    }
+
+    fn scan_with(&mut self, index: &mut Index) {
         self.starting = None;
         // 읽기 전에 위치를 잡아야 읽는 동안의 변화가 다음에 다시 반영된다.
         self.next_cursors = usn::cursors(&self.volumes());
         self.cursors = None;
         self.all_readable = false;
         self.quiet = false;
-        self.index.begin_scan();
+        index.begin_scan();
         self.ntfs_failed = false;
         self.rx = Some(indexer::start_indexing(
             self.home.clone(),
@@ -297,7 +322,7 @@ impl Indexing {
         self.options = options;
         if !self.options.on {
             self.starting = None;
-            self.index = Index::default();
+            *self.index_write() = Index::default();
             self.rx = None;
             self.watcher = None;
             self.watch_rx = None;
@@ -355,21 +380,24 @@ impl Indexing {
 
     /// 스캔과 감시에서 온 것을 색인에 반영한다. 화면을 다시 그려야 하면 true.
     pub fn drain(&mut self) -> bool {
+        // 백그라운드 검색이 읽는 중이면 이번 차례는 건너뛴다. 화면이 검색을 기다리면 안 된다.
+        let shared = self.index.clone();
+        let Ok(mut index) = shared.try_write() else { return false };
         let mut changed = false;
         if let Some(rx) = &self.starting {
             match rx.try_recv() {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return false,
                 result => {
-                    let (index, loaded) = result.unwrap_or((Index::default(), false));
+                    let (loaded_index, loaded) = result.unwrap_or((Index::default(), false));
                     self.starting = None;
-                    self.index = index;
+                    *index = loaded_index;
                     self.watch();
                     match self.checkpoint().filter(|_| loaded) {
                         Some(saved) => {
                             self.all_readable = saved.all_readable;
                             self.catch_up(saved.cursors);
                         }
-                        None => self.scan(),
+                        None => self.scan_with(&mut index),
                     }
                     changed = true;
                 }
@@ -383,7 +411,7 @@ impl Indexing {
             match rx.try_recv() {
                 Ok(IndexMsg::Batch(batch)) => {
                     for (path, meta) in batch {
-                        changed |= self.index.insert(&path, meta.0, meta.1);
+                        changed |= index.insert(&path, meta.0, meta.1);
                     }
                 }
                 Ok(IndexMsg::ScanStarted) => {}
@@ -396,12 +424,12 @@ impl Indexing {
                 }
                 Ok(IndexMsg::Changes(None)) => {
                     // 기록이 밀려났거나 읽을 수 없다.
-                    self.scan();
+                    self.scan_with(&mut index);
                     changed = true;
                     break;
                 }
                 Ok(IndexMsg::Changes(Some(delta))) => {
-                    let (fresh, differs) = indexer::reconcile(&mut self.index, &delta);
+                    let (fresh, differs) = indexer::reconcile(&mut index, &delta);
                     if !self.quiet {
                         self.note = Some(tf!("바뀐 폴더 {}곳만 다시 읽었습니다", delta.listings.len()));
                     }
@@ -409,19 +437,19 @@ impl Indexing {
                     self.dirty |= differs;
                     changed |= differs || !self.quiet;
                     if fresh.is_empty() {
-                        self.finish();
+                        self.finish(&mut index);
                     } else {
                         self.rx = Some(indexer::start_walk(self.scope(), fresh));
                     }
                 }
                 Ok(IndexMsg::Done) => {
-                    self.finish();
+                    self.finish(&mut index);
                     changed = true;
                 }
                 Err(_) => break,
             }
         }
-        changed |= self.drain_watch();
+        changed |= self.drain_watch(&mut index);
         if self.options.on && self.rx.is_none() && self.last_caught_up.elapsed() >= self.catch_up_every {
             self.last_caught_up = Instant::now();
             if let Some(from) = self.cursors.clone() {
@@ -430,19 +458,20 @@ impl Indexing {
             }
         }
         if self.dirty && self.last_saved.elapsed() >= SAVE_INTERVAL {
-            self.save();
+            self.save(&index);
         }
+        self.len_cache.set(index.len());
         changed
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self, index: &mut Index) {
         // 전체를 읽었을 때, 캐시에는 있는데 이번에 못 본 것은 지워진 파일이다.
-        self.index.end_scan();
+        index.end_scan();
         self.rx = None;
         self.cursors = self.next_cursors.take();
         self.last_caught_up = Instant::now();
         if !self.quiet {
-            self.save();
+            self.save(index);
         } else if !self.dirty {
             // 캐시는 그대로다. 위치만 새로 적어 수십 MB를 다시 쓰지 않는다.
             if let Some(mark) = self.mark() {
@@ -456,7 +485,7 @@ impl Indexing {
         // 달라진 것이 있으면 평소처럼 잠시 뒤에 저장한다.
     }
 
-    fn drain_watch(&mut self) -> bool {
+    fn drain_watch(&mut self, index: &mut Index) -> bool {
         let mut ops = Vec::new();
         if let Some(rx) = &self.watch_rx {
             while let Ok(result) = rx.try_recv() {
@@ -480,17 +509,17 @@ impl Indexing {
         }
         self.first_event = None;
         let ops = std::mem::take(&mut self.pending);
-        let changed = indexer::apply_watch_ops(&mut self.index, &ops);
+        let changed = indexer::apply_watch_ops(index, &ops);
         self.dirty |= changed;
         changed
     }
 
     /// 캐시를 백그라운드에서 쓴다.
-    fn save(&mut self) {
+    fn save(&mut self, index: &Index) {
         if !self.options.on {
             return;
         }
-        let snapshot = self.index.clone();
+        let snapshot = index.clone();
         let (file, home) = (self.cache_file.clone(), self.home.clone());
         let mark = self.mark();
         std::thread::spawn(move || write_cache(&file, &home, &snapshot, mark));
@@ -507,13 +536,20 @@ impl Indexing {
     /// 끝낼 때 아직 안 쓴 변화가 있으면 그 자리에서 쓴다.
     pub fn flush(&mut self) {
         if self.options.on && self.dirty && self.rx.is_none() {
-            write_cache(&self.cache_file, &self.home, &self.index, self.mark());
+            write_cache(&self.cache_file, &self.home, &self.index_read(), self.mark());
             self.dirty = false;
         }
     }
 
     pub fn len(&self) -> usize {
-        self.index.len()
+        // 검색이 읽는 중이면 기다리지 않고 마지막 개수를 쓴다 (상태 줄 표시용).
+        match self.index.try_read() {
+            Ok(index) => {
+                self.len_cache.set(index.len());
+                index.len()
+            }
+            Err(_) => self.len_cache.get(),
+        }
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -522,50 +558,9 @@ impl Indexing {
 
     /// 이름 조건에 종류와 드라이브 조건을 더해 찾는다. `kinds`는 `kinds::Kind::bit`를 모은 값(0이면 전부),
     /// `drives`는 드라이브 글자(대문자, 비면 전부). 이름 조건과 종류 조건이 모두 비면 아무것도 돌려주지 않는다.
+    #[cfg(test)]
     pub fn search_filtered(&self, query: &str, kinds: u8, drives: &[char], limit: usize) -> Vec<crate::search::Found> {
-        use crate::kinds::{self, Kind};
-        let query = Query::new(query);
-        if query.is_empty() && kinds == 0 {
-            return vec![];
-        }
-        let want_folders = kinds & Kind::Folder.bit() != 0;
-        let file_kinds = kinds & !Kind::Folder.bit();
-        let mut found = Vec::new();
-        for item in self.index.items() {
-            let Some(name) = item.name() else { continue };
-            if !query.is_empty() && !query.matches(name) {
-                continue;
-            }
-            // 종류: 고른 것이 없으면 전부. 확장명으로 가리고, 폴더는 확장명이 없는 이름만 실제로 확인한다.
-            let mut is_dir = false;
-            if kinds != 0 {
-                let by_name = file_kinds != 0 && kinds::name_in(file_kinds, name);
-                if !by_name {
-                    if !(want_folders && kinds::may_be_folder(name)) {
-                        continue;
-                    }
-                    is_dir = item.path().is_dir();
-                    if !is_dir {
-                        continue;
-                    }
-                }
-            }
-            let path = item.path();
-            if !drives.is_empty() {
-                let letter = path.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
-                if !letter.is_some_and(|c| drives.contains(&c)) {
-                    continue;
-                }
-            }
-            if kinds == 0 {
-                is_dir = kinds::may_be_folder(name) && path.is_dir();
-            }
-            found.push(crate::search::Found { path, is_dir, size: item.size(), secs: item.secs() });
-            if found.len() >= limit {
-                break;
-            }
-        }
-        found
+        search_in(&self.index_read(), query, kinds, drives, limit)
     }
 
     #[cfg(test)]
@@ -574,7 +569,8 @@ impl Indexing {
         if query.is_empty() {
             return vec![];
         }
-        self.index
+        let index = self.index_read();
+        index
             .items()
             .filter(|item| item.name().is_some_and(|name| query.matches(name)))
             .take(limit)
@@ -585,6 +581,65 @@ impl Indexing {
             })
             .collect()
     }
+}
+
+/// 색인 하나에서 찾는다. 백그라운드 검색이 읽기 잠금을 잡고 부른다.
+///
+/// 폴더 확인에 디스크를 읽지 않는 것이 핵심이다. 자식이 색인된 폴더는 색인만으로
+/// 폴더임이 확실하고(`is_known_dir`), 모르는 것은 확장명이 아예 없는 이름만
+/// 실제로 확인한다. 예전에는 종류 조건이 없으면 알려진 확장명이 없는 이름마다
+/// (`.dll`·`.sys` 등) `is_dir()` stat을 불러, 한 글자 검색에서 수만 번의 stat이
+/// 화면 스레드를 1~2초 멈췄다. 종류 조건이 없을 때는 그 확인마저 상한까지 모은
+/// 뒤로 미뤄 stat 횟수를 결과 개수 이하로 묶는다.
+pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: usize) -> Vec<crate::search::Found> {
+    use crate::kinds::{self, Kind};
+    let query = Query::new(query);
+    if query.is_empty() && kinds == 0 {
+        return vec![];
+    }
+    let want_folders = kinds & Kind::Folder.bit() != 0;
+    let file_kinds = kinds & !Kind::Folder.bit();
+    let no_extension = |name: &str| Path::new(name).extension().is_none();
+    let mut found = Vec::with_capacity(limit.min(2_000));
+    for item in index.items() {
+        let Some(name) = item.name() else { continue };
+        if !query.is_empty() && !query.matches(name) {
+            continue;
+        }
+        if !drives.is_empty() && !item.drive_letter().is_some_and(|c| drives.contains(&c)) {
+            continue;
+        }
+        let mut is_dir = false;
+        if kinds != 0 {
+            let by_name = file_kinds != 0 && kinds::name_in(file_kinds, name);
+            if !by_name {
+                if !want_folders {
+                    continue;
+                }
+                // 알려진 파일 확장명이 붙은 이름은 폴더 후보에서 뺀다(예전과 같음).
+                // 빈 폴더만 색인으로 알 수 없어, 확장명 없는 이름만 실제로 확인한다.
+                is_dir = kinds::may_be_folder(name) && (item.is_known_dir() || (no_extension(name) && item.path().is_dir()));
+                if !is_dir {
+                    continue;
+                }
+            }
+        } else {
+            is_dir = item.is_known_dir();
+        }
+        found.push(crate::search::Found { path: item.path(), is_dir, size: item.size(), secs: item.secs() });
+        if found.len() >= limit {
+            break;
+        }
+    }
+    if kinds == 0 {
+        // 빈 폴더 표시: 모은 결과 안에서만, 확장명 없는 이름만 확인한다.
+        for hit in &mut found {
+            if !hit.is_dir && hit.path.file_name().and_then(|n| n.to_str()).is_some_and(no_extension) {
+                hit.is_dir = hit.path.is_dir();
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -639,6 +694,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         std::fs::create_dir_all(home.join("사진첩")).unwrap();
+        std::fs::create_dir_all(home.join("빈폴더")).unwrap();
         for file in ["사진첩/여름.jpg", "사진첩/여름.txt", "보고서.pdf", "백업.zip", "메모"] {
             std::fs::write(home.join(file), "x").unwrap();
         }
@@ -659,10 +715,13 @@ mod tests {
         assert_eq!(names(index.search_filtered("여름", mixed, &[], 100)), ["여름.jpg", "여름.txt"]);
         // 폴더만: 색인의 맨 위 폴더(home)와 사진첩. 확장명 없는 파일 "메모"는 제외.
         let folders = index.search_filtered("", Kind::Folder.bit(), &[], 100);
-        assert_eq!(names(folders.clone()), ["home", "사진첩"]);
+        assert_eq!(names(folders.clone()), ["home", "빈폴더", "사진첩"]);
         assert!(folders.iter().all(|f| f.is_dir));
         // 폴더 + 압축 복합.
-        assert_eq!(names(index.search_filtered("", Kind::Folder.bit() | Kind::Archive.bit(), &[], 100)), ["home", "백업.zip", "사진첩"]);
+        assert_eq!(names(index.search_filtered("", Kind::Folder.bit() | Kind::Archive.bit(), &[], 100)), ["home", "백업.zip", "빈폴더", "사진첩"]);
+        // 종류 조건이 없어도 빈 폴더는 폴더로, 확장명 없는 파일은 파일로 표시한다.
+        assert!(index.search_filtered("빈폴더", 0, &[], 10)[0].is_dir);
+        assert!(!index.search_filtered("메모", 0, &[], 10)[0].is_dir);
         // 조건이 전혀 없으면 아무것도 돌려주지 않는다.
         assert!(index.search_filtered("", 0, &[], 100).is_empty());
         // 크기와 시각은 색인의 값이다.
@@ -736,4 +795,5 @@ mod tests {
         drop(next);
         std::fs::remove_dir_all(base).unwrap();
     }
+
 }

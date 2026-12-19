@@ -18,7 +18,9 @@ use crate::theme::Theme;
 use crate::App as MainApp;
 
 /// 한 번에 가져오는 가장 많은 개수. 넘으면 일부만 보인다고 알려 준다.
-const LIMIT: usize = 20_000;
+const LIMIT: usize = 2_000;
+/// 글을 치는 동안 매 글자마다 찾지 않게 기다리는 시간.
+const DEBOUNCE_MS: u64 = 120;
 const ROW_H: f32 = 26.;
 
 /// 미리보기 칸의 상태.
@@ -98,6 +100,9 @@ struct SearchView {
     /// 늦게 끝난 옛 요청이 새 미리보기를 덮지 않게 하는 번호.
     preview_ticket: u64,
     preview_page: usize,
+    /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
+    search_ticket: u64,
+    searching: bool,
     _changes: Subscription,
 }
 
@@ -107,7 +112,7 @@ impl SearchView {
         input.update(cx, |state, cx| state.focus(window, cx));
         let changes = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.refresh(cx);
+                this.refresh_debounced(cx);
             }
         });
         let available_drives = crate::mypc::drive_roots()
@@ -136,50 +141,104 @@ impl SearchView {
             preview: Slot::Empty,
             preview_ticket: 0,
             preview_page: 0,
+            search_ticket: 0,
+            searching: false,
             _changes: changes,
         };
         view.refresh(cx);
         view
     }
 
-    /// 조건이 바뀔 때마다 색인에서 다시 찾는다.
+    /// 조건이 바뀔 때마다 색인에서 다시 찾는다. 찾는 일은 백그라운드에서 한다:
+    /// 색인이 수십만 개라 화면 스레드에서 훑으면 글자를 칠 때마다 창이 멈췄다.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_after(0, cx);
+    }
+
+    /// 글 입력은 잠깐 기다렸다가 찾는다. 그 사이 또 치면 앞의 것은 버려진다.
+    fn refresh_debounced(&mut self, cx: &mut Context<Self>) {
+        self.refresh_after(DEBOUNCE_MS, cx);
+    }
+
+    fn refresh_after(&mut self, wait_ms: u64, cx: &mut Context<Self>) {
+        self.search_ticket += 1;
+        let ticket = self.search_ticket;
         let text = self.input.read(cx).value().to_string();
         let (kinds, drives) = (self.kinds, self.drives.clone());
-        let answer = self.app.update(cx, |app, _| {
-            let hits = app.indexing.search_filtered(&text, kinds, &drives, LIMIT);
-            (hits, app.indexing.len(), app.indexing.is_scanning())
-        });
-        let Ok((hits, indexed, scanning)) = answer else {
+        // 색인 공유본만 받아 온다. 실제 검색은 아래 백그라운드에서 한다.
+        let shared = self.app.update(cx, |app, _| app.indexing.shared_index());
+        let Ok(shared) = shared else {
+            self.searching = false;
             self.note = tx("메인 창이 닫혀 찾을 수 없습니다").into();
             cx.notify();
             return;
         };
-        self.truncated = hits.len() >= LIMIT;
-        self.results = hits;
-        self.indexed = indexed;
-        self.scanning = scanning;
-        self.selected = None;
-        self.preview = Slot::Empty;
-        self.note = SharedString::default();
-        self.sort_results();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.searching = true;
+        cx.spawn(async move |this, cx| {
+            if wait_ms > 0 {
+                cx.background_executor().timer(std::time::Duration::from_millis(wait_ms)).await;
+            }
+            // 기다리는 사이 새 입력이 왔으면 이 검색은 시작도 하지 않는다.
+            let current = this.update(cx, |this: &mut Self, _| this.search_ticket == ticket).unwrap_or(false);
+            if !current {
+                return;
+            }
+            let hits = cx
+                .background_executor()
+                .spawn(async move {
+                    let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                    crate::indexing::search_in(&index, &text, kinds, &drives, LIMIT)
+                })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if this.search_ticket != ticket {
+                    return;
+                }
+                this.searching = false;
+                if let Ok((indexed, scanning)) = this.app.update(cx, |app, _| (app.indexing.len(), app.indexing.is_scanning())) {
+                    this.indexed = indexed;
+                    this.scanning = scanning;
+                }
+                this.truncated = hits.len() >= LIMIT;
+                this.results = hits;
+                this.selected = None;
+                this.preview = Slot::Empty;
+                this.note = SharedString::default();
+                this.sort_results();
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     fn sort_results(&mut self) {
+        // 이름·경로 키는 항목마다 한 번만 만든다. 비교마다 소문자로 바꾸면
+        // 2,000건 정렬에서 수만 번 할당하게 된다. 자연 정렬(숫자 순서)은 그대로 둔다.
         let (column, ascending) = self.sort;
-        let name = |f: &Found| f.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let parent = |f: &Found| f.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-        self.results.sort_by(|a, b| {
+        let mut decorated: Vec<((String, String), Found)> = std::mem::take(&mut self.results)
+            .into_iter()
+            .map(|f| {
+                let name = f.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let parent = if column == Column::Path {
+                    f.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                ((parent, name), f)
+            })
+            .collect();
+        decorated.sort_by(|a, b| {
             let order = match column {
-                Column::Name => crate::natural_cmp(&name(a), &name(b)),
-                Column::Path => crate::natural_cmp(&parent(a), &parent(b)).then_with(|| crate::natural_cmp(&name(a), &name(b))),
-                Column::Size => a.size.cmp(&b.size),
-                Column::Date => a.secs.cmp(&b.secs),
+                Column::Name => crate::natural_cmp(&a.0 .1, &b.0 .1),
+                Column::Path => crate::natural_cmp(&a.0 .0, &b.0 .0).then_with(|| crate::natural_cmp(&a.0 .1, &b.0 .1)),
+                Column::Size => a.1.size.cmp(&b.1.size),
+                Column::Date => a.1.secs.cmp(&b.1.secs),
             };
             if ascending { order } else { order.reverse() }
         });
+        self.results = decorated.into_iter().map(|(_, f)| f).collect();
     }
 
     fn set_sort(&mut self, column: Column, cx: &mut Context<Self>) {
@@ -473,7 +532,9 @@ impl Render for SearchView {
             drive_row = drive_row.child(self.chip(("drive", letter as usize), format!("{letter}:"), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_drive(letter, cx))));
         }
 
-        let status = if self.indexed == 0 {
+        let status = if self.searching {
+            tx("찾는 중…").to_string()
+        } else if self.indexed == 0 {
             tx("색인이 꺼져 있거나 아직 비어 있습니다. 설정의 검색에서 색인을 켜세요.").to_string()
         } else if nothing_asked {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()

@@ -36,25 +36,29 @@ impl Kind {
         }
     }
 
-    fn extensions(self) -> &'static [&'static str] {
-        match self {
-            Kind::Image => &["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "svg", "ico", "raw", "psd"],
-            Kind::Document => &[
-                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "rtf", "odt", "ods", "odp", "md", "csv", "epub",
-            ],
-            Kind::Archive => &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "iso", "cab", "alz", "egg"],
-            Kind::Video => &["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg"],
-            Kind::Audio => &["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus"],
-            Kind::Program => &["exe", "msi", "bat", "cmd", "com", "ps1", "lnk"],
-            Kind::Folder => &[],
-        }
-    }
 }
 
 /// 이름의 확장명이 속한 종류. 어디에도 없으면 None.
 pub fn of_name(name: &str) -> Option<Kind> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    ALL.into_iter().find(|kind| kind.extensions().contains(&ext.as_str()))
+    // 색인 전체를 훑을 때 항목마다 부른다. 문자열을 만들거나 목록을 선형으로
+    // 훑지 않고, 소문자로 바꾼 확장명을 바로 맞춘다 (확장명은 모두 4자 이하).
+    let ext = Path::new(name).extension()?.to_str()?.as_bytes();
+    if ext.len() > 4 {
+        return None;
+    }
+    let mut lower = [0u8; 4];
+    for (dst, src) in lower.iter_mut().zip(ext) {
+        *dst = src.to_ascii_lowercase();
+    }
+    Some(match &lower[..ext.len()] {
+        b"jpg" | b"jpeg" | b"png" | b"gif" | b"bmp" | b"webp" | b"tif" | b"tiff" | b"heic" | b"svg" | b"ico" | b"raw" | b"psd" => Kind::Image,
+        b"pdf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt" | b"pptx" | b"hwp" | b"hwpx" | b"txt" | b"rtf" | b"odt" | b"ods" | b"odp" | b"md" | b"csv" | b"epub" => Kind::Document,
+        b"zip" | b"7z" | b"rar" | b"tar" | b"gz" | b"tgz" | b"bz2" | b"xz" | b"iso" | b"cab" | b"alz" | b"egg" => Kind::Archive,
+        b"mp4" | b"mkv" | b"avi" | b"mov" | b"wmv" | b"flv" | b"webm" | b"m4v" | b"mpg" | b"mpeg" => Kind::Video,
+        b"mp3" | b"wav" | b"flac" | b"aac" | b"ogg" | b"m4a" | b"wma" | b"opus" => Kind::Audio,
+        b"exe" | b"msi" | b"bat" | b"cmd" | b"com" | b"ps1" | b"lnk" => Kind::Program,
+        _ => return None,
+    })
 }
 
 /// `mask`에 든 종류 가운데 하나라도 이 이름이 속하면 참. 폴더 비트는 보지 않는다.

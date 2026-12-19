@@ -588,7 +588,10 @@ struct App {
     dir_size_rx: Receiver<(PathBuf, u64)>,
     /// 동기 탐색이 보는 지난 패널 경로들.
     last_paths: Vec<PathBuf>,
-    search_rx: Option<Receiver<(String, Vec<search::SearchHit>)>>,
+    search_rx: Option<Receiver<(u64, String, Vec<search::SearchHit>)>>,
+    /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
+    search_ticket: u64,
+    search_busy: bool,
     watch: Option<watch::Watch>,
     places: Vec<(String, PathBuf)>,
     search_hits: Vec<search::SearchHit>,
@@ -960,16 +963,19 @@ impl App {
 
     fn poll_channels(&mut self, cx: &mut Context<Self>) {
         if let Some(rx) = &self.search_rx {
-            if let Ok((_, hits)) = rx.try_recv() {
+            if let Ok((ticket, _, hits)) = rx.try_recv() {
                 self.search_rx = None;
-                self.search_hits = hits;
-                self.sort_hits();
-                self.search_sel = None;
-                self.hit_preview = None;
-                if !self.search_hits.is_empty() {
-                    self.select_hit(0, cx);
+                if ticket == self.search_ticket {
+                    self.search_busy = false;
+                    self.search_hits = hits;
+                    self.sort_hits();
+                    self.search_sel = None;
+                    self.hit_preview = None;
+                    if !self.search_hits.is_empty() {
+                        self.select_hit(0, cx);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             }
         }
         // 오버레이의 칸에 글을 치면 바로 다시 찾는다.
@@ -1147,18 +1153,30 @@ impl App {
 
     /// 결과를 고른 열로 정렬한다. 크기·날짜는 큰 값부터가 기본이다.
     fn sort_hits(&mut self) {
+        // 이름·폴더 키는 항목마다 한 번만 만든다 (비교마다 소문자 변환 금지).
         let (col, asc) = self.hit_sort;
-        let name = |h: &search::SearchHit| h.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let dir = |h: &search::SearchHit| h.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-        self.search_hits.sort_by(|a, b| {
+        let mut decorated: Vec<((String, String), search::SearchHit)> = std::mem::take(&mut self.search_hits)
+            .into_iter()
+            .map(|h| {
+                let name = h.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let dir = if col == 3 {
+                    h.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                ((dir, name), h)
+            })
+            .collect();
+        decorated.sort_by(|a, b| {
             let o = match col {
-                1 => a.size.cmp(&b.size),
-                2 => a.secs.cmp(&b.secs),
-                3 => crate::natural_cmp(&dir(a), &dir(b)).then_with(|| crate::natural_cmp(&name(a), &name(b))),
-                _ => crate::natural_cmp(&name(a), &name(b)),
+                1 => a.1.size.cmp(&b.1.size),
+                2 => a.1.secs.cmp(&b.1.secs),
+                3 => crate::natural_cmp(&a.0 .0, &b.0 .0).then_with(|| crate::natural_cmp(&a.0 .1, &b.0 .1)),
+                _ => crate::natural_cmp(&a.0 .1, &b.0 .1),
             };
             if asc { o } else { o.reverse() }
         });
+        self.search_hits = decorated.into_iter().map(|(_, h)| h).collect();
     }
 
     fn set_hit_sort(&mut self, col: u8, cx: &mut Context<Self>) {
@@ -1173,6 +1191,8 @@ impl App {
     }
 
     fn close_search(&mut self) {
+        self.search_ticket += 1;
+        self.search_busy = false;
         self.search_open = false;
         self.cancel_input();
         self.search_hits.clear();
@@ -1181,11 +1201,16 @@ impl App {
         self.search_query.clear();
     }
 
-    /// 칸의 글, 범위, 종류 조건으로 다시 찾는다. 전체는 색인에서 바로, 폴더는 따로 훑는다.
+    /// 칸의 글, 범위, 종류 조건으로 다시 찾는다. 전체(색인)도 폴더처럼 백그라운드에서
+    /// 찾는다: 색인이 수십만 개라 화면 스레드에서 훑으면 글자를 칠 때마다 멈췄다.
+    /// 입력은 120ms 기다렸다가 시작하고, 그 사이 새 입력이 오면 옛것은 버린다.
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let text = self.input.text.trim().to_string();
         self.search_query = text.clone();
         self.search_rx = None;
+        self.search_ticket += 1;
+        let ticket = self.search_ticket;
+        self.search_busy = false;
         let kinds = self.search_kinds;
         if text.is_empty() && kinds == 0 {
             self.search_hits.clear();
@@ -1194,14 +1219,37 @@ impl App {
             return;
         }
         if self.search_all {
-            let found = self.indexing.search_filtered(&text, kinds, &[], 300);
-            self.search_hits = found.into_iter().map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs }).collect();
-            self.sort_hits();
-            self.search_sel = None;
-            self.hit_preview = None;
-            if !self.search_hits.is_empty() {
-                self.select_hit(0, cx);
-            }
+            self.search_busy = true;
+            let shared = self.indexing.shared_index();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                let current = this.update(cx, |this: &mut App, _| this.search_ticket == ticket && this.search_open).unwrap_or(false);
+                if !current {
+                    return;
+                }
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                        indexing::search_in(&index, &text, kinds, &[], 300)
+                    })
+                    .await;
+                let _ = this.update(cx, |this: &mut App, cx| {
+                    if this.search_ticket != ticket || !this.search_open {
+                        return;
+                    }
+                    this.search_busy = false;
+                    this.search_hits = found.into_iter().map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs }).collect();
+                    this.sort_hits();
+                    this.search_sel = None;
+                    this.hit_preview = None;
+                    if !this.search_hits.is_empty() {
+                        this.select_hit(0, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         } else {
             let a = self.active;
             let here = self.panels[a].path().clone();
@@ -1214,10 +1262,11 @@ impl App {
                 self.status = tx("이 위치에서는 찾을 수 없습니다. 전체 검색 창을 쓰세요").into();
                 return;
             }
+            self.search_busy = true;
             let (sender, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let hits = search::search_walk_kinds(&[here], &text, kinds, 500);
-                let _ = sender.send((text, hits));
+                let _ = sender.send((ticket, text, hits));
             });
             self.search_rx = Some(rx);
         }
@@ -2631,7 +2680,7 @@ impl App {
             tx("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요").to_string()
         } else if self.input.text.trim().is_empty() && self.search_kinds == 0 {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
-        } else if self.search_hits.is_empty() && self.search_rx.is_some() {
+        } else if self.search_hits.is_empty() && self.search_busy {
             tx("찾는 중…").to_string()
         } else {
             tf!("{}개", self.search_hits.len())
@@ -3717,6 +3766,8 @@ fn main() {
                         dir_size_rx,
                         last_paths: Vec::new(),
                         search_rx: None,
+                        search_ticket: 0,
+                        search_busy: false,
                         watch: watch::Watch::new(),
                         places: quick_places(),
                         search_hits: vec![],

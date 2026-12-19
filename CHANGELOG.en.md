@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.9 (2026-12-19)
+
+Fixed
+- The search window and whole-index search freezing on every keystroke: searching now runs in the background, typing is debounced by 120ms, and stale results are discarded
+- Folder checks no longer stat the disk for every match. Folders known from the index are used as-is, and only names without an extension are checked on disk
+- The search window result cap is lowered from 20,000 to 2,000, and sort keys are built once per item
+
 ## 0.21.8 (2026-12-19)
 
 Fixed
