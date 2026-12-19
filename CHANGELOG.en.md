@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.11 (2026-12-19)
+
+Fixed
+- Surrogate-pair characters (such as emoji) no longer break in Hangul (hwp) previews and document content search. Body extraction is tested with a synthetic hwp file
+
 ## 0.21.10 (2026-12-19)
 
 New

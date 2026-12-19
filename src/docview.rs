@@ -1,7 +1,7 @@
 //! 문서 열람: 워드(docx)·엑셀(xlsx)·파워포인트(pptx)·한글(hwpx)·오픈도큐먼트(odt·ods·odp)에서 글을 뽑아 미리보기로 보여 준다.
 //! 모두 zip 안의 XML이라 외부 프로그램 없이 읽는다. 글자 서식은 버리되
 //! 제목·문단·목록·표·시트 같은 구조는 [`Block`]으로 남겨 화면이 구조 있게 그린다.
-//! 옛 형식(doc·xls·ppt·hwp)은 아직 읽지 못한다.
+//! 옛 형식(doc·xls·ppt·hwp)은 legacy.rs가 CFB에서 글을 뽑는다.
 
 use std::io::Read;
 use std::path::Path;

@@ -751,6 +751,12 @@ fn hwp_paragraphs(d: &[u8], lines: &mut Vec<String>) {
                     }
                     k += 7;
                 }
+                // 서로게이트 쌍(이모지 등)은 두 글자를 합친다.
+                0xD800..=0xDBFF if k + 1 < units.len() && (0xDC00..=0xDFFF).contains(&units[k + 1]) => {
+                    let c = 0x10000 + ((u as u32 - 0xD800) << 10) + (units[k + 1] as u32 - 0xDC00);
+                    line.push(char::from_u32(c).unwrap_or(' '));
+                    k += 1;
+                }
                 u => line.push(char::from_u32(u as u32).unwrap_or(' ')),
             }
             k += 1;
@@ -797,6 +803,70 @@ mod tests {
         let mut lines = Vec::new();
         hwp_paragraphs(&record, &mut lines);
         assert_eq!(lines, vec!["한글\t끝"]);
+    }
+
+
+    #[test]
+    fn hangul_synthetic_cfb_end_to_end() {
+        // 최소 CFB: FileHeader(압축 표시) + BodyText/Section0(raw deflate PARA_TEXT)
+        let mut header = b"HWP Document File".to_vec();
+        header.resize(36, 0);
+        header.extend(1u32.to_le_bytes());
+        header.resize(4096, 0);
+        let para: Vec<u8> = "한글 본문 \u{1F600}".encode_utf16().chain([13]).flat_map(|u| u.to_le_bytes()).collect();
+        let mut record = (0x43u32 | ((para.len() as u32) << 20)).to_le_bytes().to_vec();
+        record.extend(&para);
+        let mut section = Vec::new();
+        {
+            use std::io::Write;
+            let mut enc = flate2::write::DeflateEncoder::new(&mut section, flate2::Compression::default());
+            enc.write_all(&record).unwrap();
+            enc.finish().unwrap();
+        }
+        section.resize(4096, 0);
+        let entry = |name: &str, kind: u8, start: u32, size: u64, right: u32, child: u32| {
+            let mut e = vec![0u8; 128];
+            let n: Vec<u8> = name.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect();
+            e[..n.len()].copy_from_slice(&n);
+            e[64..66].copy_from_slice(&(n.len() as u16).to_le_bytes());
+            e[66] = kind;
+            e[68..72].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            e[72..76].copy_from_slice(&right.to_le_bytes());
+            e[76..80].copy_from_slice(&child.to_le_bytes());
+            e[116..120].copy_from_slice(&start.to_le_bytes());
+            e[120..128].copy_from_slice(&size.to_le_bytes());
+            e
+        };
+        let mut dir = entry("Root Entry", 5, END, 0, 0xFFFF_FFFF, 1);
+        dir.extend(entry("FileHeader", 2, 2, 4096, 2, 0xFFFF_FFFF));
+        dir.extend(entry("BodyText", 1, 0, 0, 0xFFFF_FFFF, 3));
+        dir.extend(entry("Section0", 2, 10, 4096, 0xFFFF_FFFF, 0xFFFF_FFFF));
+        let mut fat = vec![END; 128];
+        fat[1] = 0xFFFF_FFFD;
+        for i in 2..9 { fat[i] = i as u32 + 1; }
+        for i in 10..17 { fat[i] = i as u32 + 1; }
+        let mut hdr = vec![0u8; 512];
+        hdr[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        hdr[30..32].copy_from_slice(&9u16.to_le_bytes());
+        hdr[32..34].copy_from_slice(&6u16.to_le_bytes());
+        hdr[44..48].copy_from_slice(&1u32.to_le_bytes());
+        hdr[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        hdr[60..64].copy_from_slice(&END.to_le_bytes());
+        hdr[68..72].copy_from_slice(&END.to_le_bytes());
+        for i in 0..109 {
+            let v: u32 = if i == 0 { 1 } else { 0xFFFF_FFFF };
+            hdr[76 + i * 4..80 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut file = hdr;
+        file.extend(dir);
+        file.extend(fat.iter().flat_map(|v| v.to_le_bytes()));
+        file.extend(header);
+        file.extend(section);
+        let path = std::env::temp_dir().join(format!("rsg-hwp-{}.hwp", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let text = crate::docview::extract(&path).unwrap().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(text, "한글 본문 \u{1F600}\n");
     }
 
     #[test]
