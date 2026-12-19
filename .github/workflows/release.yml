@@ -1,0 +1,146 @@
+# 태그(v0.21.14 같은 형식)를 올리면 Windows 러너에서 빌드해
+# 일반판·포터블판 zip을 릴리스 자산으로 자동 게시한다.
+# 수동 실행(workflow_dispatch)은 빌드·포장만 하고 자산은 아티팩트로 남긴다.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # THIRD-PARTY-NOTICES.md에 적힌 pdfium.dll 161.0.8206.0과 같은 빌드.
+  # 올릴 때는 고지 파일의 버전도 함께 바꿀 것.
+  PDFIUM_TAG: chromium/8206
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 버전 확인 (태그와 Cargo.toml이 같아야 한다)
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "VERSION=$cargo" >> $env:GITHUB_ENV
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$cargo") {
+            throw "태그 ${{ github.ref_name }} 와 Cargo.toml 버전 $cargo 가 다릅니다"
+          }
+          Write-Host "버전: $cargo"
+
+      # GPUI 0.3이 unstable(drop_guard)을 써서 nightly가 필요하다.
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 빌드
+        run: cargo +nightly build --release --locked
+
+      - name: pdfium.dll 내려받기
+        shell: pwsh
+        run: |
+          $url = "https://github.com/bblanchon/pdfium-binaries/releases/download/$env:PDFIUM_TAG/pdfium-win-x64.tgz"
+          Invoke-WebRequest $url -OutFile pdfium.tgz
+          New-Item -ItemType Directory pdfium-extract | Out-Null
+          tar -xzf pdfium.tgz -C pdfium-extract
+          if (-not (Test-Path pdfium-extract/bin/pdfium.dll)) { throw "pdfium.dll이 없습니다" }
+
+      - name: 포장 (rs-alldir/ 폴더 구조)
+        shell: pwsh
+        run: |
+          foreach ($kind in @("", "-portable")) {
+            $stage = "stage$kind/rs-alldir"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            Copy-Item target/release/rs-alldir.exe $stage
+            Copy-Item pdfium-extract/bin/pdfium.dll $stage
+            if (Test-Path pdfium-extract/licenses) {
+              Copy-Item -Recurse pdfium-extract/licenses "$stage/pdfium-licenses"
+            }
+            Copy-Item README.md, README.en.md, CHANGELOG.md, CHANGELOG.en.md, LICENSE, THIRD-PARTY-NOTICES.md $stage
+            if ($kind -eq "-portable") { New-Item -ItemType File "$stage/portable.txt" | Out-Null }
+            $zip = "rs-alldir-$env:VERSION-win-x64$kind.zip"
+            # Compress-Archive는 항목 이름에 역슬래시를 넣으므로 7z로 만든다 (슬래시 유지).
+            Push-Location "stage$kind"
+            7z a -tzip -mx=9 "../$zip" rs-alldir | Out-Null
+            Pop-Location
+            if ($LASTEXITCODE -ne 0) { throw "zip 만들기 실패: $zip" }
+          }
+          Get-ChildItem rs-alldir-*.zip | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            "$hash  $($_.Name)" | Tee-Object -Append SHA256SUMS.txt
+          }
+
+      - name: 릴리스 노트 준비
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $prepared = ".github/release-notes/v$env:VERSION.md"
+          if (Test-Path $prepared) {
+            Copy-Item $prepared release-notes.md
+          } else {
+            # 준비된 노트가 없으면 CHANGELOG의 이번 버전 항목으로 만든다.
+            function Section($path) {
+              $lines = Get-Content $path
+              $start = ($lines | Select-String -Pattern "^## $env:VERSION " | Select-Object -First 1).LineNumber
+              if (-not $start) { return "" }
+              $rest = $lines[$start..($lines.Count - 1)]
+              $end = ($rest | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
+              if ($end) { $rest = $rest[0..($end - 2)] }
+              return ($rest -join "`n").Trim()
+            }
+            $ko = Section CHANGELOG.md
+            $en = Section CHANGELOG.en.md
+            @"
+          ## 한국어
+
+          $ko
+
+          ## English
+
+          $en
+
+          ## 日本語
+
+          $env:VERSION リリースです。詳細は CHANGELOG.md をご覧ください。
+
+          ## 中文
+
+          $env:VERSION 版本发布。详情请看 CHANGELOG.md。
+          "@ | Set-Content release-notes.md -Encoding utf8
+          }
+          "" >> release-notes.md
+          "SHA-256" >> release-notes.md
+          Get-Content SHA256SUMS.txt >> release-notes.md
+
+      - name: 릴리스 게시
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "R.S AllDir $env:VERSION (GPUI)" --notes-file release-notes.md --latest
+          } else {
+            gh release edit $tag --title "R.S AllDir $env:VERSION (GPUI)" --notes-file release-notes.md --latest
+          }
+          gh release upload $tag "rs-alldir-$env:VERSION-win-x64.zip" "rs-alldir-$env:VERSION-win-x64-portable.zip" --clobber
+
+      - name: 아티팩트 보관 (수동 실행 확인용)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-alldir-${{ env.VERSION }}-win-x64
+          path: |
+            rs-alldir-*.zip
+            SHA256SUMS.txt
