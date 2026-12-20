@@ -256,16 +256,23 @@ pub fn export_html(rows: &[ListRow], title: &str, labels: &ListLabels, fmt_size:
 // ---------------------------------------------------------------- 폴더 크기
 
 /// 폴더 아래 모든 파일 크기의 합. 심링크는 따라가지 않는다(순환 방지).
+#[cfg(test)]
 pub fn dir_size(root: &Path) -> u64 {
+    dir_size_cancel(root, &std::sync::atomic::AtomicBool::new(false)).unwrap_or(0)
+}
+
+/// 취소 표시가 서면 None. 폴더 단위로 자주 확인한다.
+pub fn dir_size_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<u64> {
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { return None; }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             seen += 1;
             if seen > 2_000_000 {
-                return total;
+                return Some(total);
             }
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
@@ -277,7 +284,7 @@ pub fn dir_size(root: &Path) -> u64 {
             }
         }
     }
-    total
+    Some(total)
 }
 
 // ---------------------------------------------------------------- 중복 파일

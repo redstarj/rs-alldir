@@ -10,15 +10,16 @@ pub(crate) const PAGES: &[(&str, &str)] = &[
     ("모양", "\u{E790}"),
     ("탐색", "\u{E838}"),
     ("탭 및 창", "\u{E7C4}"),
+    ("사이드바 및 홈", "\u{E8A9}"),
     ("파일 작업", "\u{E8C8}"),
     ("검색", "\u{E721}"),
     ("바로 가기 메뉴", "\u{E700}"),
-    ("단축키", "\u{E765}"),
+    ("키보드 바로 가기", "\u{E765}"),
     ("통합", "\u{E71B}"),
     ("정보 및 업데이트", "\u{E946}"),
 ];
-const MENU_PAGE: usize = 6;
-pub(crate) const INFO_PAGE: usize = 9;
+const MENU_PAGE: usize = 7;
+pub(crate) const INFO_PAGE: usize = 10;
 
 /// 검색 전역 단축키 선택지 (egui판과 같다). 빈 글은 사용 안 함.
 const HOTKEYS: [&str; 4] = ["Ctrl+Alt+F", "Ctrl+Alt+Space", "Win+Alt+F", ""];
@@ -227,6 +228,39 @@ fn filter_card(card: Card, query: &str) -> Option<Card> {
     items.iter().any(|i| matches!(i, Item::Row { .. })).then_some(Card { title: card.title, items })
 }
 
+
+
+/// 메뉴 항목 끌기 손잡이. 이걸 끌어서 미리보기·숨긴 항목 칸에 놓는다.
+fn drag_handle(t: &Theme, id: &str, label: &str) -> AnyElement {
+    let drag = DragMenuItem { id: id.to_string(), label: label.to_string() };
+    div()
+        .id(ElementId::Name(format!("draghandle:{id}").into()))
+        .px_2().py(px(2.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
+        .hover(|st| st.bg(t.hover_bg))
+        .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
+        .child("⠿")
+        .into_any_element()
+}
+
+/// 표시할 열 칩: 켜진 열은 강조색, 누르면 토글.
+fn column_chips(t: &Theme, s: &settings::Settings, cx: &mut Context<App>) -> AnyElement {
+    let hover = t.hover_bg;
+    let mut row = div().flex().flex_row().flex_wrap().justify_end().gap(px(4.));
+    for (label, on, action) in [(tx("수정한 날짜"), s.col_date, "col_date"), (tx("유형"), s.col_type, "col_type"), (tx("크기"), s.col_size, "col_size")] {
+        let action: SharedString = action.into();
+        row = row.child(
+            div()
+                .id(ElementId::Name(action.clone()))
+                .px_3().py(px(3.)).rounded(px(10.)).border_1().cursor_pointer().whitespace_nowrap()
+                .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).border_color(t.selected_bg))
+                .when(!on, |d| d.border_color(t.border).text_color(t.muted).hover(move |st| st.bg(hover)))
+                .on_click(cx.listener(move |this, _, _, cx| this.setting_action(&action, cx)))
+                .child(label),
+        );
+    }
+    row.into_any_element()
+}
+
 impl App {
     pub(crate) fn render_settings(&self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme.clone();
@@ -410,60 +444,168 @@ impl App {
             .into_any_element()
     }
 
-    /// 바로 가기 메뉴 설정의 오른쪽: 지금 설정대로 파일을 우클릭하면 나올 메뉴를 실제와 같은 모양으로 보여 준다.
-    /// 압축 파일을 골라도 맨 위 구성은 같고 압축 하위 메뉴 안쪽만 달라지므로, 따로 탭을 두지 않는다.
-    fn context_preview(&self, _cx: &mut Context<Self>) -> AnyElement {
+
+    /// 상황별 미리보기 항목. 고정 메뉴(빈 공간·서버·검색·사이드바)는 실제 메뉴와 같은 목록을 보여 준다.
+    fn situation_entries(&self) -> Vec<(String, String)> {
+        let owned = |items: Vec<(&str, &str)>| items.into_iter().map(|(l, i)| (l.to_string(), i.to_string())).collect::<Vec<(String, String)>>();
+        match self.context_situation {
+            1 => self.context_entries(false, false, false, false),
+            2 => owned(vec![("새로 만들기", "ctx_new"), ("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", ""), ("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", ""), ("정렬", "ctx_sort"), ("도구", "ctx_tools"), ("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]),
+            3 => self.context_entries(true, false, false, false),
+            4 => self.context_entries(true, true, true, false),
+            5 => self.context_entries(true, true, false, true),
+            6 => owned(vec![("열기 (Enter)", "open"), ("", ""), ("드라이브로 연결", "net_map"), ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), ("", ""), ("즐겨찾기에 추가", "fav_add"), ("경로 복사", "copy_path")]),
+            7 => owned(vec![("열기 (Enter)", "open"), ("파일 위치 열기", "open_location"), ("", ""), ("복사 (Ctrl+C)", "copy"), ("경로 복사", "copy_path"), ("", ""), ("속성", "properties")]),
+            8 => owned(vec![("열기 (Enter)", "open"), ("새 탭에서 열기", "open_new_tab"), ("", ""), ("즐겨찾기에서 빼기", "fav_remove"), ("경로 복사", "copy_path")]),
+            _ => self.context_entries(true, false, false, false),
+        }
+    }
+
+    /// 숨긴 항목 칸에 보일 항목: 기본 구성은 감춘 것, 커스텀은 안 넣은 것.
+    fn hidden_menu_items(&self) -> Vec<(&'static str, &'static str)> {
+        match self.settings.context_profile {
+            1..=3 => {
+                let list = &self.settings.context_custom[self.settings.context_profile - 1];
+                Self::catalog().filter(|(_, id)| !list.iter().any(|x| x == id)).collect()
+            }
+            4 => Self::catalog().filter(|(_, id)| !theme::SIMPLE_LAYOUT.contains(id)).collect(),
+            _ => self.ordered_context_items().into_iter().filter(|(_, id)| self.settings.context_hidden.iter().any(|h| h == id)).collect(),
+        }
+    }
+
+    /// 메뉴 항목을 끌어다 놓았을 때. target이 있으면 그 항목 자리로, 없으면 미리보기 끝에 넣는다.
+    /// 숨긴 칸에 놓으면 감추거나(기본) 목록에서 뺀다(커스텀).
+    pub(crate) fn menu_drop(&mut self, drag: &DragMenuItem, target: Option<&str>, to_hidden: bool) {
+        let profile = self.settings.context_profile;
+        if to_hidden {
+            match profile {
+                1..=3 => {
+                    let list = &mut self.settings.context_custom[profile - 1];
+                    if let Some(pos) = list.iter().position(|x| x == &drag.id) {
+                        list.remove(pos);
+                    }
+                }
+                4 => {}
+                _ => {
+                    if drag.id != "shell_menu" && !self.settings.context_hidden.iter().any(|h| h == &drag.id) {
+                        self.settings.context_hidden.push(drag.id.clone());
+                    }
+                }
+            }
+        } else {
+            match profile {
+                1..=3 => {
+                    let list = &mut self.settings.context_custom[profile - 1];
+                    if let Some(pos) = list.iter().position(|x| x == &drag.id) {
+                        list.remove(pos);
+                    }
+                    let at = target.and_then(|t| list.iter().position(|x| x == t)).unwrap_or(list.len());
+                    list.insert(at, drag.id.clone());
+                }
+                4 => {}
+                _ => {
+                    self.settings.context_hidden.retain(|h| h != &drag.id);
+                    if let Some(t) = target {
+                        if t != drag.id {
+                            let mut order: Vec<String> = self.ordered_context_items().iter().map(|(_, i)| i.to_string()).collect();
+                            if let Some(from) = order.iter().position(|x| x == &drag.id) {
+                                let item = order.remove(from);
+                                let at = order.iter().position(|x| x == t).unwrap_or(order.len());
+                                order.insert(at, item);
+                                self.settings.context_order = order;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.save_settings();
+    }
+
+    fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
-        // 그룹은 자식까지 들여 써서 보여 준다. 실제로는 옆으로 펼쳐진다.
+        let situations = ["파일", "폴더", "빈 공간", "여러 항목", "압축 파일", "압축 안", "서버", "검색 결과", "사이드바"];
+        let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.));
+        for (i, name) in situations.iter().enumerate() {
+            let on = self.context_situation == i;
+            let hover = t.hover_bg;
+            chips = chips.child(
+                div()
+                    .id(("ctxsit", i))
+                    .px_2().py(px(2.)).rounded(px(8.)).border_1().cursor_pointer().whitespace_nowrap()
+                    .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).border_color(t.selected_bg))
+                    .when(!on, |d| d.border_color(t.border).text_color(t.muted).hover(move |st| st.bg(hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.context_situation = i; cx.notify(); }))
+                    .child(tx(name)),
+            );
+        }
+        let (has_file, has_archive, has_zip, in_archive) = match self.context_situation {
+            1 => (false, false, false, false),
+            4 => (true, true, true, false),
+            5 => (true, true, false, true),
+            _ => (true, false, false, false),
+        };
         let mut rows: Vec<(String, String, bool)> = Vec::new();
-        for (label, id) in self.context_entries(true, false, false, false) {
+        for (label, id) in self.situation_entries() {
             let is_group = id.starts_with(crate::context_groups::GROUP_ID_PREFIX);
             rows.push((label, id.clone(), false));
-            if is_group {
-                for (child_label, child_id) in self.context_children(&id, true, false, false, false) {
+            if is_group || theme::context_submenu(&id).is_some() {
+                for (child_label, child_id) in self.context_children(&id, has_file, has_archive, has_zip, in_archive) {
                     rows.push((child_label, child_id, true));
                 }
             }
         }
-        let items: Vec<AnyElement> = rows
-            .into_iter()
-            .map(|(label, id, child)| {
-                if id.is_empty() {
-                    return div().h(px(1.)).my_1().bg(t.border).into_any_element();
-                }
-                let arrow = if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) { "  ›" } else { "" };
-                let indent = if child { "　　" } else { "" };
-                div().px_3().py(px(3.)).rounded(px(6.)).child(format!("{indent}{}{arrow}", self.menu_label(&label, &id))).into_any_element()
-            })
-            .collect();
+        let over_bg = t.hover_bg;
+        let items: Vec<AnyElement> = rows.into_iter().enumerate().map(|(ri, (label, id, child))| {
+            if id.is_empty() {
+                return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+            }
+            let arrow = if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) { "  ›" } else { "" };
+            let indent = if child { "　　" } else { "" };
+            let text = format!("{indent}{}{arrow}", self.menu_label(&label, &id));
+            let drag = DragMenuItem { id: id.clone(), label: text.clone() };
+            let target = id.clone();
+            div()
+                .id(("ctxprev", ri))
+                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer()
+                .hover(|st| st.bg(over_bg))
+                .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
+                .on_drop(cx.listener(move |this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, Some(&target), false); cx.notify(); }))
+                .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
+                .child(text)
+                .into_any_element()
+        }).collect();
+        let hidden: Vec<AnyElement> = self.hidden_menu_items().into_iter().enumerate().map(|(hi, (label, id))| {
+            let text = tx(label).to_string();
+            let drag = DragMenuItem { id: id.to_string(), label: text.clone() };
+            div()
+                .id(("ctxhidden", hi))
+                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
+                .hover(|st| st.bg(over_bg))
+                .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
+                .child(text)
+                .into_any_element()
+        }).collect();
+        let preview_box = div()
+            .id("ctxpreview")
+            .flex_1().min_h(px(0.)).overflow_y_scroll()
+            .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
+            .on_drop(cx.listener(|this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, None, false); cx.notify(); }))
+            .child(div().min_w(px(220.)).flex().flex_col().p_1().rounded(px(10.)).bg(t.menu_bg).border_1().border_color(t.border).shadow_lg().children(items));
+        let hidden_box = div()
+            .id("ctxhiddenbox")
+            .max_h(px(180.)).overflow_y_scroll()
+            .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
+            .on_drop(cx.listener(|this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, None, true); cx.notify(); }))
+            .child(div().min_w(px(220.)).flex().flex_col().p_1().rounded(px(10.)).border_1().border_color(t.border).children(hidden));
         div()
-            .w(px(300.))
-            .flex_shrink_0()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 파일을 우클릭했을 때")))
-            .child(
-                div()
-                    .id("ctxpreview")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .min_w(px(220.))
-                            .flex()
-                            .flex_col()
-                            .p_1()
-                            .rounded(px(10.))
-                            .bg(t.menu_bg)
-                            .border_1()
-                            .border_color(t.border)
-                            .shadow_lg()
-                            .children(items),
-                    ),
-            )
+            .w(px(300.)).flex_shrink_0().min_h(px(0.)).flex().flex_col().gap(px(6.))
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 상황별로 우클릭했을 때")))
+            .child(chips)
+            .child(div().px_1().text_size(px(12.5)).text_color(t.muted).child(tx("항목을 끌어서 순서 바꾸기, 숨긴 항목 칸으로 끌면 빼기, 숨긴 항목을 여기로 끌면 넣기")))
+            .child(preview_box)
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("숨긴 항목")))
+            .child(hidden_box)
             .into_any_element()
     }
 
@@ -521,9 +663,7 @@ impl App {
                         tx("목록"),
                         vec![
                             row(&t, tx("보기 방식"), "", choices(&t, views.to_vec(), cx)),
-                            row(&t, tx("수정한 날짜 칸"), tx("패널이 좁으면 유형, 날짜, 크기 순서로 감춥니다"), switch(&t, "col_date", s.col_date, cx)),
-                            row(&t, tx("유형 칸"), "", switch(&t, "col_type", s.col_type, cx)),
-                            row(&t, tx("크기 칸"), "", switch(&t, "col_size", s.col_size, cx)),
+                            row(&t, tx("표시할 열"), tx("이름은 항상 보입니다. 칩을 눌러 켜고 끕니다. 패널이 좁으면 유형, 날짜, 크기 순서로 감춥니다"), column_chips(&t, s, cx)),
                         ],
                     ),
                 ]
@@ -548,11 +688,15 @@ impl App {
                         tx("도구"),
                         vec![
                             row(&t, tx("동기 탐색"), tx("한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다"), switch(&t, "sync_nav", s.sync_nav, cx)),
-                            row(&t, tx("폴더 크기 표시"), tx("크기 칸에 폴더 크기를 계산해 보여 줍니다"), switch(&t, "folder_size", s.folder_size, cx)),
+                            row(&t, tx("폴더 크기 표시"), tx("기본 꺼짐. 켜면 보이는 폴더만 뒤에서 계산합니다. 끄면 돌던 계산도 멈춥니다"), switch(&t, "folder_size", s.folder_size, cx)),
                             row(&t, tx("작업공간·확장자 색상"), tx("저장·복원과 색상 규칙은 도구 창에서"), button(&t, tx("도구 열기"), "tools_open", cx)),
                         ],
                     ),
-                    card(&t, tx("정렬"), vec![row(&t, tx("기본 정렬"), tx("열 머리글로 바꾼 정렬이 다음 실행의 기본이 됩니다"), choices(&t, sorts.to_vec(), cx))]),
+                    card(&t, tx("정렬"), vec![
+                        row(&t, tx("기본 정렬"), tx("열 머리글로 바꾼 정렬이 다음 실행의 기본이 됩니다"), choices(&t, sorts.to_vec(), cx)),
+                        row(&t, tx("폴더별 보기 기억"), tx("폴더마다 보기 방식과 정렬을 기억해 다시 열 때 그대로 보여 줍니다"), switch(&t, "remember_folder_view", s.remember_folder_view, cx)),
+                        row(&t, tx("기억한 폴더 보기 지우기"), tf!("{}개 폴더", s.folder_views.len()), button(&t, tx("지우기"), "folder_views_clear", cx)),
+                    ]),
                 ]
             }
             3 => {
@@ -583,6 +727,20 @@ impl App {
                 ]
             }
             4 => {
+                let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더")), ("last", tx("마지막으로 연 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
+                let mut favs: Vec<Item> = vec![note(&t, tx("즐겨찾기는 패널에서 폴더를 우클릭해 추가합니다. 사이드바와 주소창에서 바로 이동할 수 있습니다."))];
+                if s.favorites.is_empty() {
+                    favs.push(note(&t, tx("아직 즐겨찾기가 없습니다")));
+                }
+                for fav in &s.favorites {
+                    favs.push(row(&t, fav.display().to_string(), "", div().into_any_element()));
+                }
+                vec![
+                    card(&t, tx("홈"), vec![row(&t, tx("처음 열 곳"), tx("프로그램을 켤 때와 새 탭이 처음 보여 줄 곳"), choices(&t, starts.to_vec(), cx))]),
+                    card(&t, tx("즐겨찾기"), favs),
+                ]
+            }
+            5 => {
                 let conflicts = [("keep", tx("둘 다 남기기")), ("replace", tx("새 것으로 바꾸기")), ("newer", tx("더 새 파일이면 바꾸기")), ("skip", tx("그대로 두기"))]
                     .map(|(value, label)| {
                         let selected = match value {
@@ -612,7 +770,7 @@ impl App {
                     ),
                 ]
             }
-            5 => {
+            6 => {
                 let mut places: Vec<Item> = vec![note(&t, tx("사용자 폴더는 항상 포함합니다. 더 넣을 드라이브를 켜세요."))];
                 for drive in crate::mypc::drive_roots().into_iter().filter(|d| !d.starts_with(['A', 'B'])) {
                     let used = self.indexing.drives.iter().any(|d| d.as_os_str() == drive.as_str());
@@ -685,7 +843,7 @@ impl App {
                 let target = self.context_group_target.filter(|at| list.get(*at).is_some_and(|t| crate::context_groups::is_group_start(t)));
                 let mut items: Vec<Item> = vec![
                     plain(profiles),
-                    note(&t, tx("▲▼로 순서를 바꾸고 ✕로 뺍니다. ─ 단추는 그 아래에 구분선을 넣습니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다.")),
+                    note(&t, tx("⠿ 손잡이나 오른쪽 미리보기 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 뺍니다. 숨긴 항목을 미리보기로 끌면 넣습니다. ▲▼·✕도 그대로 쓸 수 있습니다.")),
                     note(&t, tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹에서 \"여기에 추가\"를 고른 뒤 아래 항목을 추가하면 그룹 안에 들어갑니다. 항목의 ▲▼로 그룹 경계를 넘어 넣고 뺄 수도 있습니다.")),
                     row(&t, tx("새 하위메뉴 그룹"), tx("이름을 정해 그룹을 만들고 원하는 항목을 넣습니다"), button(&t, tx("그룹 추가"), "cx_group_new", cx)),
                 ];
@@ -714,6 +872,7 @@ impl App {
                         continue;
                     }
                     let inside = crate::context_groups::inside_group(list, i);
+                    let handle = drag_handle(&t, id, Self::catalog_item(id).map_or(id.as_str(), |(label, _)| tx(label)));
                     let title = if id == "-" {
                         format!("{}────  {}", if inside { "　　" } else { "" }, tx("구분선"))
                     } else {
@@ -728,6 +887,7 @@ impl App {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .when(id != "-", |d| d.child(handle))
                             .when(inside, |d| d.child(button(&t, tx("밖으로"), &format!("cx_out:{i}"), cx)))
                             .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
                             .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
@@ -742,14 +902,14 @@ impl App {
                     addable.push(note(&t, tf!("추가하는 항목은 \"{}\" 그룹에 들어갑니다", name)));
                 }
                 for (label, id) in Self::catalog().filter(|(_, id)| !list.iter().any(|x| x == id)) {
-                    addable.push(row(&t, tx(label), "", button(&t, tx("추가"), &format!("cx_add:{id}"), cx)));
+                    addable.push(row(&t, tx(label), "", div().flex().flex_row().items_center().gap_2().child(drag_handle(&t, id, tx(label))).child(button(&t, tx("추가"), &format!("cx_add:{id}"), cx)).into_any_element()));
                 }
                 addable.push(row(&t, format!("────  {}", tx("구분선")), "", button(&t, tx("추가"), "cx_add:-", cx)));
                 addable.push(row(&t, tx("기본 메뉴와 같은 구성으로 되돌리기"), "", button(&t, tx("되돌리기"), "cx_reset", cx)));
                 vec![card(&t, tx("우클릭 메뉴"), items), card(&t, tx("넣을 수 있는 항목"), addable)]
             }
             MENU_PAGE => {
-                let mut items: Vec<Item> = vec![plain(self.context_profile_choices(cx)), note(&t, tx("위·아래 단추로 순서를 바꾸고 스위치로 감춥니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다. Windows 메뉴 더 보기는 항상 맨 아래입니다."))];
+                let mut items: Vec<Item> = vec![plain(self.context_profile_choices(cx)), note(&t, tx("⠿ 손잡이나 오른쪽 미리보기 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 감춥니다. 위·아래 단추와 스위치도 그대로 쓸 수 있습니다."))];
                 for (label, id) in self.ordered_context_items() {
                     let shown = !s.context_hidden.iter().any(|h| h == id);
                     items.push(row(
@@ -768,7 +928,7 @@ impl App {
                 }
                 vec![card(&t, tx("우클릭 메뉴"), items)]
             }
-            7 => {
+            8 => {
                 let hotkeys = HOTKEYS.map(|key| pick(if key.is_empty() { tx("사용 안 함") } else { key }, s.global_hotkey == key, format!("hotkey={key}")));
                 let hover = t.hover_bg;
                 let mut items: Vec<Item> = vec![note(&t, tx("항목을 누른 뒤 새 단축키를 누르세요 (Esc 취소)"))];
@@ -817,7 +977,7 @@ impl App {
                     card(&t, tx("바꿀 수 있는 단축키"), items),
                 ]
             }
-            8 => {
+            9 => {
                 let chosen = match s.editor_path.as_str() {
                     "" => tx("내장 편집기").to_string(),
                     "notepad.exe" => tx("메모장").to_string(),
@@ -1225,6 +1385,8 @@ impl App {
                 "single_click" => self.settings.single_click = !self.settings.single_click,
                 "sync_nav" => self.toggle_sync_nav(),
                 "folder_size" => self.toggle_folder_size(),
+                "remember_folder_view" => self.settings.remember_folder_view = !self.settings.remember_folder_view,
+                "folder_views_clear" => self.settings.folder_views.clear(),
                 "tools_open" => {
                     self.show_settings = false;
                     self.tools_open = true;

@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.22 (2026-12-20)
+
+New
+- Right-click menu settings now preview by situation: file, folder, empty space, multiple items, archive, inside archive, server, search results, and sidebar. Drag items to reorder, drag to the Hidden items box to remove, and drag hidden items back into the preview to add. The ⠿ handles in the left list drag too; arrow buttons and switches remain
+- Settings gain a "Sidebar & home" page and "Shortcuts" becomes "Keyboard shortcuts". Columns to show are toggled with chips
+- Folder views are remembered per folder (view mode and sorting, up to 200 folders; can be turned off or cleared in Settings)
+
+Changed
+- Folder size display stays off by default; when on, only visible folders are calculated in the background. Turning it off stops running calculations, and remote folders or views without the size column are not calculated
+
 ## 0.21.21 (2026-12-20)
 
 New

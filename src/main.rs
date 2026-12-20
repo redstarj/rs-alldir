@@ -287,6 +287,18 @@ impl Render for DragPaths {
     }
 }
 
+/// 우클릭 메뉴 설정에서 끌어 옮기는 항목.
+#[derive(Clone)]
+pub(crate) struct DragMenuItem {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+impl Render for DragMenuItem {
+    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().px_3().py_1().rounded(px(6.)).bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
+    }
+}
+
 /// 패널 경계 끌기 상태. 비율은 누를 때 값을 기준으로 움직인 만큼 옮긴다.
 #[derive(Clone)]
 struct PanelResize {
@@ -316,6 +328,9 @@ struct App {
     context_group_edit: Option<Option<usize>>,
     /// 설정에서 "넣을 수 있는 항목"의 추가 대상 그룹 자리. None이면 맨 위에 넣는다.
     context_group_target: Option<usize>,
+    /// 우클릭 메뉴 설정 미리보기 상황: 0 파일 1 폴더 2 빈 공간 3 여러 항목 4 압축 파일 5 압축 안 6 서버 7 검색 결과 8 사이드바.
+    context_situation: usize,
+    folder_view_paths: Vec<PathBuf>,
     /// 압축 추가 옵션 창의 선택값.
     compress: CompressState,
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
@@ -386,8 +401,10 @@ struct App {
     net_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 폴더 크기 캐시: 경로 → (크기, 본 때). 크기가 None이면 계산 중.
     dir_sizes: std::collections::HashMap<PathBuf, (Option<u64>, std::time::Instant)>,
-    dir_size_tx: std::sync::mpsc::Sender<(PathBuf, u64)>,
-    dir_size_rx: Receiver<(PathBuf, u64)>,
+    dir_size_tx: std::sync::mpsc::Sender<(u64, PathBuf, Option<u64>)>,
+    dir_size_rx: Receiver<(u64, PathBuf, Option<u64>)>,
+    dir_size_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dir_size_gen: u64,
     /// 동기 탐색이 보는 지난 패널 경로들.
     last_paths: Vec<PathBuf>,
     search_rx: Option<Receiver<(u64, String, Vec<search::SearchHit>)>>,
@@ -500,7 +517,43 @@ impl App {
         // 정렬만 바꾸는 것이므로 폴더를 다시 읽지 않는다 (먼 곳도 마찬가지).
         self.panels[a].resort(&next);
         self.settings.sort = next;
+        self.remember_current_folder();
         self.save_settings();
+    }
+    fn remember_current_folder(&mut self) {
+        if !self.settings.remember_folder_view { return; }
+        let a = self.active.min(self.panels.len().saturating_sub(1));
+        if self.panels.is_empty() || self.panels[a].archive_inner().is_some() || self.panels[a].is_mypc() { return; }
+        let path = self.panels[a].path().display().to_string();
+        let sort = self.panels[a].effective_sort(&self.settings.sort).to_string();
+        let view = self.settings.view.clone();
+        self.settings.remember_folder(&path, &view, &sort);
+    }
+    /// 패널 경로가 바뀌면 기억해 둔 보기·정렬을 적용한다 (tick에서 부른다).
+    fn apply_folder_views(&mut self) -> bool {
+        if !self.settings.remember_folder_view { return false; }
+        let paths: Vec<PathBuf> = self.panels.iter().map(|p| p.path().clone()).collect();
+        if paths == self.folder_view_paths { return false; }
+        let first = self.folder_view_paths.is_empty();
+        self.folder_view_paths = paths;
+        if first { return false; }
+        let mut changed = false;
+        for i in 0..self.panels.len() {
+            if self.panels[i].archive_inner().is_some() || self.panels[i].is_mypc() { continue; }
+            let path = self.panels[i].path().display().to_string();
+            if let Some((view, sort)) = self.settings.folder_view(&path) {
+                if self.panels[i].sort != sort {
+                    self.panels[i].sort = sort.clone();
+                    self.panels[i].resort(&sort);
+                    changed = true;
+                }
+                if i == self.active && self.settings.view != view {
+                    self.settings.view = view;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     fn refresh_all(&mut self) {
         let (h, s) = (self.show_hidden(), self.sort());
@@ -930,6 +983,9 @@ impl App {
             cx.notify();
         }
         if self.poll_tools() {
+            cx.notify();
+        }
+        if self.apply_folder_views() {
             cx.notify();
         }
         // 먼 곳과 가상 위치는 지켜보지 않는다(묻다가 멈출 수 있다).
@@ -1594,7 +1650,7 @@ impl App {
             // 단축키 안내는 설정의 단축키 쪽에 있다.
             "help" => {
                 self.show_settings = true;
-                self.settings_page = 7;
+                self.settings_page = 8;
             }
             "undo" => self.undo_last(),
             "batch_rename" => {
@@ -1683,9 +1739,11 @@ impl App {
                     self.sort_by(sort);
                 } else if let Some(view) = id.strip_prefix("view_") {
                     self.settings.view = view.into();
+                    self.remember_current_folder();
                     self.save_settings();
                 } else if id == "toggle_view" {
                     self.settings.view = if self.settings.is_grid() { "list".into() } else { "grid".into() };
+                    self.remember_current_folder();
                     self.save_settings();
                 }
             }
@@ -2988,6 +3046,8 @@ fn main() {
                         open_context_submenu: None,
                         context_group_edit: None,
                         context_group_target: None,
+                        context_situation: 0,
+                        folder_view_paths: Vec::new(),
                         compress: CompressState::default(),
                         typeahead: (String::new(), std::time::Instant::now()),
                         band: None,
@@ -3031,6 +3091,8 @@ fn main() {
                         dir_sizes: std::collections::HashMap::new(),
                         dir_size_tx,
                         dir_size_rx,
+                        dir_size_cancel: Default::default(),
+                        dir_size_gen: 0,
                         last_paths: Vec::new(),
                         search_rx: None,
                         search_ticket: 0,

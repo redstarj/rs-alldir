@@ -37,6 +37,13 @@ impl App {
 
     pub(crate) fn toggle_folder_size(&mut self) {
         self.settings.folder_size = !self.settings.folder_size;
+        if !self.settings.folder_size {
+            // 끄면 돌던 계산을 취소하고 계산 중 표시를 지운다.
+            self.dir_size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.dir_size_cancel = Default::default();
+            self.dir_size_gen += 1;
+            self.dir_sizes.retain(|_, (size, _)| size.is_some());
+        }
         self.save_settings();
         self.status = tx(if self.settings.folder_size { "폴더 크기 표시 켬" } else { "폴더 크기 표시 끔" }).into();
     }
@@ -105,9 +112,15 @@ impl App {
 
     fn poll_dir_sizes(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((path, size)) = self.dir_size_rx.try_recv() {
+        while let Ok((gen, path, size)) = self.dir_size_rx.try_recv() {
             self.dir_size_running = self.dir_size_running.saturating_sub(1);
-            self.dir_sizes.insert(path, (Some(size), Instant::now()));
+            if gen == self.dir_size_gen && self.settings.folder_size {
+                if let Some(size) = size {
+                    self.dir_sizes.insert(path, (Some(size), Instant::now()));
+                } else {
+                    self.dir_sizes.remove(&path);
+                }
+            }
             changed = true;
         }
         // 캐시가 한없이 자라지 않게 오래된 완료 항목부터 버린다.
@@ -131,7 +144,8 @@ impl App {
     /// 크기 칸에 보일 폴더 크기 글. 모르면 계산을 시작하고 "…"를 돌려준다.
     pub(crate) fn folder_size_text(&mut self, path: &PathBuf) -> String {
         if let Some((size, at)) = self.dir_sizes.get(path) {
-            if at.elapsed() < DIR_SIZE_TTL {
+            // 계산 중이면 오래 걸려도 중복으로 시작하지 않는다.
+            if size.is_none() || at.elapsed() < DIR_SIZE_TTL {
                 return size.map(fmt_size).unwrap_or_else(|| "…".into());
             }
         }
@@ -142,9 +156,11 @@ impl App {
         self.dir_sizes.insert(path.clone(), (None, Instant::now()));
         let tx = self.dir_size_tx.clone();
         let target = path.clone();
+        let cancel = self.dir_size_cancel.clone();
+        let gen = self.dir_size_gen;
         std::thread::spawn(move || {
-            let size = tools::dir_size(&target);
-            let _ = tx.send((target, size));
+            let size = tools::dir_size_cancel(&target, &cancel);
+            let _ = tx.send((gen, target, size));
         });
         "…".into()
     }

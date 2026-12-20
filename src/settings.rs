@@ -84,10 +84,30 @@ pub struct Settings {
     pub sync_nav: bool,
     /// 크기 칸에 폴더 크기도 계산해 보여 준다(비동기·캐시).
     pub folder_size: bool,
+    /// 폴더마다 보기 방식·정렬을 기억한다.
+    pub remember_folder_view: bool,
+    /// 폴더별 보기: "경로\t보기\t정렬" 한 줄씩, 최근 것이 앞, 최대 200개.
+    pub folder_views: Vec<String>,
     /// 확장자 색상 규칙 `jpg,png=#e5c07b` 목록. 앞 규칙이 이긴다.
     pub ext_colors: Vec<String>,
     /// 저장한 작업공간(tools::workspace_encode 한 줄씩).
     pub workspaces: Vec<String>,
+}
+
+impl Settings {
+    pub fn folder_view(&self, path: &str) -> Option<(String, String)> {
+        self.folder_views.iter().find_map(|line| {
+            let mut it = line.split('\t');
+            let (p, v, so) = (it.next()?, it.next()?, it.next()?);
+            (p == path).then(|| (v.to_string(), so.to_string()))
+        })
+    }
+    pub fn remember_folder(&mut self, path: &str, view: &str, sort: &str) {
+        if path.is_empty() || path.contains('\t') { return; }
+        self.folder_views.retain(|line| line.split('\t').next() != Some(path));
+        self.folder_views.insert(0, format!("{path}\t{view}\t{sort}"));
+        self.folder_views.truncate(200);
+    }
 }
 
 impl Default for Settings {
@@ -138,6 +158,8 @@ impl Default for Settings {
             font_size: 12,
             sync_nav: false,
             folder_size: false,
+            remember_folder_view: true,
+            folder_views: Vec::new(),
             ext_colors: crate::tools::default_ext_colors(),
             workspaces: Vec::new(),
         }
@@ -463,6 +485,8 @@ impl Settings {
         line("font_size", &self.font_size.to_string());
         line("sync_nav", bool_text(self.sync_nav));
         line("folder_size", bool_text(self.folder_size));
+        line("remember_folder_view", bool_text(self.remember_folder_view));
+        for item in &self.folder_views { line("folder_view", item); }
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
         }
@@ -509,6 +533,7 @@ impl Settings {
         let mut seen_order = false;
         let mut seen_custom = [false; 3];
         let mut seen_shortcuts = false;
+        let mut seen_folder_views = false;
         for raw in text.lines() {
             let line = raw.trim_start();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -670,6 +695,11 @@ impl Settings {
                 "accent" if value.is_empty() || crate::theme::parse_hex(value).is_some() => s.accent = value.into(),
                 "sync_nav" => set_bool(&mut s.sync_nav, value),
                 "folder_size" => set_bool(&mut s.folder_size, value),
+                "remember_folder_view" => set_bool(&mut s.remember_folder_view, value),
+                "folder_view" => {
+                    if !seen_folder_views { s.folder_views.clear(); seen_folder_views = true; }
+                    if s.folder_views.len() < 200 && value.matches('\t').count() >= 2 { s.folder_views.push(value.to_string()); }
+                }
                 _ => {}
             }
         }
@@ -739,6 +769,8 @@ mod tests {
             font_size: 14,
             sync_nav: true,
             folder_size: true,
+            remember_folder_view: false,
+            folder_views: vec!["C:\\x\tgrid\tsize_desc".into()],
             ext_colors: vec!["jpg,png=#e5c07b".into()],
             workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
                 name: "작업".into(),

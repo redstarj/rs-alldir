@@ -1001,6 +1001,9 @@ impl App {
             let folder_size = if entry.is_dir
                 && entry.pc.is_none()
                 && self.settings.folder_size
+                && shown.size
+                && !grid
+                && !netjobs::is_remote(&full)
                 && self.panels[idx].archive_inner().is_none()
             {
                 Some(self.folder_size_text(&full))
@@ -1016,7 +1019,6 @@ impl App {
                 Some(item) if item.total > 0 => fmt_size(item.total),
                 Some(_) => String::new(),
                 None if entry.is_dir => folder_size.clone().unwrap_or_default(),
-                None if entry.is_dir => String::new(),
                 None => fmt_size(entry.size),
             };
             let date_text = match &pc {
