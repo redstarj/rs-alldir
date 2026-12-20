@@ -6,7 +6,7 @@ A fast file explorer for Windows, written in Rust with [GPUI](https://www.gpui.r
 File explorer, image viewer, instant search and PDF viewer in one program —
 instead of opening four separate tools.
 
-<!-- Screenshot coming soon -->
+![R.S AllDir screenshot](docs/screenshot.svg)
 
 ## Features
 

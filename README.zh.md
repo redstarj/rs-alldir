@@ -5,7 +5,7 @@
 用 Rust 和 [GPUI](https://www.gpui.rs/) 编写的快速 Windows 文件资源管理器。
 文件管理器、图片查看器、即时搜索和 PDF 查看器，合而为一。
 
-<!-- 截图准备中 -->
+![R.S AllDir 截图](docs/screenshot.svg)
 
 ## 功能
 

@@ -5,7 +5,7 @@
 Rustと[GPUI](https://www.gpui.rs/)で作った高速なWindows用ファイルエクスプローラーです。
 エクスプローラー、画像ビューアー、検索、PDFビューアーを1つのプログラムにまとめました。
 
-<!-- スクリーンショット準備中 -->
+![R.S AllDir スクリーンショット](docs/screenshot.svg)
 
 ## 機能
 

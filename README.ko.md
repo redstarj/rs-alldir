@@ -5,7 +5,7 @@
 Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기입니다.
 탐색기, 이미지 뷰어, 검색 프로그램, PDF 뷰어. 이제 따로 쓰지 마세요. R.S AllDir 하나로 끝.
 
-<!-- 스크린샷 준비 중 -->
+![R.S AllDir 화면](docs/screenshot.svg)
 
 ## 기능
 
