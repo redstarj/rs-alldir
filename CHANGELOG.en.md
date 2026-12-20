@@ -2,6 +2,14 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.23 (2026-12-20)
+
+New
+- Content search now covers config text files (cfg, conf, properties, env, and similar) and PDF contents. PDFs are searched by decoding their text streams, including Korean PDFs with a ToUnicode table. Encrypted or image-only PDFs may yield no text
+
+Fixed
+- Content search progress numbers (e.g. 100 / 5,000) no longer look broken at the start: candidate collection shows its own message, the done count never exceeds the total, and numbers use thousands separators
+
 ## 0.21.22 (2026-12-20)
 
 New

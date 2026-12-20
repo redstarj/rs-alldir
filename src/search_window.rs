@@ -618,9 +618,9 @@ impl Render for SearchView {
         } else if self.searching {
             match self.progress.as_ref().map(|p| p.snapshot()) {
                 Some((done, total)) if total > 0 => {
-                    tf!("문서 내용 찾는 중… {} / {}개 파일", done, total)
+                    tf!("문서 내용 찾는 중… {} / {}개 파일", crate::format::fmt_count(done as u64), crate::format::fmt_count(total as u64))
                 }
-                Some(_) => tx("문서 내용 찾는 중…").to_string(),
+                Some(_) => tx("문서 내용 후보 모으는 중…").to_string(),
                 None => tx("찾는 중…").to_string(),
             }
         } else if self.indexed == 0 {

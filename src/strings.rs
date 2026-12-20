@@ -2,6 +2,7 @@
 
 #[rustfmt::skip]
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("문서 내용 후보 모으는 중…", "Collecting content candidates…", "内容候補を集めています…", "正在收集内容候选…"),
     ("파일 위치 열기", "Open file location", "ファイルの場所を開く", "打开文件位置"),
     ("새 탭에서 열기", "Open in new tab", "新しいタブで開く", "在新标签页打开"),
     ("즐겨찾기에서 빼기", "Remove from favorites", "お気に入りから外す", "从收藏中移除"),

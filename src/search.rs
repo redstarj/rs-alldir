@@ -84,19 +84,22 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
 
 /// 문서 내부 검색에서 읽을 파일인지. 문서 형식과 글 파일만 본다.
 pub fn is_searchable_content(path: &std::path::Path) -> bool {
-    if crate::docview::is_document(path) {
+    if crate::docview::is_document(path) || crate::pdftext::is_pdf(path) {
         return true;
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     matches!(
         ext.as_str(),
-        "txt" | "md" | "log" | "ini" | "json" | "xml" | "csv" | "toml" | "yaml" | "yml" | "rs" | "py"
+        "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "config" | "properties" | "env" | "props" | "inf" | "reg" | "url" | "desktop" | "json" | "xml" | "csv" | "toml" | "yaml" | "yml" | "rs" | "py"
             | "js" | "ts" | "html" | "css" | "sh" | "bat" | "ps1" | "c" | "cpp" | "h" | "java" | "go" | "srt"
     )
 }
 
 /// 파일 하나의 글. 문서면 구조를 평문으로, 글 파일이면 앞부분만 읽는다.
 fn content_text(path: &std::path::Path) -> Option<String> {
+    if crate::pdftext::is_pdf(path) {
+        return crate::pdftext::extract(path);
+    }
     if let Some(document) = crate::docview::extract(path) {
         return document.ok();
     }
@@ -141,16 +144,18 @@ pub struct ContentProgress {
 
 impl ContentProgress {
     pub fn set_total(&self, total: usize) {
-        self.total.store(total, std::sync::atomic::Ordering::Relaxed);
+        self.done.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.total.store(total, std::sync::atomic::Ordering::SeqCst);
     }
     pub fn tick(&self) {
         self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     pub fn snapshot(&self) -> (usize, usize) {
-        (
-            self.done.load(std::sync::atomic::Ordering::Relaxed),
-            self.total.load(std::sync::atomic::Ordering::Relaxed),
-        )
+        // 전체를 먼저 읽고 본 수를 전체 안으로 자른다.
+        // 따로 읽으면 처음에 본 수가 전체보다 크게 보이는 깨진 숫자가 나온다.
+        let total = self.total.load(std::sync::atomic::Ordering::SeqCst);
+        let done = self.done.load(std::sync::atomic::Ordering::SeqCst).min(total);
+        (done, total)
     }
 }
 
@@ -179,10 +184,11 @@ pub fn search_contents_in_progress(
         if hits.len() >= limit {
             break;
         }
+        let text = content_text(&path);
         if let Some(p) = progress {
             p.tick();
         }
-        let Some(text) = content_text(&path) else { continue };
+        let Some(text) = text else { continue };
         if let Some(snippet) = snippet_of(&text, &terms) {
             let (size, secs) = std::fs::metadata(&path)
                 .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))

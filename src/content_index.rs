@@ -322,6 +322,9 @@ pub fn clear() {
 /// 파일 하나의 글. `search.rs`의 기존 추출과 같은 규칙이다:
 /// 문서면 구조를 평문으로, 글 파일이면 앞부분만 읽는다.
 fn extract_text(path: &Path) -> Option<String> {
+    if crate::pdftext::is_pdf(path) {
+        return crate::pdftext::extract(path);
+    }
     if let Some(document) = crate::docview::extract(path) {
         return document.ok();
     }
@@ -380,9 +383,6 @@ fn search_in_with(
         if hits.len() >= limit {
             break;
         }
-        if let Some(p) = progress {
-            p.tick();
-        }
         let metadata = std::fs::metadata(&path).ok();
         if metadata.as_ref().is_some_and(|m| !m.is_file()) {
             continue;
@@ -412,6 +412,9 @@ fn search_in_with(
         };
         if let Some(snippet) = snippet_of(&text, &terms) {
             hits.push(SearchHit { path, is_dir: false, size, secs, snippet });
+        }
+        if let Some(p) = progress {
+            p.tick();
         }
     }
     hits

@@ -18,6 +18,19 @@ pub(crate) fn input_line(input: &input::TextInput, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// 개수에 쉼표를 넣는다: 5000 -> "5,000".
+pub(crate) fn fmt_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub(crate) fn fmt_size(size: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = size as f64;
