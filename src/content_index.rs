@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::search::SearchHit;
+use crate::search::{ContentProgress, SearchHit};
 
 /// 캐시에 담는 파일 수 상한.
 pub const MAX_ENTRIES: usize = 5_000;
@@ -365,8 +365,12 @@ fn search_in_with(
     limit: usize,
     cache: &Mutex<ContentCache>,
     extract: impl Fn(&Path) -> Option<String>,
+    progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    if let Some(p) = progress {
+        p.set_total(candidates.len().min(MAX_CANDIDATES));
+    }
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -375,6 +379,9 @@ fn search_in_with(
     for path in candidates.into_iter().take(MAX_CANDIDATES) {
         if hits.len() >= limit {
             break;
+        }
+        if let Some(p) = progress {
+            p.tick();
         }
         let metadata = std::fs::metadata(&path).ok();
         if metadata.as_ref().is_some_and(|m| !m.is_file()) {
@@ -444,19 +451,44 @@ fn ensure_loaded() {
 }
 
 /// 후보 파일들의 내용에서 찾는다. `search::search_contents_in`의 캐시판.
+#[allow(dead_code)]
 pub fn search_contents_in(candidates: Vec<PathBuf>, query: &str, limit: usize) -> Vec<SearchHit> {
+    search_contents_in_progress(candidates, query, limit, None)
+}
+
+/// 진행 숫자를 함께 올리는 판.
+pub fn search_contents_in_progress(
+    candidates: Vec<PathBuf>,
+    query: &str,
+    limit: usize,
+    progress: Option<&ContentProgress>,
+) -> Vec<SearchHit> {
+    if let Some(p) = progress {
+        p.set_total(candidates.len().min(MAX_CANDIDATES));
+    }
     if candidates.is_empty() || query.trim().is_empty() || limit == 0 {
         return Vec::new();
     }
     ensure_loaded();
-    let hits = search_in_with(candidates, query, limit, global(), extract_text);
+    let hits = search_in_with(candidates, query, limit, global(), extract_text, progress);
     persist(global(), &cache_path());
     hits
 }
 
 /// 폴더 아래 문서·글 파일 내용에서 찾는다. `search::search_contents_walk`의 캐시판.
+#[allow(dead_code)]
 pub fn search_contents_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHit> {
-    search_contents_in(collect_candidates(roots), query, limit)
+    search_contents_walk_progress(roots, query, limit, None)
+}
+
+/// 진행 숫자를 함께 올리는 판.
+pub fn search_contents_walk_progress(
+    roots: &[PathBuf],
+    query: &str,
+    limit: usize,
+    progress: Option<&ContentProgress>,
+) -> Vec<SearchHit> {
+    search_contents_in_progress(collect_candidates(roots), query, limit, progress)
 }
 
 #[cfg(test)]
@@ -493,12 +525,12 @@ mod tests {
         let cache = Mutex::new(ContentCache::new());
         let count = AtomicUsize::new(0);
 
-        let hits = search_in_with(candidates.clone(), "예산안", 10, &cache, counting(&count));
+        let hits = search_in_with(candidates.clone(), "예산안", 10, &cache, counting(&count), None);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].snippet.contains("예산안"));
         assert_eq!(count.load(Ordering::SeqCst), 2, "처음에는 둘 다 읽는다");
 
-        let hits = search_in_with(candidates, "확정", 10, &cache, counting(&count));
+        let hits = search_in_with(candidates, "확정", 10, &cache, counting(&count), None);
         assert_eq!(hits.len(), 1);
         assert_eq!(count.load(Ordering::SeqCst), 2, "두 번째 검색은 파일을 다시 읽지 않는다");
         let _ = std::fs::remove_dir_all(&dir);
@@ -512,16 +544,16 @@ mod tests {
         let candidates = vec![dir.join("a.txt"), dir.join("b.txt")];
         let cache = Mutex::new(ContentCache::new());
         let count = AtomicUsize::new(0);
-        assert_eq!(search_in_with(candidates.clone(), "예산안", 10, &cache, counting(&count)).len(), 2);
+        assert_eq!(search_in_with(candidates.clone(), "예산안", 10, &cache, counting(&count), None).len(), 2);
         assert_eq!(count.load(Ordering::SeqCst), 2);
 
         // 크기가 달라지게 고치면 지문이 바뀌어 그 파일만 다시 읽는다.
         std::fs::write(dir.join("a.txt"), "전혀 다른 새 내용입니다").unwrap();
-        let hits = search_in_with(candidates.clone(), "새 내용", 10, &cache, counting(&count));
+        let hits = search_in_with(candidates.clone(), "새 내용", 10, &cache, counting(&count), None);
         assert_eq!(hits.len(), 1);
         assert_eq!(count.load(Ordering::SeqCst), 3, "바뀐 파일 하나만 다시 읽는다");
         // 옛 글은 더 이상 찾히지 않는다.
-        let hits = search_in_with(candidates, "예산안", 10, &cache, counting(&count));
+        let hits = search_in_with(candidates, "예산안", 10, &cache, counting(&count), None);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].path.ends_with("b.txt"));
         assert_eq!(count.load(Ordering::SeqCst), 3);
@@ -539,8 +571,8 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             None
         };
-        assert!(search_in_with(candidates.clone(), "예산안", 10, &cache, &failing).is_empty());
-        assert!(search_in_with(candidates, "예산안", 10, &cache, &failing).is_empty());
+        assert!(search_in_with(candidates.clone(), "예산안", 10, &cache, &failing, None).is_empty());
+        assert!(search_in_with(candidates, "예산안", 10, &cache, &failing, None).is_empty());
         assert_eq!(count.load(Ordering::SeqCst), 1, "실패한 파일도 매번 다시 읽지 않는다");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -605,7 +637,7 @@ mod tests {
             lock(&cache).reset();
             std::fs::read_to_string(path).ok()
         };
-        let hits = search_in_with(vec![dir.join("note.txt")], "예산안", 10, &cache, clearing);
+        let hits = search_in_with(vec![dir.join("note.txt")], "예산안", 10, &cache, clearing, None);
         assert_eq!(hits.len(), 1, "검색 결과 자체는 그대로 나온다");
         assert!(lock(&cache).entries.is_empty(), "지운 캐시에 다시 담지 않는다");
         let _ = std::fs::remove_dir_all(&dir);

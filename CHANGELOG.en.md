@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.18 (2026-12-20)
+
+Fixed
+- Document-content search now shows progress (files checked / total). When it finishes it shows the result count, or "No results". Turning on document-content search without a word now asks you to type one
+
 ## 0.21.17 (2026-12-20)
 
 New

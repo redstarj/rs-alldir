@@ -105,6 +105,8 @@ struct SearchView {
     /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
     search_ticket: u64,
     searching: bool,
+    /// 문서 내용 검색 진행 숫자(본 파일/전체).
+    progress: Option<std::sync::Arc<crate::search::ContentProgress>>,
     _changes: Subscription,
 }
 
@@ -146,6 +148,7 @@ impl SearchView {
             preview_page: 0,
             search_ticket: 0,
             searching: false,
+            progress: None,
             _changes: changes,
         };
         view.refresh(cx);
@@ -168,6 +171,18 @@ impl SearchView {
         let ticket = self.search_ticket;
         let text = self.input.read(cx).value().to_string();
         let (kinds, drives, content) = (self.kinds, self.drives.clone(), self.content);
+        let progress = (content && !text.trim().is_empty())
+            .then(|| std::sync::Arc::new(crate::search::ContentProgress::default()));
+        self.progress = progress.clone();
+        if content && text.trim().is_empty() {
+            self.searching = false;
+            self.results.clear();
+            self.selected = None;
+            self.preview = Slot::Empty;
+            self.note = SharedString::default();
+            cx.notify();
+            return;
+        }
         // 색인 공유본만 받아 온다. 실제 검색은 아래 백그라운드에서 한다.
         // 문서 내용 색인(캐시) 설정도 함께 받아 온다. 꺼져 있으면 매번 읽는다.
         let shared = self.app.update(cx, |app, _| (app.indexing.shared_index(), app.settings.content_index));
@@ -178,6 +193,25 @@ impl SearchView {
             return;
         };
         self.searching = true;
+        // 진행 숫자가 화면에 반영되게 잠깐마다 다시 그린다.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let alive = this
+                .update(cx, |this: &mut Self, cx| {
+                    let alive = this.search_ticket == ticket && this.searching;
+                    if alive {
+                        cx.notify();
+                    }
+                    alive
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             if wait_ms > 0 {
                 cx.background_executor().timer(std::time::Duration::from_millis(wait_ms)).await;
@@ -196,9 +230,9 @@ impl SearchView {
                             crate::indexing::content_candidates(&index, 5_000)
                         };
                         if content_index {
-                            crate::content_index::search_contents_in(candidates, &text, LIMIT)
+                            crate::content_index::search_contents_in_progress(candidates, &text, LIMIT, progress.as_deref())
                         } else {
-                            crate::search::search_contents_in(candidates, &text, LIMIT)
+                            crate::search::search_contents_in_progress(candidates, &text, LIMIT, progress.as_deref())
                         }
                             .into_iter()
                             .map(|h| Found { path: h.path, is_dir: h.is_dir, size: h.size, secs: h.secs, snippet: h.snippet })
@@ -579,14 +613,24 @@ impl Render for SearchView {
             drive_row = drive_row.child(self.chip(("drive", letter as usize), format!("{letter}:"), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_drive(letter, cx))));
         }
 
-        let status = if self.searching {
-            tx("찾는 중…").to_string()
+        let status = if self.content && self.input.read(cx).value().trim().is_empty() {
+            tx("문서 내용에서 찾을 낱말을 입력하세요").to_string()
+        } else if self.searching {
+            match self.progress.as_ref().map(|p| p.snapshot()) {
+                Some((done, total)) if total > 0 => {
+                    tf!("문서 내용 찾는 중… {} / {}개 파일", done, total)
+                }
+                Some(_) => tx("문서 내용 찾는 중…").to_string(),
+                None => tx("찾는 중…").to_string(),
+            }
         } else if self.indexed == 0 {
             tx("색인이 꺼져 있거나 아직 비어 있습니다. 설정의 검색에서 색인을 켜세요.").to_string()
         } else if nothing_asked {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
         } else if self.truncated {
             tf!("{}개 이상 (일부만 보임)", LIMIT)
+        } else if self.results.is_empty() {
+            tx("결과 없음").to_string()
         } else {
             tf!("{}개", self.results.len())
         };

@@ -366,6 +366,8 @@ struct App {
     /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
     search_ticket: u64,
     search_busy: bool,
+    /// 문서 내용 검색 진행 숫자(본 파일/전체). 내용 검색 중일 때만 있다.
+    search_progress: Option<std::sync::Arc<search::ContentProgress>>,
     watch: Option<watch::Watch>,
     places: Vec<(String, PathBuf)>,
     search_hits: Vec<search::SearchHit>,
@@ -980,6 +982,28 @@ impl App {
         self.search_query.clear();
     }
 
+    /// 내용 검색 진행 숫자가 화면에 반영되게 잠깐마다 다시 그린다.
+    fn spawn_search_ticker(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let alive = this
+                .update(cx, |this: &mut App, cx| {
+                    let alive = this.search_ticket == ticket && this.search_busy;
+                    if alive {
+                        cx.notify();
+                    }
+                    alive
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
+    }
+
     /// 칸의 글, 범위, 종류 조건으로 다시 찾는다. 전체(색인)도 폴더처럼 백그라운드에서
     /// 찾는다: 색인이 수십만 개라 화면 스레드에서 훑으면 글자를 칠 때마다 멈췄다.
     /// 입력은 120ms 기다렸다가 시작하고, 그 사이 새 입력이 오면 옛것은 버린다.
@@ -992,6 +1016,9 @@ impl App {
         self.search_busy = false;
         let kinds = self.search_kinds;
         let content = self.search_content;
+        let progress = (content && !text.is_empty())
+            .then(|| std::sync::Arc::new(search::ContentProgress::default()));
+        self.search_progress = progress.clone();
         // 문서 내용 색인(캐시) 설정. 꺼져 있으면 기존처럼 매번 읽는다.
         let content_index = self.settings.content_index;
         if text.is_empty() && (kinds == 0 || content) {
@@ -1002,6 +1029,7 @@ impl App {
         }
         if self.search_all {
             self.search_busy = true;
+            self.spawn_search_ticker(ticket, cx);
             let shared = self.indexing.shared_index();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
@@ -1019,9 +1047,9 @@ impl App {
                                 indexing::content_candidates(&index, 5_000)
                             };
                             if content_index {
-                                content_index::search_contents_in(candidates, &text, 300)
+                                content_index::search_contents_in_progress(candidates, &text, 300, progress.as_deref())
                             } else {
-                                search::search_contents_in(candidates, &text, 300)
+                                search::search_contents_in_progress(candidates, &text, 300, progress.as_deref())
                             }
                         } else {
                             let index = shared.read().unwrap_or_else(|e| e.into_inner());
@@ -1061,12 +1089,13 @@ impl App {
                 return;
             }
             self.search_busy = true;
+            self.spawn_search_ticker(ticket, cx);
             let (sender, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let hits = if content && content_index {
-                    content_index::search_contents_walk(&[here], &text, 500)
+                    content_index::search_contents_walk_progress(&[here], &text, 500, progress.as_deref())
                 } else if content {
-                    search::search_contents_walk(&[here], &text, 500)
+                    search::search_contents_walk_progress(&[here], &text, 500, progress.as_deref())
                 } else {
                     search::search_walk_kinds(&[here], &text, kinds, 500)
                 };
@@ -2423,12 +2452,22 @@ impl App {
             .child(head(1, "크기", Some(W_SIZE), true))
             .child(head(2, "수정한 날짜", Some(W_DATE), false));
 
-        let status = if self.search_all && self.indexing.len() == 0 {
+        let status = if self.search_content && self.input.text.trim().is_empty() {
+            tx("문서 내용에서 찾을 낱말을 입력하세요").to_string()
+        } else if self.search_all && self.indexing.len() == 0 {
             tx("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요").to_string()
         } else if self.input.text.trim().is_empty() && self.search_kinds == 0 {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
-        } else if self.search_hits.is_empty() && self.search_busy {
-            tx("찾는 중…").to_string()
+        } else if self.search_busy {
+            match self.search_progress.as_ref().map(|p| p.snapshot()) {
+                Some((done, total)) if total > 0 => {
+                    tf!("문서 내용 찾는 중… {} / {}개 파일", done, total)
+                }
+                Some(_) => tx("문서 내용 찾는 중…").to_string(),
+                None => tx("찾는 중…").to_string(),
+            }
+        } else if self.search_hits.is_empty() {
+            tx("결과 없음").to_string()
         } else {
             tf!("{}개", self.search_hits.len())
         };
@@ -2821,6 +2860,7 @@ fn main() {
                         search_rx: None,
                         search_ticket: 0,
                         search_busy: false,
+                        search_progress: None,
                         watch: watch::Watch::new(),
                         places: quick_places(),
                         search_hits: vec![],

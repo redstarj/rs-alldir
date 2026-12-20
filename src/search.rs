@@ -132,9 +132,45 @@ fn snippet_of(text: &str, terms: &[String]) -> Option<String> {
     Some(text[start..end].split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// 문서 내용 검색 진행 숫자. 백그라운드가 올리고 화면이 읽는다.
+#[derive(Default)]
+pub struct ContentProgress {
+    pub done: std::sync::atomic::AtomicUsize,
+    pub total: std::sync::atomic::AtomicUsize,
+}
+
+impl ContentProgress {
+    pub fn set_total(&self, total: usize) {
+        self.total.store(total, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn tick(&self) {
+        self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn snapshot(&self) -> (usize, usize) {
+        (
+            self.done.load(std::sync::atomic::Ordering::Relaxed),
+            self.total.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
 /// 후보 파일들의 내용에서 찾는다. 파일 수 상한 안에서만 읽는다 (백그라운드에서 부른다).
+#[allow(dead_code)]
 pub fn search_contents_in(candidates: Vec<PathBuf>, query: &str, limit: usize) -> Vec<SearchHit> {
+    search_contents_in_progress(candidates, query, limit, None)
+}
+
+/// 진행 숫자를 함께 올리는 판.
+pub fn search_contents_in_progress(
+    candidates: Vec<PathBuf>,
+    query: &str,
+    limit: usize,
+    progress: Option<&ContentProgress>,
+) -> Vec<SearchHit> {
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    if let Some(p) = progress {
+        p.set_total(candidates.len().min(5_000));
+    }
     if terms.is_empty() {
         return Vec::new();
     }
@@ -142,6 +178,9 @@ pub fn search_contents_in(candidates: Vec<PathBuf>, query: &str, limit: usize) -
     for path in candidates.into_iter().take(5_000) {
         if hits.len() >= limit {
             break;
+        }
+        if let Some(p) = progress {
+            p.tick();
         }
         let Some(text) = content_text(&path) else { continue };
         if let Some(snippet) = snippet_of(&text, &terms) {
@@ -155,7 +194,18 @@ pub fn search_contents_in(candidates: Vec<PathBuf>, query: &str, limit: usize) -
 }
 
 /// 폴더 아래 문서·글 파일 내용에서 찾는다 (백그라운드에서 부른다).
+#[allow(dead_code)]
 pub fn search_contents_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec<SearchHit> {
+    search_contents_walk_progress(roots, query, limit, None)
+}
+
+/// 진행 숫자를 함께 올리는 판.
+pub fn search_contents_walk_progress(
+    roots: &[PathBuf],
+    query: &str,
+    limit: usize,
+    progress: Option<&ContentProgress>,
+) -> Vec<SearchHit> {
     let mut candidates = Vec::new();
     let mut stack: Vec<PathBuf> = roots.to_vec();
     let mut visited = 0usize;
@@ -174,7 +224,7 @@ pub fn search_contents_walk(roots: &[PathBuf], query: &str, limit: usize) -> Vec
             }
         }
     }
-    search_contents_in(candidates, query, limit)
+    search_contents_in_progress(candidates, query, limit, progress)
 }
 
 #[cfg(test)]
@@ -200,6 +250,11 @@ mod content_tests {
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.snippet.contains("예산안")));
         assert!(search_contents_walk(&[dir.clone()], "없는말", 10).is_empty());
+        // 진행 숫자는 후보 전체와 본 파일 수를 센다.
+        let progress = ContentProgress::default();
+        let hits = search_contents_walk_progress(&[dir.clone()], "예산안", 10, Some(&progress));
+        assert_eq!(hits.len(), 2);
+        assert_eq!(progress.snapshot(), (3, 3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
