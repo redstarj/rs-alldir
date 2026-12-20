@@ -81,6 +81,65 @@ fn choices(t: &Theme, options: Vec<(String, bool, String)>, cx: &mut Context<App
     row.into_any_element()
 }
 
+/// 패널 배치 고르기: 지금 패널 수 기준의 미니 레이아웃 도형과 이름으로 보여 준다.
+fn layout_choices(t: &Theme, s: &settings::Settings, cx: &mut Context<App>) -> AnyElement {
+    let hover = t.hover_bg;
+    let mut row = div().flex().flex_row().justify_end().gap_2();
+    for (value, label) in [("grid", tx("격자")), ("row", tx("가로 나열")), ("column", tx("세로 나열"))] {
+        let selected = settings::panel_layout_of(&s.panel_layout) == value;
+        let count = s.panel_count.clamp(1, 8);
+        let cols = settings::layout_columns(value, count);
+        let rows = settings::layout_rows(value, count);
+        let cells = settings::layout_cells(value, count);
+        let mut diagram = div().w(px(56.)).h(px(36.)).flex().flex_row().gap(px(2.));
+        for col in 0..cols {
+            let mut column = div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(2.));
+            let mut at = 0;
+            while at < rows {
+                match cells.iter().find(|c| c.col == col && c.row == at) {
+                    Some(cell) => {
+                        column = column.child(
+                            div()
+                                .flex_grow(cell.row_span as f32)
+                                .flex_basis(px(0.))
+                                .min_h(px(0.))
+                                .rounded(px(2.))
+                                .bg(if selected { t.selected_text } else { t.muted }),
+                        );
+                        at += cell.row_span;
+                    }
+                    None => {
+                        column = column.child(div().flex_1().min_h(px(0.)));
+                        at += 1;
+                    }
+                }
+            }
+            diagram = diagram.child(column);
+        }
+        let action: SharedString = format!("layout={value}").into();
+        row = row.child(
+            div()
+                .id(ElementId::Name(action.clone()))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if selected { t.accent } else { t.border })
+                .cursor_pointer()
+                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(!selected, |d| d.bg(t.button_bg).hover(move |s| s.bg(hover)))
+                .on_click(cx.listener(move |this, _, _, cx| this.setting_action(&action, cx)))
+                .child(diagram)
+                .child(div().text_size(px(12.5)).whitespace_nowrap().child(label)),
+        );
+    }
+    row.into_any_element()
+}
+
 /// 누르면 한 가지 일을 하는 단추.
 fn button(t: &Theme, label: impl Into<SharedString>, action: &str, cx: &mut Context<App>) -> AnyElement {
     let action: SharedString = action.to_string().into();
@@ -487,7 +546,7 @@ impl App {
                 ]
             }
             3 => {
-                let panels = [1, 2, 3, 4].map(|n| pick(&format!(" {n} "), s.panel_count == n, format!("panels={n}")));
+                let panels = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| pick(&format!(" {n} "), s.panel_count == n, format!("panels={n}")));
                 let side = if s.preview { s.preview_side.as_str() } else { "off" };
                 let sides = [("off", tx("끔")), ("bottom", tx("아래")), ("right", tx("오른쪽"))]
                     .map(|(value, label)| pick(label, side == value, format!("side={value}")));
@@ -497,6 +556,8 @@ impl App {
                         tx("화면 구성"),
                         vec![
                             row(&t, tx("화면 분할 (패널 수)"), "", choices(&t, panels.to_vec(), cx)),
+                            row(&t, tx("패널 배치"), tx("패널 수에 맞춰 자동으로 나눕니다"), layout_choices(&t, s, cx)),
+                            row(&t, tx("패널 크기 초기화"), tx("패널 경계를 끌어 크기를 바꿉니다"), button(&t, tx("패널 크기 초기화"), "panel_size_reset", cx)),
                             row(&t, tx("미리보기 위치"), tx("이미지·PDF를 보여 주는 곳"), choices(&t, sides.to_vec(), cx)),
                             row(&t, tx("비교 미리보기 (2개 선택)"), "", switch(&t, "compare_preview", s.compare_preview, cx)),
                         ],
@@ -883,6 +944,9 @@ impl App {
                     self.settings.preview_side = value.into();
                     self.settings.preview = value != "off";
                 }
+                "layout" if matches!(value, "grid" | "row" | "column") => {
+                    self.settings.panel_layout = value.into();
+                }
                 "theme" => {
                     self.settings.theme = value.into();
                     self.apply_theme();
@@ -1032,6 +1096,10 @@ impl App {
                 "update" => self.update_clicked(),
                 "close_to_tray" => self.settings.close_to_tray = !self.settings.close_to_tray,
                 "compare_preview" => self.settings.compare_preview = !self.settings.compare_preview,
+                "panel_size_reset" => {
+                    self.settings.panel_col_weights.clear();
+                    self.settings.panel_row_weights.clear();
+                }
             "confirm_trash" => self.settings.confirm_trash = !self.settings.confirm_trash,
             "col_date" => self.settings.col_date = !self.settings.col_date,
             "col_type" => self.settings.col_type = !self.settings.col_type,

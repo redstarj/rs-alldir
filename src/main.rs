@@ -265,6 +265,18 @@ impl Render for DragPaths {
     }
 }
 
+/// 패널 경계 끌기 상태. 비율은 누를 때 값을 기준으로 움직인 만큼 옮긴다.
+#[derive(Clone)]
+struct PanelResize {
+    /// 행 경계(위아래 조절)인지. 거짓이면 열 경계(좌우 조절).
+    row: bool,
+    boundary: usize,
+    from: f32,
+    weights: Vec<u32>,
+    /// 패널 영역의 길이(px). 움직인 거리를 permille로 바꾸는 데 쓴다.
+    total: f32,
+}
+
 struct App {
     theme: Theme,
     settings: settings::Settings,
@@ -377,8 +389,12 @@ struct App {
     update: update::Flow,
     /// 마지막으로 본 창 상태와, 파일에 적은 상태.
     window_now: Option<winstate::WindowState>,
-    /// 지금 창에서 패널 하나의 폭. 좁으면 목록의 날짜·크기 칸을 감춘다.
-    panel_width: f32,
+    /// 지금 창에서 패널마다의 폭. 좁으면 목록의 날짜·크기 칸을 감춘다.
+    panel_widths: Vec<f32>,
+    /// 패널 경계를 끄는 중: 어느 경계인지, 누른 자리, 그때 비율, 패널 영역 길이.
+    panel_resize: Option<PanelResize>,
+    /// 마우스가 올라간 패널 경계: (행 경계인지, 경계 번호).
+    panel_boundary_hover: Option<(bool, usize)>,
     /// 숨긴 채 연 창. GPUI는 `activate_window`를 부를 때에야 저장한 크기를 적용한다.
     place_on_show: Option<AnyWindowHandle>,
     /// 주 창의 GPUI 핸들. 트레이에서 열 때 앞으로 가져오는 데 쓴다.
@@ -1543,8 +1559,13 @@ impl App {
         cx.notify();
     }
 
+    /// `idx` 패널의 지금 폭. 아직 그리지 않았으면 넉넉한 기본값.
+    fn panel_width(&self, idx: usize) -> f32 {
+        self.panel_widths.get(idx).copied().unwrap_or(470.)
+    }
+
     fn set_panel_count(&mut self, n: usize) {
-        let n = n.clamp(1, 4);
+        let n = n.clamp(1, 8);
         self.settings.panel_count = n;
         self.save_settings();
         while self.panels.len() < n {
@@ -1901,7 +1922,7 @@ impl App {
                     let path = self.panels[a].display_path();
                     self.start_input(InputMode::Path, path);
                 }
-                "1" | "2" | "3" | "4" => {
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => {
                     if let Ok(n) = key.parse::<usize>() {
                         self.set_panel_count(n);
                     }
@@ -2820,7 +2841,9 @@ fn main() {
                         ),
                         update: update::Flow::Idle,
                         window_now: None,
-                        panel_width: 470.,
+                        panel_widths: vec![470.],
+                        panel_resize: None,
+                        panel_boundary_hover: None,
                         place_on_show: start_hidden.then(|| window.window_handle()),
                         window_handle: Some(window.window_handle()),
                         window_saved: None,

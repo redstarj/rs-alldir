@@ -782,13 +782,13 @@ impl Render for App {
         .w(px(1.))
         .h(px(1.));
 
-        let panel_count = self.panels.len();
-        let side = if self.settings.preview && !matches!(self.settings.preview_side.as_str(), "off" | "bottom") { PREVIEW_WIDTH } else { 0. };
-        self.panel_width = (f32::from(window.viewport_size().width) - side - 8.) / panel_count.max(1) as f32 - 8.;
-        let mut panel_row: Vec<AnyElement> = Vec::new();
-        for i in 0..panel_count {
-            panel_row.push(ui_panel::render_panel(self, i, cx).into_any_element());
-        }
+        // 패널 영역은 미리보기를 뺀 나머지다. 위쪽 메뉴(30)·검색 줄(30),
+        // 아래 상태 줄(26), 안쪽 여백(16)을 빼면 패널 영역 높이가 된다.
+        let preview_right = self.settings.preview && !matches!(self.settings.preview_side.as_str(), "off" | "bottom");
+        let preview_bottom_shown = self.settings.preview && self.settings.preview_side == "bottom";
+        let area_w = f32::from(window.viewport_size().width) - 16. - if preview_right { PREVIEW_WIDTH + 8. } else { 0. };
+        let area_h = f32::from(window.viewport_size().height) - MENU_H - 30. - 26. - 16. - if preview_bottom_shown { 240. } else { 0. };
+        let panel_area = self.panel_area(area_w.max(0.), area_h.max(0.), cx);
         let preview_bottom = self.settings.preview_side == "bottom";
         let (preview_panel, preview_panel_bottom) = if preview_bottom {
             (None, preview_panel)
@@ -834,6 +834,22 @@ impl Render for App {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(drag) = this.panel_resize.clone() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let pos = if drag.row { f32::from(event.position.y) } else { f32::from(event.position.x) };
+                        let delta = ((pos - drag.from) / drag.total.max(1.) * 1000.).round() as i32;
+                        let weights = settings::adjust_weights(&drag.weights, drag.boundary, delta);
+                        if drag.row {
+                            this.settings.panel_row_weights = weights;
+                        } else {
+                            this.settings.panel_col_weights = weights;
+                        }
+                    } else {
+                        this.panel_resize = None;
+                        this.save_settings();
+                    }
+                    cx.notify();
+                }
                 if let Some((column, from, width)) = this.resizing {
                     if event.pressed_button == Some(MouseButton::Left) {
                         this.settings.col_widths[column] = (width + from - f32::from(event.position.x)).clamp(40., 400.) as u32;
@@ -856,6 +872,9 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 this.row_pressed = false;
                 if this.resizing.take().is_some() {
+                    this.save_settings();
+                }
+                if this.panel_resize.take().is_some() {
                     this.save_settings();
                 }
                 BAND_ACTIVE.store(false, Ordering::SeqCst);
@@ -886,7 +905,7 @@ impl Render for App {
                     .gap_2()
                     .p_2()
                     .overflow_hidden()
-                    .children(panel_row)
+                    .child(panel_area)
                     .when_some(if preview_bottom { None } else { preview_panel }, |d, p| d.child(p)),
             )
             .when_some(if preview_bottom { preview_panel_bottom } else { None }, |d, p| d.child(p))
@@ -901,5 +920,129 @@ impl Render for App {
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
+    }
+}
+
+impl App {
+    /// 패널 경계 손잡이. 기존 간격(8px) 자리에 두고, 끌어 비율을 바꾼다.
+    fn panel_boundary(
+        &self,
+        row: bool,
+        boundary: usize,
+        segment: usize,
+        weights: &[u32],
+        total: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.panel_boundary_hover == Some((row, boundary))
+            || self.panel_resize.as_ref().is_some_and(|d| d.row == row && d.boundary == boundary);
+        let weights = weights.to_vec();
+        let line = if row {
+            div().w_full().h(px(if active { 3. } else { 1. })).bg(if active { t.accent } else { t.border })
+        } else {
+            div().h_full().w(px(if active { 3. } else { 1. })).bg(if active { t.accent } else { t.border })
+        };
+        div()
+            .id(("panel-boundary", usize::from(row) * 1000 + boundary * 10 + segment))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(row, |d| d.h(px(8.)).w_full().cursor_row_resize())
+            .when(!row, |d| d.w(px(8.)).h_full().cursor_col_resize())
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = hovered.then_some((row, boundary));
+                if this.panel_boundary_hover != next && (next.is_some() || this.panel_boundary_hover == Some((row, boundary))) {
+                    this.panel_boundary_hover = next;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.panel_resize = Some(PanelResize {
+                        row,
+                        boundary,
+                        from: if row { f32::from(event.position.y) } else { f32::from(event.position.x) },
+                        weights: weights.clone(),
+                        total,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(line)
+            .into_any_element()
+    }
+
+    /// 설정의 배치와 비율대로 패널들을 늘어놓는다. 패널마다의 폭도 여기서 정한다.
+    fn panel_area(&mut self, area_w: f32, area_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme.clone();
+        let count = self.panels.len().max(1);
+        let layout = settings::panel_layout_of(&self.settings.panel_layout);
+        let cols = settings::layout_columns(layout, count);
+        let rows = settings::layout_rows(layout, count);
+        let cells = settings::layout_cells(layout, count);
+        let col_weights = settings::normalize_weights(&self.settings.panel_col_weights, cols);
+        let row_weights = settings::normalize_weights(&self.settings.panel_row_weights, rows);
+        let col_sizes = settings::split_sizes(area_w, &col_weights, 8.);
+        self.panel_widths = cells.iter().map(|cell| col_sizes[cell.col]).collect();
+        let mut rendered: Vec<Option<AnyElement>> = (0..count)
+            .map(|i| Some(ui_panel::render_panel(self, i, cx).into_any_element()))
+            .collect();
+        let col_total = (area_w - 8. * (cols - 1) as f32).max(1.);
+        let row_total = (area_h - 8. * (rows - 1) as f32).max(1.);
+        let mut area = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_row().overflow_hidden();
+        for col in 0..cols {
+            if col > 0 {
+                area = area.child(self.panel_boundary(false, col - 1, 0, &col_weights, col_total, &t, cx));
+            }
+            let mut column = div()
+                .flex_grow(col_weights[col] as f32)
+                .flex_basis(px(0.))
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .flex()
+                .flex_col();
+            let mut row = 0;
+            while row < rows {
+                if row > 0 {
+                    // 위아래 모두 패널이 있는 열에서만 행 경계를 둔다.
+                    // (3개 격자의 왼쪽 큰 패널이나 빈 칸 옆에는 경계가 없다.)
+                    let above = cells.iter().any(|c| c.col == col && c.row + c.row_span == row);
+                    let below = cells.iter().any(|c| c.col == col && c.row == row);
+                    if above && below {
+                        column = column.child(self.panel_boundary(true, row - 1, col, &row_weights, row_total, &t, cx));
+                    } else {
+                        column = column.child(div().h(px(8.)).flex_shrink_0());
+                    }
+                }
+                match cells.iter().position(|c| c.col == col && c.row == row) {
+                    Some(idx) => {
+                        let span = cells[idx].row_span;
+                        let grow: u32 = row_weights[row..row + span].iter().sum();
+                        let panel = rendered[idx].take().unwrap_or_else(|| div().into_any_element());
+                        column = column.child(
+                            div()
+                                .flex_grow(grow as f32)
+                                .flex_basis(px(0.))
+                                .min_h(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(panel),
+                        );
+                        row += span;
+                    }
+                    // 패널이 없는 칸(5개·7개 격자의 마지막 칸)은 빈 자리로 둔다.
+                    None => {
+                        column = column.child(div().flex_grow(row_weights[row] as f32).flex_basis(px(0.)).min_h(px(0.)));
+                        row += 1;
+                    }
+                }
+            }
+            area = area.child(column);
+        }
+        area.into_any_element()
     }
 }

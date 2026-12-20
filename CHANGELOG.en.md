@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.17 (2026-12-20)
+
+New
+- Panels now use a grid layout by default: 1 panel fills the window, 2 sit side by side, 3 put a large panel on the left with two stacked on the right, and 4 form a 2x2 grid. 5 to 8 panels continue the grid
+- Settings → Tabs & windows lets you pick the panel layout from diagrams (grid, horizontal row, vertical column). Drag panel borders to resize; the proportions are saved, and a reset button restores equal sizes
+
 ## 0.21.16 (2026-12-20)
 
 Fixed

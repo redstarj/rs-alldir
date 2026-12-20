@@ -328,7 +328,8 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
         match crumbs(panel) {
             Some(all) => {
                 // 좁은 패널은 끝의 두세 조각만 보인다. 앞쪽은 "…"를 누르거나 주소칸을 눌러 본다.
-                let keep = if app.panel_width < 330. { 1 } else if app.panel_width < 480. { 3 } else { MAX_CRUMBS };
+                let width = app.panel_width(idx);
+                let keep = if width < 330. { 1 } else if width < 480. { 3 } else { MAX_CRUMBS };
                 let skipped = all.len().saturating_sub(keep);
                 if skipped > 0 {
                     bar = bar.child(div().text_color(t.muted).child("… ›"));
@@ -564,7 +565,7 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
     let t = &app.theme;
     let sort = app.panels[idx].effective_sort(&app.settings.sort).to_string();
     let w = Widths::of(app.settings.col_widths);
-    let shown = columns(app.panel_width, app.wanted_columns(), w);
+    let shown = columns(app.panel_width(idx), app.wanted_columns(), w);
     let head = |key: &'static str, id: &'static str, label: &'static str, cx: &mut Context<App>| {
         let mark = sort_mark(&sort, key);
         div()
@@ -628,7 +629,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let scroll = app.panels[idx].scroll.clone();
     // 격자 기하를 패널에 적어 둔다 (방향키·네모 선택·굴리기가 같은 값을 쓴다).
     let (tile_w, _, _, thumb_h) = app.settings.tile();
-    let cols = (((app.panel_width - 18.) / tile_w).floor() as usize).max(1);
+    let cols = (((app.panel_width(idx) - 18.) / tile_w).floor() as usize).max(1);
     app.panels[idx].grid_mode = grid && !app.panels[idx].is_mypc();
     app.panels[idx].grid_cols = cols;
     app.panels[idx].grid_tile = (tile_w, thumb_h + 44.);
@@ -881,7 +882,8 @@ impl App {
         let is_active = self.active == idx;
         let t = self.theme.clone();
         let w = Widths::of(self.settings.col_widths);
-        let mut shown = columns(self.panel_width, self.wanted_columns(), w);
+        let panel_width = self.panel_width(idx);
+        let mut shown = columns(panel_width, self.wanted_columns(), w);
         if self.settings.view == "simple" {
             // 간단히: 이름만 보인다.
             shown = Columns { date: false, kind: false, size: false };
@@ -1045,7 +1047,7 @@ impl App {
                             tile_w - 18.
                         } else {
                             let cells = [(shown.date, w.date), (shown.kind, w.kind), (shown.size, w.size)];
-                            self.panel_width - 64. - cells.iter().filter(|c| c.0).map(|c| c.1 + 8.).sum::<f32>()
+                            panel_width - 64. - cells.iter().filter(|c| c.0).map(|c| c.1 + 8.).sum::<f32>()
                         };
                         let full_name = tip::overflows(&shown_name, crate::settings::font_px(), room).then(|| SharedString::from(shown_name.clone()));
                         let (bg, fg, border) = (t.menu_bg, t.text, t.border);

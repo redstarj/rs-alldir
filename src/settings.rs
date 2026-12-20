@@ -16,6 +16,12 @@ use std::path::PathBuf;
 pub struct Settings {
     pub theme: String,
     pub panel_count: usize,
+    /// 패널 배치: "grid"(격자) / "row"(가로 나열) / "column"(세로 나열).
+    pub panel_layout: String,
+    /// 열 너비 비율(permille, 합 1000). 비어 있으면 같은 너비.
+    pub panel_col_weights: Vec<u32>,
+    /// 행 높이 비율(permille, 합 1000). 비어 있으면 같은 높이.
+    pub panel_row_weights: Vec<u32>,
     pub preview: bool,
     pub preview_side: String,
     pub show_hidden: bool,
@@ -85,6 +91,9 @@ impl Default for Settings {
         Self {
             theme: "dark".into(),
             panel_count: 2,
+            panel_layout: "grid".into(),
+            panel_col_weights: Vec::new(),
+            panel_row_weights: Vec::new(),
             preview: true,
             preview_side: "right".into(),
             show_hidden: false,
@@ -224,6 +233,149 @@ fn one_line(value: &str) -> String {
 /// 보기 방식을 큰 것부터 작은 것까지 늘어놓은 순서. Ctrl+휠이 이 순서로 오간다.
 pub const VIEW_LEVELS: [&str; 5] = ["grid_l", "grid", "grid_s", "list", "simple"];
 
+/// 패널 하나의 격자 자리. `row_span`이 2면 두 행을 차지한다(3개 격자의 왼쪽 패널).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelCell {
+    pub col: usize,
+    pub row: usize,
+    pub row_span: usize,
+}
+
+/// 배치 이름이 아는 값인지. 모르는 값은 격자로 본다.
+pub fn panel_layout_of(layout: &str) -> &'static str {
+    match layout {
+        "row" => "row",
+        "column" => "column",
+        _ => "grid",
+    }
+}
+
+/// 패널 수와 배치에 따른 열 수.
+/// 격자: 1개 1열, 2개 2열, 3~4개 2열, 5~6개 3열, 7~8개 4열.
+pub fn layout_columns(layout: &str, count: usize) -> usize {
+    let count = count.clamp(1, 8);
+    match panel_layout_of(layout) {
+        "row" => count,
+        "column" => 1,
+        _ => match count {
+            1 => 1,
+            2..=4 => 2,
+            5..=6 => 3,
+            _ => 4,
+        },
+    }
+}
+
+/// 패널 수와 배치에 따른 행 수.
+pub fn layout_rows(layout: &str, count: usize) -> usize {
+    let count = count.clamp(1, 8);
+    match panel_layout_of(layout) {
+        "row" => 1,
+        "column" => count,
+        _ => count.div_ceil(layout_columns(layout, count)).max(1),
+    }
+}
+
+/// 패널 번호 순서대로 각 패널의 자리.
+/// 격자 3개는 왼쪽 큰 패널 1개 + 오른쪽 위아래 2개, 4개는 2x2(1 2 / 3 4),
+/// 5~6개는 3열x2행, 7~8개는 4열x2행으로 왼쪽 위부터 채운다.
+pub fn layout_cells(layout: &str, count: usize) -> Vec<PanelCell> {
+    let count = count.clamp(1, 8);
+    if panel_layout_of(layout) == "grid" && count == 3 {
+        return vec![
+            PanelCell { col: 0, row: 0, row_span: 2 },
+            PanelCell { col: 1, row: 0, row_span: 1 },
+            PanelCell { col: 1, row: 1, row_span: 1 },
+        ];
+    }
+    let cols = layout_columns(layout, count);
+    (0..count)
+        .map(|i| PanelCell { col: i % cols, row: i / cols, row_span: 1 })
+        .collect()
+}
+
+/// 비율(permille)의 최소값. 이보다 작아지면 패널이 사실상 사라진다.
+pub const MIN_PANEL_WEIGHT: u32 = 80;
+
+/// 저장된 비율을 `n`개에 맞게 다듬는다: 모자란 칸은 같은 비율로 채우고,
+/// 합은 1000, 각 칸은 [`MIN_PANEL_WEIGHT`] 이상이 된다.
+pub fn normalize_weights(weights: &[u32], n: usize) -> Vec<u32> {
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![1000];
+    }
+    let equal = 1000 / n as u32;
+    let raw: Vec<u32> = (0..n)
+        .map(|i| weights.get(i).copied().filter(|w| *w > 0).unwrap_or(equal))
+        .collect();
+    let total: u32 = raw.iter().sum();
+    let mut out: Vec<u32> = raw.iter().map(|w| (w * 1000 / total.max(1)).max(MIN_PANEL_WEIGHT)).collect();
+    // 최소값을 올린 만큼, 가장 큰 칸부터 덜어 합을 1000으로 맞춘다.
+    loop {
+        let sum: u32 = out.iter().sum();
+        if sum == 1000 {
+            break;
+        }
+        if sum < 1000 {
+            let at = out.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, _)| i).unwrap_or(0);
+            out[at] += 1000 - sum;
+        } else {
+            let excess = sum - 1000;
+            let Some(at) = out
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w > MIN_PANEL_WEIGHT)
+                .max_by_key(|(_, w)| **w)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            let take = excess.min(out[at] - MIN_PANEL_WEIGHT);
+            out[at] -= take;
+        }
+    }
+    out
+}
+
+/// 경계(`boundary`와 `boundary + 1` 사이)를 `delta` permille만큼 옮긴 비율.
+/// 양쪽 모두 최소 비율 아래로 내려가지 않는다.
+pub fn adjust_weights(weights: &[u32], boundary: usize, delta: i32) -> Vec<u32> {
+    let mut out = normalize_weights(weights, weights.len());
+    if boundary + 1 >= out.len() {
+        return out;
+    }
+    let room_right = out[boundary + 1].saturating_sub(MIN_PANEL_WEIGHT) as i32;
+    let room_left = out[boundary].saturating_sub(MIN_PANEL_WEIGHT) as i32;
+    let moved = delta.clamp(-room_left, room_right);
+    out[boundary] = (out[boundary] as i32 + moved) as u32;
+    out[boundary + 1] = (out[boundary + 1] as i32 - moved) as u32;
+    out
+}
+
+/// 전체 길이에서 경계 간격(`gap`씩)을 뺀 나머지를 비율대로 나눈다.
+pub fn split_sizes(total: f32, weights: &[u32], gap: f32) -> Vec<f32> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let room = (total - gap * (weights.len() - 1) as f32).max(0.);
+    weights.iter().map(|w| room * *w as f32 / 1000.).collect()
+}
+
+fn parse_weights(value: &str) -> Vec<u32> {
+    value
+        .split(',')
+        .filter_map(|part| part.trim().parse::<u32>().ok())
+        .map(|w| w.clamp(1, 1000))
+        .take(8)
+        .collect()
+}
+
+fn weights_text(weights: &[u32]) -> String {
+    weights.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",")
+}
+
 impl Settings {
     /// 아이콘 격자 보기인지.
     pub fn is_grid(&self) -> bool {
@@ -273,6 +425,9 @@ impl Settings {
         };
         line("theme", &self.theme);
         line("panel_count", &self.panel_count.to_string());
+        line("panel_layout", &self.panel_layout);
+        line("panel_col_weights", &weights_text(&self.panel_col_weights));
+        line("panel_row_weights", &weights_text(&self.panel_row_weights));
         line("preview", bool_text(self.preview));
         line("preview_side", &self.preview_side);
         line("show_hidden", bool_text(self.show_hidden));
@@ -461,6 +616,9 @@ impl Settings {
                         s.panel_count = n.clamp(1, 8);
                     }
                 }
+                "panel_layout" if matches!(value, "grid" | "row" | "column") => s.panel_layout = value.into(),
+                "panel_col_weights" => s.panel_col_weights = parse_weights(value),
+                "panel_row_weights" => s.panel_row_weights = parse_weights(value),
                 "preview" => set_bool(&mut s.preview, value),
                 "preview_side" if !value.is_empty() => s.preview_side = value.into(),
                 "show_hidden" => set_bool(&mut s.show_hidden, value),
@@ -535,6 +693,9 @@ mod tests {
         let original = Settings {
             theme: "light".into(),
             panel_count: 3,
+            panel_layout: "column".into(),
+            panel_col_weights: vec![620, 380],
+            panel_row_weights: vec![300, 700],
             preview: false,
             preview_side: "bottom".into(),
             show_hidden: true,
@@ -582,6 +743,81 @@ mod tests {
             })],
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
+    }
+
+    #[test]
+    fn grid_layout_places_one_to_eight_panels() {
+        let cells = |n| layout_cells("grid", n).iter().map(|c| (c.col, c.row, c.row_span)).collect::<Vec<_>>();
+        assert_eq!(cells(1), vec![(0, 0, 1)]);
+        assert_eq!(cells(2), vec![(0, 0, 1), (1, 0, 1)]);
+        // 3개: 왼쪽 큰 1개 + 오른쪽 위아래 2개.
+        assert_eq!(cells(3), vec![(0, 0, 2), (1, 0, 1), (1, 1, 1)]);
+        // 4개: 2x2, 번호는 1 2 / 3 4.
+        assert_eq!(cells(4), vec![(0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)]);
+        assert_eq!((layout_columns("grid", 5), layout_rows("grid", 5)), (3, 2));
+        assert_eq!(cells(5), vec![(0, 0, 1), (1, 0, 1), (2, 0, 1), (0, 1, 1), (1, 1, 1)]);
+        assert_eq!((layout_columns("grid", 6), layout_rows("grid", 6)), (3, 2));
+        assert_eq!(cells(6).last(), Some(&(2, 1, 1)));
+        assert_eq!((layout_columns("grid", 7), layout_rows("grid", 7)), (4, 2));
+        assert_eq!(cells(7).last(), Some(&(2, 1, 1)));
+        assert_eq!((layout_columns("grid", 8), layout_rows("grid", 8)), (4, 2));
+        assert_eq!(cells(8).last(), Some(&(3, 1, 1)));
+        // 범위 밖 개수는 1~8로 묶는다.
+        assert_eq!(layout_cells("grid", 0).len(), 1);
+        assert_eq!(layout_cells("grid", 99).len(), 8);
+    }
+
+    #[test]
+    fn row_and_column_layouts_line_up_panels() {
+        for n in 1..=8 {
+            assert_eq!((layout_columns("row", n), layout_rows("row", n)), (n, 1));
+            assert_eq!((layout_columns("column", n), layout_rows("column", n)), (1, n));
+            assert!(layout_cells("row", n).iter().enumerate().all(|(i, c)| c.col == i && c.row == 0));
+            assert!(layout_cells("column", n).iter().enumerate().all(|(i, c)| c.col == 0 && c.row == i));
+        }
+        // 모르는 배치 이름은 격자로 본다.
+        assert_eq!(layout_columns("엉뚱", 4), 2);
+    }
+
+    #[test]
+    fn weights_normalize_to_a_thousand_with_a_floor() {
+        assert_eq!(normalize_weights(&[], 1), vec![1000]);
+        assert_eq!(normalize_weights(&[], 2), vec![500, 500]);
+        assert_eq!(normalize_weights(&[750, 250], 2), vec![750, 250]);
+        // 모자란 칸은 같은 비율로 채워 다시 나눈다.
+        let padded = normalize_weights(&[900], 3);
+        assert_eq!(padded.iter().sum::<u32>(), 1000);
+        assert!(padded.iter().all(|w| *w >= MIN_PANEL_WEIGHT));
+        // 한쪽이 지나치게 크면 반대쪽이 최소 비율까지만 줄어든다.
+        assert_eq!(normalize_weights(&[1000, 1], 2), vec![1000 - MIN_PANEL_WEIGHT, MIN_PANEL_WEIGHT]);
+        for n in 2..=8 {
+            let out = normalize_weights(&[1000], n);
+            assert_eq!(out.len(), n);
+            assert_eq!(out.iter().sum::<u32>(), 1000, "{n}개");
+            assert!(out.iter().all(|w| *w >= MIN_PANEL_WEIGHT), "{n}개: {out:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_a_boundary_moves_weight_but_keeps_the_floor() {
+        assert_eq!(adjust_weights(&[500, 500], 0, 120), vec![620, 380]);
+        assert_eq!(adjust_weights(&[500, 500], 0, -120), vec![380, 620]);
+        assert_eq!(adjust_weights(&[500, 500], 0, 10_000), vec![1000 - MIN_PANEL_WEIGHT, MIN_PANEL_WEIGHT]);
+        assert_eq!(adjust_weights(&[500, 500], 0, -10_000), vec![MIN_PANEL_WEIGHT, 1000 - MIN_PANEL_WEIGHT]);
+        // 없는 경계는 그대로 둔다.
+        assert_eq!(adjust_weights(&[500, 500], 1, 100), vec![500, 500]);
+        assert_eq!(split_sizes(1016., &[500, 500], 8.), vec![504., 504.]);
+    }
+
+    #[test]
+    fn panel_layout_settings_parse_and_reject_unknown_values() {
+        let parsed = Settings::parse("panel_layout=row\npanel_col_weights=620,380\npanel_row_weights=300, 700\n");
+        assert_eq!(parsed.panel_layout, "row");
+        assert_eq!(parsed.panel_col_weights, vec![620, 380]);
+        assert_eq!(parsed.panel_row_weights, vec![300, 700]);
+        let parsed = Settings::parse("panel_layout=diagonal\npanel_col_weights=엉뚱\n");
+        assert_eq!(parsed.panel_layout, "grid");
+        assert!(parsed.panel_col_weights.is_empty());
     }
 
     #[test]
