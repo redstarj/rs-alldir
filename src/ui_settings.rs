@@ -18,6 +18,7 @@ pub(crate) const PAGES: &[(&str, &str)] = &[
     ("정보 및 업데이트", "\u{E946}"),
 ];
 const MENU_PAGE: usize = 6;
+pub(crate) const INFO_PAGE: usize = 9;
 
 /// 검색 전역 단축키 선택지 (egui판과 같다). 빈 글은 사용 안 함.
 const HOTKEYS: [&str; 4] = ["Ctrl+Alt+F", "Ctrl+Alt+Space", "Win+Alt+F", ""];
@@ -292,6 +293,9 @@ impl App {
                             this.cancel_input();
                         }
                         this.settings_page = i;
+                        if i == INFO_PAGE {
+                            this.check_update_on_info();
+                        }
                         this.capture_shortcut = None;
                         cx.notify();
                     }))
@@ -807,7 +811,7 @@ impl App {
                         tx("버전"),
                         vec![
                             row(&t, "R.S AllDir", updating::VERSION, div().into_any_element()),
-                            row(&t, tx("업데이트"), "", button(&t, self.update_text(), "update", cx)),
+                            row(&t, tx("업데이트"), self.update_status_text(), button(&t, self.update_text(), "update", cx)),
                             row(&t, tx("새 버전 자동 확인"), "", switch(&t, "update_check", s.update_check, cx)),
                         ],
                     ),
@@ -1163,7 +1167,12 @@ impl App {
                     set_autostart(self.settings.autostart);
                 }
                 "reindex" => self.indexing.reindex(),
-                "update_check" => self.settings.update_check = !self.settings.update_check,
+                "update_check" => {
+                    self.settings.update_check = !self.settings.update_check;
+                    if self.settings.update_check {
+                        self.check_update();
+                    }
+                }
                 "update" => self.update_clicked(),
                 "close_to_tray" => self.settings.close_to_tray = !self.settings.close_to_tray,
                 "compare_preview" => self.settings.compare_preview = !self.settings.compare_preview,

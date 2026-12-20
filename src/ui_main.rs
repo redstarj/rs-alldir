@@ -1083,7 +1083,35 @@ impl Render for App {
             .bg(t.bg)
             .text_color(t.text)
             .text_size(px(crate::settings::font_px()))
-            .child(div().flex().flex_row().items_center().h(px(MENU_H)).flex_shrink_0().px_1().children(menu_bar))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(MENU_H))
+                    .flex_shrink_0()
+                    .px_1()
+                    .children(menu_bar)
+                    .child(div().flex_1())
+                    .when_some(self.update_badge(), |d, badge| {
+                        d.child(
+                            div()
+                                .id("updatebadge")
+                                .px_3()
+                                .py_1()
+                                .rounded(px(999.))
+                                .bg(t.selected_bg)
+                                .text_color(t.selected_text)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.85))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.update_clicked();
+                                    cx.notify();
+                                }))
+                                .child(badge),
+                        )
+                    }),
+            )
             .child(search_row)
             .child(
                 div()

@@ -6,6 +6,15 @@ use crate::{jobs, update, App};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// 켜 둔 동안 다시 확인하는 간격. 확인에 실패했으면 더 일찍 다시 본다.
+pub(crate) const UPDATE_INTERVAL_SECS: u64 = 3600;
+pub(crate) const UPDATE_RETRY_SECS: u64 = 900;
+
+/// 마지막 확인에서 이만큼 지났으면 다시 확인할 때인가.
+pub(crate) fn due_after(elapsed_secs: u64, failed: bool) -> bool {
+    elapsed_secs >= if failed { UPDATE_RETRY_SECS } else { UPDATE_INTERVAL_SECS }
+}
+
 impl App {
     /// GitHub에 새 버전을 묻는다. 확인 중이거나 설치한 뒤에는 아무것도 하지 않는다.
     pub(crate) fn check_update(&mut self) {
@@ -17,6 +26,47 @@ impl App {
             let _ = tx.send(update::check(VERSION));
         });
         self.update = update::Flow::Checking(rx);
+        self.update_checked_at = Some(std::time::Instant::now());
+    }
+
+    /// 주기 확인 때가 됐는가. 새 버전이 이미 보이면 다시 묻지 않는다.
+    pub(crate) fn update_due(&self) -> bool {
+        if matches!(self.update, update::Flow::Checking(_) | update::Flow::Installing(_) | update::Flow::Installed(_) | update::Flow::Done(update::Status::Newer(_))) {
+            return false;
+        }
+        let failed = matches!(self.update, update::Flow::Done(update::Status::Failed));
+        self.update_checked_at.is_none_or(|at| due_after(at.elapsed().as_secs(), failed))
+    }
+
+    /// 정보 및 업데이트 화면에 들어왔을 때: 아직 모르거나 오래됐으면 바로 확인한다.
+    pub(crate) fn check_update_on_info(&mut self) {
+        let stale = self.update_checked_at.is_none_or(|at| at.elapsed().as_secs() >= UPDATE_RETRY_SECS);
+        if stale && !matches!(self.update, update::Flow::Done(update::Status::Newer(_))) {
+            self.check_update();
+        }
+    }
+
+    /// 메뉴 줄 오른쪽 배지에 보일 글. 새 버전이 있을 때만 보인다.
+    pub(crate) fn update_badge(&self) -> Option<String> {
+        match &self.update {
+            update::Flow::Done(update::Status::Newer(v)) => Some(tf!("업데이트 {v}"; v)),
+            update::Flow::Installing(_) => Some(crate::lang::tx("업데이트 설치 중…").into()),
+            _ => None,
+        }
+    }
+
+    /// 정보 및 업데이트 화면의 상태 설명.
+    pub(crate) fn update_status_text(&self) -> String {
+        match &self.update {
+            update::Flow::Idle => crate::lang::tx("아직 확인하지 않았습니다").into(),
+            update::Flow::Checking(_) => crate::lang::tx("새 버전이 있는지 확인 중입니다").into(),
+            update::Flow::Done(update::Status::Newer(v)) => tf!("새 버전 {v}이(가) 있습니다"; v),
+            update::Flow::Done(update::Status::Latest(_)) => crate::lang::tx("최신 버전을 쓰고 있습니다").into(),
+            update::Flow::Done(update::Status::Failed) => crate::lang::tx("확인하지 못했습니다. 네트워크를 보고 다시 시도하세요").into(),
+            update::Flow::Installing(_) => crate::lang::tx("새 버전을 받아 설치하는 중입니다").into(),
+            update::Flow::Installed(Ok(())) => crate::lang::tx("설치가 끝나 다시 시작합니다").into(),
+            update::Flow::Installed(Err(_)) => crate::lang::tx("설치에 실패했습니다").into(),
+        }
     }
 
     /// 설정의 "업데이트" 줄을 눌렀을 때: 새 버전이 있으면 설치, 아니면 다시 확인.
@@ -66,7 +116,7 @@ impl App {
         let Some(next) = next else { return false };
         match &next {
             update::Flow::Done(update::Status::Newer(v)) => {
-                self.status = tf!("새 버전 {v} — 설정 > 일반 > 업데이트에서 설치"; v);
+                self.status = tf!("새 버전 {v} — 위쪽 업데이트 단추를 눌러 설치"; v);
             }
             update::Flow::Installed(Err(e)) => self.status = tf!("업데이트 설치 실패: {e}"; e),
             _ => {}
@@ -86,5 +136,18 @@ impl App {
             update::Flow::Installed(Ok(())) => crate::lang::tx("설치 완료 · 다시 시작합니다").into(),
             update::Flow::Installed(Err(e)) => tf!("실패: {e}"; e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::due_after;
+
+    #[test]
+    fn periodic_update_check_waits_an_hour_and_retries_sooner() {
+        assert!(!due_after(3599, false));
+        assert!(due_after(3600, false));
+        assert!(!due_after(899, true));
+        assert!(due_after(900, true));
     }
 }

@@ -412,6 +412,8 @@ struct App {
     indexing: indexing::Indexing,
     /// 지우기 전에 물을 때의 (대상, 영구 삭제인지).
     update: update::Flow,
+    /// 마지막으로 업데이트를 확인하기 시작한 때. 주기 확인에 쓴다.
+    update_checked_at: Option<std::time::Instant>,
     /// 마지막으로 본 창 상태와, 파일에 적은 상태.
     window_now: Option<winstate::WindowState>,
     /// 지금 창에서 패널마다의 폭. 좁으면 목록의 날짜·크기 칸을 감춘다.
@@ -911,6 +913,11 @@ impl App {
         if self.poll_update(cx) {
             cx.notify();
         }
+        // 켜 둔 채로도 새 버전이 나오면 알 수 있게 주기적으로 다시 확인한다.
+        if self.settings.update_check && self.update_due() {
+            self.check_update();
+            cx.notify();
+        }
         if self.poll_job() {
             cx.notify();
         }
@@ -1324,7 +1331,12 @@ impl App {
                     cx.quit();
                 }
             }
-            "settings" => self.show_settings = !self.show_settings,
+            "settings" => {
+                self.show_settings = !self.show_settings;
+                if self.show_settings && self.settings_page == ui_settings::INFO_PAGE {
+                    self.check_update_on_info();
+                }
+            }
             "new_tab" => {
                 let tab = self.panels[a].tabs[self.panels[a].tab].clone();
                 self.panels[a].tabs.push(Tab { back: vec![], fwd: vec![], ..tab });
@@ -3007,6 +3019,7 @@ fn main() {
                             index_options(&settings::load()),
                         ),
                         update: update::Flow::Idle,
+                        update_checked_at: None,
                         window_now: None,
                         panel_widths: vec![470.],
                         panel_resize: None,

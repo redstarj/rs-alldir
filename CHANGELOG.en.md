@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.20 (2026-12-20)
+
+New
+- Update notices are easier to spot. The app checks at startup and every hour while running (retrying after 15 minutes if a check fails), and when a new version exists an "Update version" badge appears at the right end of the menu bar. Clicking it installs right away
+- Opening Settings → About & updates starts a check immediately and shows the state in words (checking, up to date, update available). Turning automatic checks on also checks right away
+
 ## 0.21.19 (2026-12-20)
 
 New
