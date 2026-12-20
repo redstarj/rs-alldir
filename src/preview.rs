@@ -1,7 +1,6 @@
 //! 미리보기: 이미지(gpui img) + 텍스트 + PDF.
-//! PDF는 Windows 내장 Windows.Data.Pdf로 먼저 렌더링하고, 실패하면
-//! pdfium.dll 동적 로드(pdfium-render)로 폴백한다. 어느 쪽이든 페이지를
-//! 임시 PNG로 저장해 gpui img로 보여준다. 비Windows는 pdfium 경로만 쓴다.
+//! PDF는 Windows 내장 Windows.Data.Pdf로 렌더링해 임시 PNG로 저장하고
+//! gpui img로 보여준다. 별도 DLL은 필요 없다.
 use std::path::{Path, PathBuf};
 
 pub enum Preview {
@@ -107,6 +106,7 @@ fn decode_text(bytes: &[u8]) -> String {
     text.lines().take(500).collect::<Vec<_>>().join("\n")
 }
 
+#[cfg(windows)]
 fn path_hash(path: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -119,16 +119,20 @@ fn temp_path(name: &str) -> PathBuf {
 }
 
 fn render_pdf(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
-    // Windows에서는 내장 렌더러를 먼저 쓴다. 암호 PDF·긴 경로·손상 파일처럼
-    // 내장 렌더러가 거절하는 경우는 아래 pdfium 경로로 폴백한다.
     #[cfg(windows)]
-    if let Ok(done) = render_pdf_winrt(path, page_index) {
-        return Ok(done);
+    {
+        // 암호 PDF처럼 내장 렌더러가 거절하면 까닭을 그대로 보여 준다.
+        render_pdf_winrt(path, page_index)
+            .map_err(|e| tf!("PDF 열기 실패: {e:?}"; e))
     }
-    render_pdf_pdfium(path, page_index)
+    #[cfg(not(windows))]
+    {
+        let _ = (path, page_index);
+        Err(crate::lang::tx("PDF 미리보기는 Windows에서만 됩니다").into())
+    }
 }
 
-/// Windows.Data.Pdf로 한 페이지를 임시 PNG로 렌더링한다. 반환은 pdfium 경로와 같다.
+/// Windows.Data.Pdf로 한 페이지를 임시 PNG로 렌더링한다.
 ///
 /// 호출 스레드의 COM 아파트먼트가 STA면 비동기 완료 통지가 그 스레드의
 /// 메시지 펌프를 기다려 블로킹 대기와 교착할 수 있어, 전용 스레드를 띄워
@@ -149,13 +153,13 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
     use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
-    // 이 오류 문자열은 폴백에서 버려지고 사용자에게 보이지 않아 번역 표에 넣지 않는다.
+    // 이 오류 문자열은 위에서 번역된 머리말 뒤에 붙어 사용자에게 보인다.
     fn fail(e: windows::core::Error) -> String {
         format!("Windows.Data.Pdf failed: {e}")
     }
 
     // 이미 초기화된 경우(S_FALSE)도 성공으로 돌아오며, 실패는 무시하고 진행한다
-    // (실패하면 아래 첫 WinRT 호출에서 오류가 나 pdfium으로 폴백한다).
+    // (실패하면 아래 첫 WinRT 호출에서 오류가 난다).
     let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     let result = (|| -> Result<(PathBuf, usize), String> {
         // StorageFile은 절대 경로만 받는다. canonicalize는 `\\?\` 접두사를
@@ -178,18 +182,18 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(absolute.as_os_str()))
             .and_then(|op| op.get())
             .map_err(fail)?;
-        // 암호가 걸린 PDF는 여기서 실패해 pdfium으로 폴백한다.
+        // 암호가 걸린 PDF는 여기서 실패한다.
         let doc = PdfDocument::LoadFromFileAsync(&file)
             .and_then(|op| op.get())
             .map_err(fail)?;
         let total = doc.PageCount().map_err(fail)? as usize;
         if total == 0 {
-            return Err("PDF에 페이지가 없습니다".into());
+            return Err(crate::lang::tx("PDF에 페이지가 없습니다").into());
         }
         let idx = page_index.min(total - 1);
         let page = doc.GetPage(idx as u32).map_err(fail)?;
 
-        // Size는 DIP(96dpi) 단위다. pdfium 경로의 150dpi 상당으로 키우되
+        // Size는 DIP(96dpi) 단위다. 150dpi 상당으로 키우되
         // 최대 변은 1600px로 맞춘다.
         let size = page.Size().map_err(fail)?;
         let longest = size.Width.max(size.Height);
@@ -201,10 +205,10 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
         let options = PdfPageRenderOptions::new().map_err(fail)?;
         options.SetDestinationWidth(dest(size.Width)).map_err(fail)?;
         options.SetDestinationHeight(dest(size.Height)).map_err(fail)?;
-        // 고대비 모드에서도 문서 원래 색으로 그린다 (pdfium 경로와 맞춤).
+        // 고대비 모드에서도 문서 원래 색으로 그린다.
         options.SetIsIgnoringHighContrast(true).map_err(fail)?;
 
-        // 기본 인코더는 PNG다. 아래에서 PNG 서명을 확인해 아니면 폴백한다.
+        // 기본 인코더는 PNG다. 아래에서 PNG 서명을 확인한다.
         let stream = InMemoryRandomAccessStream::new().map_err(fail)?;
         page.RenderWithOptionsToStreamAsync(&stream, &options)
             .and_then(|op| op.get())
@@ -232,7 +236,7 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
             return Err("Windows.Data.Pdf render result is not PNG".into());
         }
 
-        // pdfium 경로와 같은 임시 파일 이름을 쓴다 (창끼리 나눠 쓰는 규칙 유지).
+        // 창끼리 나눠 쓰는 임시 파일 이름 규칙을 유지한다.
         let out = temp_path(&format!("pdf-{:x}-{idx}.png", path_hash(path)));
         std::fs::write(&out, &bytes).map_err(|e| tf!("임시 이미지 저장 실패: {e}"; e))?;
         Ok((out, total))
@@ -242,63 +246,6 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
         unsafe { RoUninitialize() };
     }
     result
-}
-
-fn render_pdf_pdfium(path: &Path, page_index: usize) -> Result<(PathBuf, usize), String> {
-    use pdfium_render::prelude::*;
-    let lib_name = Pdfium::pdfium_platform_library_name();
-    let lib_display = lib_name.to_string_lossy().into_owned();
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let candidates = [
-        exe_dir.join(&lib_name),
-        exe_dir.join("pdfium").join(&lib_name),
-        PathBuf::from(&lib_name),
-    ];
-    let mut pdfium = None;
-    for cand in &candidates {
-        if cand.exists() {
-            if let Ok(bindings) = Pdfium::bind_to_library(cand) {
-                pdfium = Some(Pdfium::new(bindings));
-                break;
-            }
-        }
-    }
-    let pdfium = match pdfium {
-        Some(p) => p,
-        None => match Pdfium::bind_to_system_library() {
-            Ok(bindings) => Pdfium::new(bindings),
-            Err(_) => {
-                return Err(tf!(
-                    "PDF 미리보기: {lib_display}이 없습니다.\n실행 파일 옆에 {lib_display}을 두세요. (0.17 zip에 포함)"; lib_display))
-            }
-        },
-    };
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| tf!("PDF 열기 실패: {e:?}"; e = format!("{e:?}")))?;
-    let total = doc.pages().len() as usize;
-    if total == 0 {
-        return Err(crate::lang::tx("PDF에 페이지가 없습니다").into());
-    }
-    let idx = page_index.min(total - 1);
-    let page = doc
-        .pages()
-        .get(idx as u16)
-        .map_err(|e| tf!("페이지 가져오기 실패: {e:?}"; e = format!("{e:?}")))?;
-    let scale = 150.0f32 / 72.0;
-    let longest = (page.width().value * scale).max(page.height().value * scale);
-    let scale = if longest > 1600.0 { scale * 1600.0 / longest } else { scale };
-    let bitmap = page
-        .render_with_config(&PdfRenderConfig::new().scale_page_by_factor(scale))
-        .map_err(|e| tf!("페이지 렌더링 실패: {e:?}"; e = format!("{e:?}")))?;
-    let img = bitmap.as_image().to_rgba8();
-    // 창이 여럿(메인·검색)이어도, 파일이 달라도 서로의 그림을 덮어쓰지 않게 경로로 이름을 가른다.
-    let out = temp_path(&format!("pdf-{:x}-{idx}.png", path_hash(path)));
-    img.save(&out).map_err(|e| tf!("임시 이미지 저장 실패: {e}"; e))?;
-    Ok((out, total))
 }
 
 /// 미리보기 그림의 한 변 최대 크기. 표시 칸(최대 380×560)보다 조금 크게 둔다.

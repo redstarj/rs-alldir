@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.16 (2026-12-20)
+
+Fixed
+- pdfium.dll is no longer bundled. PDF preview uses only the built-in Windows.Data.Pdf, and the pdfium.dll and license folder left by older packages are removed automatically on first launch of the new version. The download is smaller by that much
+
 ## 0.21.15 (2026-12-20)
 
 New

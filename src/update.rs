@@ -130,8 +130,7 @@ pub fn install(version: &str, exe: &Path, portable: bool) -> Result<(), String> 
 
 const PROGRAM: &str = "rs-alldir.exe";
 /// 업데이트가 바꾸는 파일. 설정(`data`, `portable.txt`)은 건드리지 않는다.
-const FILES: [&str; 8] = [PROGRAM, "pdfium.dll", "README.md", "README.en.md", "CHANGELOG.md", "CHANGELOG.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md"];
-const LICENSES: &str = "pdfium-licenses";
+const FILES: [&str; 7] = [PROGRAM, "README.md", "README.en.md", "CHANGELOG.md", "CHANGELOG.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md"];
 
 fn with_old(path: &Path) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -147,14 +146,10 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
     let dir = exe.parent().ok_or_else(|| "no install folder".to_string())?;
     let file = std::fs::File::open(zip).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    // 라이선스 파일 개수·크기 상한. 배포 zip의 라이선스는 몇 개뿐이다.
-    const MAX_LICENSES: usize = 64;
-    const MAX_LICENSE_BYTES: u64 = 1024 * 1024;
     const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
     const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
     let mut files = Vec::new();
     let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut license_count = 0usize;
     let mut total_bytes = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -169,10 +164,9 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
                     && !c.chars().any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (ch as u32) < 0x20)
                     && !matches!(c.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
             });
-        let license = name.starts_with("pdfium-licenses/") && !entry.is_dir() && plain && !name.contains('\\');
         let target = if name == PROGRAM {
             exe.to_path_buf()
-        } else if FILES.contains(&name.as_str()) || license {
+        } else if plain && FILES.contains(&name.as_str()) {
             dir.join(&name)
         } else {
             continue;
@@ -180,12 +174,6 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
         // 같은 파일을 두 번 담은 zip은 받지 않는다 (뒤엣것이 앞엣것을 덮는 꼴 방지).
         if !seen_targets.insert(target.to_string_lossy().to_lowercase()) {
             return Err(format!("duplicate entry in the archive: {name}"));
-        }
-        if license {
-            license_count += 1;
-            if license_count > MAX_LICENSES || entry.size() > MAX_LICENSE_BYTES {
-                return Err("too many or too large license files in the archive".to_string());
-            }
         }
         if entry.size() > MAX_FILE_BYTES {
             return Err(format!("entry too large in the archive: {name}"));
@@ -198,7 +186,7 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
         // 끝까지 읽어야 CRC까지 확인된다. 모두 읽은 뒤에야 파일을 바꾼다.
         // 선언 크기와 실제가 달라도 상한을 넘겨 읽지 않는다.
         entry.by_ref().take(MAX_FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-        if data.len() as u64 > MAX_FILE_BYTES || (license && data.len() as u64 > MAX_LICENSE_BYTES) {
+        if data.len() as u64 > MAX_FILE_BYTES {
             return Err(format!("entry too large in the archive: {name}"));
         }
         files.push((target, data));
@@ -239,14 +227,17 @@ pub fn apply(zip: &Path, exe: &Path) -> Result<(), String> {
 }
 
 /// 지난 업데이트 때 남긴 이전 파일을 지운다.
+/// 0.21.16부터 PDF는 Windows 내장 기능만 쓰므로, 예전 배포본이 남긴
+/// pdfium.dll과 그 라이선스 폴더도 함께 치운다.
 pub fn remove_old_files(dir: &Path) {
-    for folder in [dir.to_path_buf(), dir.join(LICENSES)] {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(original) = name.strip_suffix(".old") else { continue };
-            if folder != dir || FILES.contains(&original) || original.ends_with(".exe") {
-                let _ = std::fs::remove_file(entry.path());
-            }
+    let _ = std::fs::remove_file(dir.join("pdfium.dll"));
+    let _ = std::fs::remove_file(dir.join("pdfium.dll.old"));
+    let _ = std::fs::remove_dir_all(dir.join("pdfium-licenses"));
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(original) = name.strip_suffix(".old") else { continue };
+        if FILES.contains(&original) || original.ends_with(".exe") {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
@@ -342,9 +333,8 @@ mod tests {
         std::fs::read_to_string(dir.join(file)).unwrap_or_default()
     }
 
-    const NEW: [(&str, &str); 5] = [
+    const NEW: [(&str, &str); 4] = [
         ("rs-alldir/README.md", "new readme"),
-        ("rs-alldir/pdfium-licenses/a.txt", "license"),
         ("rs-alldir/portable.txt", ""),
         ("rs-alldir/data/settings.txt", "overwritten"),
         ("rs-alldir/rs-alldir.exe", "new exe"),
@@ -358,11 +348,14 @@ mod tests {
         apply(&zip, &dir.join("my.exe")).unwrap();
         assert_eq!(read(&dir, "my.exe"), "new exe");
         assert_eq!(read(&dir, "README.md"), "new readme");
-        assert_eq!(read(&dir, "pdfium-licenses/a.txt"), "license");
         assert_eq!(read(&dir, "portable.txt"), "mine");
         assert_eq!(read(&dir, "data/settings.txt"), "keep");
         assert_eq!(read(&dir, "my.exe.old"), "old exe");
+        std::fs::write(dir.join("pdfium.dll"), "old dll").unwrap();
+        std::fs::create_dir_all(dir.join("pdfium-licenses")).unwrap();
+        std::fs::write(dir.join("pdfium-licenses/a.txt"), "license").unwrap();
         remove_old_files(&dir);
+        assert!(!dir.join("pdfium.dll").exists() && !dir.join("pdfium-licenses").exists());
         assert!(!dir.join("my.exe.old").exists() && !dir.join("README.md.old").exists());
         assert!(dir.join("my.exe").exists());
     }
@@ -370,11 +363,10 @@ mod tests {
     #[test]
     fn an_archive_with_files_at_the_root_also_installs() {
         let dir = installed("root");
-        let zip = package(&dir, &[("README.md", "new readme"), ("pdfium-licenses/a.txt", "license"), ("portable.txt", ""), ("data/settings.txt", "overwritten"), ("rs-alldir.exe", "new exe")]);
+        let zip = package(&dir, &[("README.md", "new readme"), ("portable.txt", ""), ("data/settings.txt", "overwritten"), ("rs-alldir.exe", "new exe")]);
         apply(&zip, &dir.join("my.exe")).unwrap();
         assert_eq!(read(&dir, "my.exe"), "new exe");
         assert_eq!(read(&dir, "README.md"), "new readme");
-        assert_eq!(read(&dir, "pdfium-licenses/a.txt"), "license");
         assert_eq!(read(&dir, "portable.txt"), "mine");
         assert_eq!(read(&dir, "data/settings.txt"), "keep");
     }
@@ -385,7 +377,7 @@ mod tests {
         let zip = package(&dir, &[("rs-alldir/README.md", "new readme")]);
         assert!(apply(&zip, &dir.join("my.exe")).is_err());
         assert_eq!(read(&dir, "README.md"), "old readme");
-        let zip = package(&dir, &[("rs-alldir/../escape.txt", "x"), ("rs-alldir/pdfium-licenses/../../escape.txt", "x"), ("rs-alldir/pdfium-licenses/.. /.. /escape.txt", "x"), ("rs-alldir/pdfium-licenses/x.txt:evil", "x"), ("rs-alldir/rs-alldir.exe", "new exe")]);
+        let zip = package(&dir, &[("rs-alldir/../escape.txt", "x"), ("rs-alldir/README.md/../../escape.txt", "x"), ("rs-alldir/.. /.. /escape.txt", "x"), ("rs-alldir/README.md:evil", "x"), ("rs-alldir/rs-alldir.exe", "new exe")]);
         apply(&zip, &dir.join("my.exe")).unwrap();
         assert!(!dir.parent().unwrap().join("escape.txt").exists() && !dir.join("escape.txt").exists());
         std::fs::write(&zip, "not a zip").unwrap();
@@ -402,22 +394,13 @@ mod tests {
         assert!(apply(&zip, &dir.join("my.exe")).is_err());
         assert_eq!(read(&dir, "my.exe"), "old exe");
         assert_eq!(read(&dir, "README.md"), "old readme");
-        assert!(!dir.join("pdfium-licenses/a.txt").exists());
     }
 
     #[test]
-    fn duplicate_entries_and_too_many_licenses_are_rejected() {
+    fn duplicate_entries_are_rejected() {
         let dir = installed("dup");
         let zip = package(&dir, &[("rs-alldir/rs-alldir.exe", "new exe"), ("rs-alldir.exe", "other exe")]);
         assert!(apply(&zip, &dir.join("my.exe")).is_err(), "같은 대상이 두 번이면 거부");
-        assert_eq!(read(&dir, "my.exe"), "old exe");
-        let many: Vec<(String, String)> = (0..65)
-            .map(|i| (format!("rs-alldir/pdfium-licenses/{i}.txt"), "x".to_string()))
-            .chain([("rs-alldir/rs-alldir.exe".to_string(), "new exe".to_string())])
-            .collect();
-        let refs: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let zip = package(&dir, &refs);
-        assert!(apply(&zip, &dir.join("my.exe")).is_err(), "라이선스가 너무 많으면 거부");
         assert_eq!(read(&dir, "my.exe"), "old exe");
     }
 
@@ -434,7 +417,7 @@ mod tests {
             let dir = installed(if portable { "live_p" } else { "live" });
             install(env!("CARGO_PKG_VERSION"), &dir.join("my.exe"), portable).unwrap();
             assert!(std::fs::metadata(dir.join("my.exe")).unwrap().len() > 1_000_000);
-            assert!(dir.join("pdfium.dll").exists());
+            assert!(!dir.join("pdfium.dll").exists(), "pdfium.dll은 더 이상 동봉하지 않는다");
             assert_eq!(read(&dir, "portable.txt"), "mine");
         }
     }

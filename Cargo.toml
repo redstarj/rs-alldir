@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir-gpui"
-version = "0.21.15"
+version = "0.21.16"
 edition = "2021"
 
 # 0.17.1의 업데이트는 `rs-alldir.exe`가 든 압축만 설치한다.
@@ -25,7 +25,6 @@ sevenz-rust2 = { version = "0.28", default-features = false, features = ["compre
 trash = "5"
 notify = "8"
 walkdir = "2"
-pdfium-render = "0.8"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","bmp","webp"] }
 
 # 색인의 찾기 표(index_store.rs): 번호만 담는 해시 표.

@@ -13,7 +13,7 @@ instead of opening four separate tools.
 - **1–4 panels** with tabs, address bar, favorites and recent folders
 - **File list:** name / date / type / size columns, sorting, list and grid (thumbnail) views,
   extension colors, optional folder-size column
-- **Preview:** images, text, PDF (built-in Windows.Data.Pdf first, pdfium fallback),
+- **Preview:** images, text, PDF (built-in Windows.Data.Pdf, no extra DLL),
   Word / Excel / PowerPoint / Hangul (hwp, hwpx) documents with tables and headings,
   two-file compare preview
 - **Instant search:** indexed file names across drives (NTFS change journal keeps it fresh;
