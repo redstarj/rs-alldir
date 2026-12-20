@@ -3,3 +3,5 @@
 *.pdf binary
 *.png binary
 *.ico binary
+
+assets/make_icon.py linguist-generated=true
