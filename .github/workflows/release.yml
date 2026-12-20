@@ -16,11 +16,6 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  # THIRD-PARTY-NOTICES.md에 적힌 pdfium.dll 161.0.8206.0과 같은 빌드.
-  # 올릴 때는 고지 파일의 버전도 함께 바꿀 것.
-  PDFIUM_TAG: chromium/8206
-
 jobs:
   build:
     runs-on: windows-latest
@@ -45,15 +40,6 @@ jobs:
       - name: 빌드
         run: cargo +nightly build --release --locked
 
-      - name: pdfium.dll 내려받기
-        shell: pwsh
-        run: |
-          $url = "https://github.com/bblanchon/pdfium-binaries/releases/download/$env:PDFIUM_TAG/pdfium-win-x64.tgz"
-          Invoke-WebRequest $url -OutFile pdfium.tgz
-          New-Item -ItemType Directory pdfium-extract | Out-Null
-          tar -xzf pdfium.tgz -C pdfium-extract
-          if (-not (Test-Path pdfium-extract/bin/pdfium.dll)) { throw "pdfium.dll이 없습니다" }
-
       - name: 포장 (rs-alldir/ 폴더 구조)
         shell: pwsh
         run: |
@@ -61,10 +47,6 @@ jobs:
             $stage = "stage$kind/rs-alldir"
             New-Item -ItemType Directory -Force $stage | Out-Null
             Copy-Item target/release/rs-alldir.exe $stage
-            Copy-Item pdfium-extract/bin/pdfium.dll $stage
-            if (Test-Path pdfium-extract/licenses) {
-              Copy-Item -Recurse pdfium-extract/licenses "$stage/pdfium-licenses"
-            }
             Copy-Item README.md, README.en.md, CHANGELOG.md, CHANGELOG.en.md, LICENSE, THIRD-PARTY-NOTICES.md $stage
             if ($kind -eq "-portable") { New-Item -ItemType File "$stage/portable.txt" | Out-Null }
             $zip = "rs-alldir-$env:VERSION-win-x64$kind.zip"
