@@ -180,12 +180,10 @@ pub const MENUS: &[MenuDef] = &[
         title: "파일",
         items: &[
             ("열기 (Enter)", "open"),
-            ("새 폴더 (Ctrl+N)", "new_folder"),
-            ("새 탭 (Ctrl+T)", "new_tab"),
+            ("새로 만들기", "submenu_new"),
             ("탭 닫기 (Ctrl+W)", "close_tab"),
             ("", ""),
-            ("이름 변경 (F2)", "rename"),
-            ("일괄 이름 변경 (Ctrl+F2)", "batch_rename"),
+            ("이름 변경", "submenu_rename"),
             ("삭제 (Delete)", "delete"),
             ("되돌리기 (Ctrl+Z)", "undo"),
             ("", ""),
@@ -194,9 +192,7 @@ pub const MENUS: &[MenuDef] = &[
             ("즐겨찾기에 추가", "fav_add"),
             ("탐색기에서 위치 열기", "reveal"),
             ("", ""),
-            ("목록 내보내기", "submenu_export"),
-            ("중복 파일 찾기", "find_duplicates"),
-            ("폴더 비교 (반대 패널과)", "compare_folders"),
+            ("도구", "submenu_tools"),
             ("", ""),
             ("종료", "quit"),
         ],
@@ -204,22 +200,17 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "편집",
         items: &[
-            ("이 폴더에서 찾기 (Ctrl+F)", "find_here"),
-            ("전체 검색 창 (Ctrl+Shift+F)", "search_window"),
+            ("검색", "submenu_search"),
             ("", ""),
             ("복사 (Ctrl+C)", "copy"),
             ("잘라내기 (Ctrl+X)", "cut"),
             ("붙여넣기 (Ctrl+V)", "paste"),
             ("모두 선택 (Ctrl+A)", "select_all"),
             ("", ""),
-            ("반대 패널로 복사 (F5)", "copy_other"),
-            ("반대 패널로 이동 (F6)", "move_other"),
-            ("", ""),
+            ("반대 패널로", "submenu_other_panel"),
             ("경로 복사", "copy_path"),
-            ("연결 프로그램", "open_with"),
-            ("속성", "properties"),
             ("", ""),
-            ("Windows 메뉴 더 보기", "shell_menu"),
+            ("Windows", "submenu_windows"),
         ],
     },
     MenuDef {
@@ -227,40 +218,23 @@ pub const MENUS: &[MenuDef] = &[
         items: &[
             ("새로 고침 (Ctrl+R)", "refresh"),
             ("", ""),
-            ("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview"),
-            ("미리보기 위치 바꾸기", "preview_side"),
-            ("비교 미리보기", "compare_preview"),
-            ("", ""),
+            ("미리보기", "submenu_preview"),
             ("숨김 파일 표시", "toggle_hidden"),
-            ("큰 아이콘", "view_grid_l"),
-            ("보통 아이콘", "view_grid"),
-            ("작은 아이콘", "view_grid_s"),
-            ("자세히", "view_list"),
-            ("간단히", "view_simple"),
+            ("보기 방식", "submenu_view_mode"),
+            ("정렬", "submenu_sort"),
             ("", ""),
-            ("패널 수 1", "panels_1"),
-            ("패널 수 2", "panels_2"),
-            ("패널 수 3", "panels_3"),
-            ("패널 수 4", "panels_4"),
-            ("패널 전환 (Tab)", "switch_panel"),
+            ("패널", "submenu_panels"),
             ("", ""),
             ("동기 탐색", "toggle_sync"),
             ("폴더 크기 표시", "toggle_folder_size"),
             ("작업공간·도구…", "tools"),
-            ("", ""),
-            ("정렬: 이름", "sort_name"),
-            ("정렬: 크기", "sort_size"),
-            ("정렬: 수정일", "sort_date"),
-            ("정렬: 종류", "sort_ext"),
         ],
     },
     MenuDef {
         title: "설정",
         items: &[
             ("설정 열기", "settings"),
-            ("", ""),
-            ("테마: 어둡게", "theme_dark"),
-            ("테마: 밝게", "theme_light"),
+            ("테마", "submenu_theme"),
             ("", ""),
             ("NTFS 빠른 색인 다시 만들기", "ntfs_index"),
         ],
@@ -271,27 +245,96 @@ pub const MENUS: &[MenuDef] = &[
     },
 ];
 
-/// 파일 메뉴의 하위 메뉴. id가 `submenu_`로 시작하는 항목을 가리키면 옆에 열린다.
+/// 압축 하위 메뉴 항목 (파일 메뉴와 우클릭 메뉴가 함께 쓴다).
+pub const ARCHIVE_ITEMS: &[(&str, &str)] = &[
+    ("Zip 파일로 압축", "zip_create"),
+    ("7z 파일로 압축", "archive_create_7z"),
+    ("TAR 파일로 압축", "archive_create_tar"),
+    ("추가 옵션…", "zip_create_named"),
+    ("", ""),
+    ("여기에 압축 풀기", "zip_extract"),
+    ("이름 폴더에 압축 풀기", "zip_extract_folder"),
+    ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
+    ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+];
+
+/// 메뉴 하위 메뉴. id가 `submenu_`로 시작하는 항목을 가리키면 옆에 열린다.
 pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
     match id {
-        "submenu_archive" => Some(&[
-            ("zip으로 압축", "zip_create"),
-            ("R.S AllDir로 압축하기…", "zip_create_named"),
-            ("여기에 압축 풀기", "zip_extract"),
-            ("이름 폴더에 압축 풀기", "zip_extract_folder"),
-            ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
-            ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+        "submenu_archive" => Some(ARCHIVE_ITEMS),
+        "submenu_new" => Some(&[
+            ("새 폴더 (Ctrl+N)", "new_folder"),
+            ("새 텍스트 파일", "new_text"),
+            ("새 탭 (Ctrl+T)", "new_tab"),
         ]),
-        "submenu_export" => Some(&[
+        "submenu_rename" => Some(&[
+            ("이름 변경 (F2)", "rename"),
+            ("일괄 이름 변경 (Ctrl+F2)", "batch_rename"),
+        ]),
+        "submenu_tools" => Some(&[
             ("목록 내보내기 CSV", "export_csv"),
             ("목록 내보내기 TXT", "export_txt"),
             ("목록 내보내기 HTML", "export_html"),
+            ("", ""),
+            ("중복 파일 찾기", "find_duplicates"),
+            ("폴더 비교 (반대 패널과)", "compare_folders"),
+            ("작업공간·도구…", "tools"),
+        ]),
+        "submenu_search" => Some(&[
+            ("이 폴더에서 찾기 (Ctrl+F)", "find_here"),
+            ("전체 검색 창 (Ctrl+Shift+F)", "search_window"),
+            ("검색 창 크게 열기", "search_big"),
+        ]),
+        "submenu_other_panel" => Some(&[
+            ("반대 패널로 복사 (F5)", "copy_other"),
+            ("반대 패널로 이동 (F6)", "move_other"),
+        ]),
+        "submenu_windows" => Some(&[
+            ("연결 프로그램", "open_with"),
+            ("속성", "properties"),
+            ("", ""),
+            ("Windows 메뉴 더 보기", "shell_menu"),
+        ]),
+        "submenu_preview" => Some(&[
+            ("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview"),
+            ("미리보기 위치 바꾸기", "preview_side"),
+            ("비교 미리보기", "compare_preview"),
+        ]),
+        "submenu_view_mode" => Some(&[
+            ("큰 아이콘", "view_grid_l"),
+            ("보통 아이콘", "view_grid"),
+            ("작은 아이콘", "view_grid_s"),
+            ("자세히", "view_list"),
+            ("간단히", "view_simple"),
+        ]),
+        "submenu_sort" => Some(&[
+            ("정렬: 이름", "sort_name"),
+            ("정렬: 크기", "sort_size"),
+            ("정렬: 수정일", "sort_date"),
+            ("정렬: 종류", "sort_ext"),
+        ]),
+        "submenu_panels" => Some(&[
+            ("패널 수 1", "panels_1"),
+            ("패널 수 2", "panels_2"),
+            ("패널 수 3", "panels_3"),
+            ("패널 수 4", "panels_4"),
+            ("패널 수 5", "panels_5"),
+            ("패널 수 6", "panels_6"),
+            ("패널 수 7", "panels_7"),
+            ("패널 수 8", "panels_8"),
+            ("", ""),
+            ("패널 전환 (Tab)", "switch_panel"),
+        ]),
+        "submenu_theme" => Some(&[
+            ("테마: 어둡게", "theme_dark"),
+            ("테마: 밝게", "theme_light"),
         ]),
         _ => None,
     }
 }
 
 /// 바로 가기 메뉴의 기본 항목과 순서. 묶음이 바뀌는 곳마다 구분선이 들어간다.
+/// 실제 화면에서는 [`context_parent`]가 가리키는 묶음이 하위 메뉴로 접힌다.
 pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("열기 (Enter)", "open"),
     ("편집 (F4)", "edit"),
@@ -300,8 +343,10 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("붙여넣기 (Ctrl+V)", "paste"),
     ("반대 패널로 복사 (F5)", "copy_other"),
     ("반대 패널로 이동 (F6)", "move_other"),
-    ("zip으로 압축", "zip_create"),
-    ("R.S AllDir로 압축하기…", "zip_create_named"),
+    ("Zip 파일로 압축", "zip_create"),
+    ("7z 파일로 압축", "archive_create_7z"),
+    ("TAR 파일로 압축", "archive_create_tar"),
+    ("추가 옵션…", "zip_create_named"),
     ("여기에 압축 풀기", "zip_extract"),
     ("이름 폴더에 압축 풀기", "zip_extract_folder"),
     ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
@@ -321,7 +366,7 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
 
 /// 추천 간소 구성: 자주 쓰는 것만, 자체 기능과 Windows 기능을 함께. "-"는 구분선.
 pub const SIMPLE_LAYOUT: &[&str] = &[
-    "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "zip_create_named", "zip_extract", "-", "copy_path", "fav_add", "-",
+    "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "archive_create_7z", "archive_create_tar", "zip_create_named", "zip_extract", "-", "copy_path", "fav_add", "-",
     "shell_verb_link", "shell_verb_print", "shell_verb_runas", "properties", "shell_menu",
 ];
 
@@ -339,12 +384,72 @@ pub const EXTRA_ITEMS: &[(&str, &str)] = &[
     ("모두 선택 (Ctrl+A)", "select_all"),
 ];
 
+/// 우클릭 메뉴에서 하위 메뉴로 접히는 묶음: (부모 라벨, 부모 id).
+/// 자주 쓰는 열기·복사·삭제·속성은 접지 않고 맨 위에 그대로 둔다.
+pub fn context_parent(id: &str) -> Option<(&'static str, &'static str)> {
+    match id {
+        "copy_other" | "move_other" => Some(("반대 패널로", "ctx_other_panel")),
+        "zip_create" | "archive_create_7z" | "archive_create_tar" | "zip_create_named" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => {
+            Some(("압축", "ctx_archive"))
+        }
+        "fav_add" | "reveal" | "copy_path" => Some(("위치·즐겨찾기", "ctx_location")),
+        "new_folder" | "rename" | "batch_rename" => Some(("새로 만들기·이름", "ctx_rename")),
+        "shell_verb_link" | "shell_verb_print" | "shell_verb_runas" | "shell_verb_pintohome" | "shell_verb_pintostartscreen" | "shell_verb_mount" => {
+            Some(("Windows 기능", "ctx_windows"))
+        }
+        _ => None,
+    }
+}
+
+/// 우클릭 하위 메뉴의 항목. 상황에 맞지 않는 항목은 화면 쪽에서 거른다.
+/// 빈 곳 메뉴의 새로 만들기(ctx_new)는 양식 목록이 PC마다 달라 화면 쪽에서 만든다.
+pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match id {
+        "ctx_archive" => Some(ARCHIVE_ITEMS),
+        "ctx_other_panel" => Some(&[
+            ("반대 패널로 복사 (F5)", "copy_other"),
+            ("반대 패널로 이동 (F6)", "move_other"),
+        ]),
+        "ctx_location" => Some(&[
+            ("즐겨찾기에 추가", "fav_add"),
+            ("탐색기에서 위치 열기", "reveal"),
+            ("경로 복사", "copy_path"),
+        ]),
+        "ctx_rename" => Some(&[
+            ("새 폴더 (Ctrl+N)", "new_folder"),
+            ("이름 변경 (F2)", "rename"),
+            ("일괄 이름 변경", "batch_rename"),
+        ]),
+        "ctx_windows" => Some(&[
+            ("바로 가기 만들기", "shell_verb_link"),
+            ("인쇄", "shell_verb_print"),
+            ("관리자 권한으로 실행", "shell_verb_runas"),
+            ("빠른 실행에 고정", "shell_verb_pintohome"),
+            ("시작 화면에 고정", "shell_verb_pintostartscreen"),
+            ("탑재 (ISO·디스크 이미지)", "shell_verb_mount"),
+        ]),
+        "ctx_sort" => Some(&[
+            ("정렬: 이름", "sort_name"),
+            ("정렬: 크기", "sort_size"),
+            ("정렬: 수정일", "sort_date"),
+            ("정렬: 종류", "sort_ext"),
+        ]),
+        "ctx_tools" => Some(&[
+            ("목록 내보내기 CSV", "export_csv"),
+            ("중복 파일 찾기", "find_duplicates"),
+            ("폴더 비교 (반대 패널과)", "compare_folders"),
+            ("작업공간·도구…", "tools"),
+        ]),
+        _ => None,
+    }
+}
+
 /// 바로 가기 메뉴 항목이 속한 묶음. 이웃한 두 항목의 묶음이 다르면 사이에 구분선을 긋는다.
 pub fn context_group(id: &str) -> u8 {
     match id {
         "open" | "edit" => 0,
         "copy" | "cut" | "paste" | "copy_other" | "move_other" => 1,
-        "zip_create" | "zip_create_named" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => 2,
+        "zip_create" | "archive_create_7z" | "archive_create_tar" | "zip_create_named" | "zip_extract" | "zip_extract_folder" | "zip_extract_pick" | "zip_add" => 2,
         "fav_add" | "reveal" | "copy_path" => 3,
         "new_folder" | "rename" | "batch_rename" | "undo" | "delete" => 4,
         _ => 5,

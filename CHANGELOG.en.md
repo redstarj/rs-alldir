@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.19 (2026-12-20)
+
+New
+- The Compress submenu can now create Zip, 7z, or TAR files directly. "More options" lets you pick the format, split by size (20/50/100 MB or a custom size, saved as name.zip.001 parts), and set a password (AES-256, ZIP and 7z only). TAR only bundles files and cannot have a password
+- Right-click and main menus are tidied into submenus. In the right-click menu, Compress, To other panel, Location & favorites, New & rename, and Windows features fold away; in empty space, New, Sort, and Tools fold away. The File, Edit, View, and Settings menus group Search, Preview, View mode, Sort, Panels, Theme, and more into submenus. Panel count can now be picked from 1 to 8 in the menu
+
 ## 0.21.18 (2026-12-20)
 
 Fixed

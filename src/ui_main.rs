@@ -240,12 +240,10 @@ impl Render for App {
                     ("경로 복사", "copy_path"),
                 ]
             } else if self.context_blank {
-                // egui판의 빈 곳 메뉴와 같은 항목. 빈 id는 구분선이다.
+                // 빈 곳 메뉴: 새로 만들기·정렬·도구는 하위 메뉴로 접는다. 빈 id는 구분선이다.
                 let mut list = Vec::new();
                 if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")]);
-                    list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
-                    list.extend([("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
+                    list.extend([("새로 만들기", "ctx_new"), ("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
                 } else {
                     list.extend([("새 폴더", "new_folder"), ("붙여넣기 (Ctrl+V)", "paste"), ("", "")]);
                 }
@@ -253,29 +251,103 @@ impl Render for App {
                 if network::parse(&self.panels[self.active].path().to_string_lossy()).is_some_and(|u| u.share.is_some() && u.rest.is_empty()) {
                     list.extend([("드라이브로 연결", "net_map"), ("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), ("", "")]);
                 }
-                list.extend([("정렬: 이름", "sort_name"), ("정렬: 크기", "sort_size"), ("정렬: 수정일", "sort_date"), ("정렬: 종류", "sort_ext")]);
+                list.push(("정렬", "ctx_sort"));
                 if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([
-                        ("", ""),
-                        ("목록 내보내기 CSV", "export_csv"),
-                        ("중복 파일 찾기", "find_duplicates"),
-                        ("폴더 비교 (반대 패널과)", "compare_folders"),
-                        ("작업공간·도구…", "tools"),
-                    ]);
-                }
-                if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
+                    list.extend([("도구", "ctx_tools"), ("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
                 }
                 list
             } else {
                 self.context_items()
             };
+            let selected = panel.selected_paths();
+            let in_archive = panel.archive_inner().is_some();
+            let has_archive = in_archive || selected.iter().any(|p| archive::is_archive(p));
+            let has_zip = selected.iter().any(|p| archive::is_zip(p));
+            let flip = x > f32::from(window.viewport_size().width) - 500.;
             let items: Vec<AnyElement> = entries
                 .into_iter()
                 .enumerate()
                 .map(|(ii, (label, id))| {
                     if id.is_empty() {
                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                    }
+                    let children: Option<Vec<(&'static str, &'static str)>> = if id == "ctx_new" {
+                        let mut list = vec![("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")];
+                        list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
+                        Some(list)
+                    } else if matches!(id, "ctx_sort" | "ctx_tools") {
+                        theme::context_submenu(id).map(|items| items.to_vec())
+                    } else if theme::context_submenu(id).is_some() {
+                        Some(self.context_children(id, has_archive, has_zip, in_archive))
+                    } else {
+                        None
+                    };
+                    if let Some(children) = children.filter(|children| !children.is_empty()) {
+                        let open = self.open_context_submenu == Some(id);
+                        let flyout: Option<AnyElement> = open.then(|| {
+                            let items: Vec<AnyElement> = children
+                                .into_iter()
+                                .enumerate()
+                                .map(|(si, (label, child_id))| {
+                                    if child_id.is_empty() {
+                                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                                    }
+                                    div()
+                                        .id(("ctxsubitem", ii * 100 + si))
+                                        .px_3()
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover_bg))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.action(child_id, cx)))
+                                        .child(self.menu_label(label, child_id))
+                                        .into_any_element()
+                                })
+                                .collect();
+                            let flyout = div()
+                                .absolute()
+                                .top(px(-5.))
+                                .min_w(px(240.))
+                                .whitespace_nowrap()
+                                .rounded(px(10.))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .p_1()
+                                .bg(t.menu_bg)
+                                .border_1()
+                                .border_color(t.border)
+                                .occlude()
+                                .children(items);
+                            if flip { flyout.right(px(212.)) } else { flyout.left(px(212.)) }.into_any_element()
+                        });
+                        return div()
+                            .id(("ctxitem", ii))
+                            .relative()
+                            .px_3()
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .when(open, |d| d.bg(t.hover_bg))
+                            .hover(|s| s.bg(t.hover_bg))
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && this.open_context_submenu != Some(id) {
+                                    this.open_context_submenu = Some(id);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_context_submenu = if this.open_context_submenu == Some(id) { None } else { Some(id) };
+                                cx.notify();
+                            }))
+                            .child(div().flex_1().child(tx(label)))
+                            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
+                            .children(flyout.map(|f| deferred(f).with_priority(2)))
+                            .into_any_element();
                     }
                     div()
                         .id(("ctxitem", ii))
@@ -284,6 +356,12 @@ impl Render for App {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_bg))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered && this.open_context_submenu.is_some() {
+                                this.open_context_submenu = None;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                         .child(self.menu_label(label, id))
                         .into_any_element()
@@ -310,6 +388,7 @@ impl Render for App {
                         .shadow_lg()
                         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                             this.context_menu = None;
+                            this.open_context_submenu = None;
                             cx.notify();
                         }))
                         .children(items),
@@ -517,7 +596,7 @@ impl Render for App {
                 .justify_center()
                 .child(
                     div()
-                        .w(px(460.))
+                        .w(px(if self.input_mode == InputMode::ZipName { 560. } else { 460. }))
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -649,6 +728,104 @@ impl Render for App {
             let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
                 ui_panel::small_button(&t, id).child(label).on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
             };
+            // 압축 추가 옵션: 형식·나누기·비밀번호. 칸을 누르면 그 칸으로 입력이 옮겨 간다.
+            let compress_options: Option<AnyElement> = (self.input_mode == InputMode::ZipName).then(|| {
+                let chip = |id: &'static str, label: String, on: bool, cx: &mut Context<Self>| {
+                    div()
+                        .id(id)
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(12.))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(t.border)
+                        .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).border_color(t.selected_bg))
+                        .when(!on, |d| d.hover(|s| s.bg(t.hover_bg)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                        .child(label)
+                        .into_any_element()
+                };
+                let field_box = |id: &'static str, label: &'static str, body: AnyElement, active: bool, cx: &mut Context<Self>| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(110.)).flex_none().text_size(px(12.5)).text_color(t.muted).child(tx(label)))
+                        .child(
+                            div()
+                                .id(id)
+                                .flex_1()
+                                .overflow_hidden()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.))
+                                .bg(t.input_bg)
+                                .border_1()
+                                .border_color(if active { t.accent } else { t.border })
+                                .cursor_text()
+                                .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                                .child(body),
+                        )
+                        .into_any_element()
+                };
+                let password_body: AnyElement = if self.compress.field == 1 {
+                    div().child(format!("{}▏", "●".repeat(self.input.text.chars().count()))).into_any_element()
+                } else if self.compress.password.is_empty() {
+                    div().text_color(t.muted).child(tx("비밀번호 없음")).into_any_element()
+                } else {
+                    div().child("●".repeat(self.compress.password.chars().count())).into_any_element()
+                };
+                let mut rows: Vec<AnyElement> = vec![
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(110.)).flex_none().text_size(px(12.5)).text_color(t.muted).child(tx("압축 형식")))
+                        .child(chip("archive_opt_format_zip", "ZIP".into(), self.compress.format == archive::CreateFormat::Zip, cx))
+                        .child(chip("archive_opt_format_7z", "7z".into(), self.compress.format == archive::CreateFormat::SevenZ, cx))
+                        .child(chip("archive_opt_format_tar", "TAR".into(), self.compress.format == archive::CreateFormat::Tar, cx))
+                        .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(110.)).flex_none().text_size(px(12.5)).text_color(t.muted).child(tx("크기별로 나누기")))
+                        .child(chip("archive_opt_split_0", tx("나누지 않음").to_string(), self.compress.split_mb == 0, cx))
+                        .child(chip("archive_opt_split_20", "20MB".into(), self.compress.split_mb == 20, cx))
+                        .child(chip("archive_opt_split_50", "50MB".into(), self.compress.split_mb == 50, cx))
+                        .child(chip("archive_opt_split_100", "100MB".into(), self.compress.split_mb == 100, cx))
+                        .child(chip("archive_opt_split_custom", tx("직접 입력").to_string(), self.compress.split_mb == 999, cx))
+                        .into_any_element(),
+                ];
+                if self.compress.split_mb == 999 {
+                    let body: AnyElement = if self.compress.field == 2 {
+                        input_line(&self.input, &t)
+                    } else if self.compress.custom_mb.is_empty() {
+                        div().text_color(t.muted).child(tx("예: 30")).into_any_element()
+                    } else {
+                        div().child(format!("{} MB", self.compress.custom_mb)).into_any_element()
+                    };
+                    rows.push(field_box("archive_opt_field_custom", "나눌 크기 (MB)", body, self.compress.field == 2, cx));
+                }
+                rows.push(field_box("archive_opt_field_password", "비밀번호", password_body, self.compress.field == 1, cx));
+                rows.push(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(t.muted)
+                        .child(if self.compress.format == archive::CreateFormat::Tar {
+                            tx("TAR은 묶기만 합니다. 압축과 비밀번호는 ZIP·7z에서 됩니다").to_string()
+                        } else if self.compress.split_mb != 0 {
+                            tf!("나누면 이름.{} .001, .002… 조각으로 저장됩니다", self.compress.format.ext())
+                        } else {
+                            tx("비밀번호를 넣으면 AES-256으로 암호화합니다. Tab으로 칸을 옮깁니다").to_string()
+                        })
+                        .into_any_element(),
+                );
+                div().flex().flex_col().gap_2().children(rows).into_any_element()
+            });
             div()
                 .absolute()
                 .top(px(0.))
@@ -683,6 +860,7 @@ impl Render for App {
                                 .gap_1()
                                 .child(
                                     div()
+                                        .id("archive_opt_field_name")
                                         .flex_1()
                                         .overflow_hidden()
                                         .px_2()
@@ -690,15 +868,26 @@ impl Render for App {
                                         .rounded(px(6.))
                                         .bg(t.input_bg)
                                         .border_1()
-                                        .border_color(t.accent)
+                                        .border_color(if self.input_mode == InputMode::ZipName && self.compress.field != 0 { t.border } else { t.accent })
+                                        .cursor_text()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.input_mode == InputMode::ZipName {
+                                                this.action("archive_opt_field_name", cx);
+                                            }
+                                        }))
                                         .child(if self.input_mode == InputMode::Password {
                                             div().child(format!("{}▏", "●".repeat(self.input.text.chars().count()))).into_any_element()
+                                        } else if self.input_mode == InputMode::ZipName && self.compress.field != 0 {
+                                            div().child(self.compress.name.clone()).into_any_element()
                                         } else {
                                             input_line(&self.input, &t)
                                         }),
                                 )
-                                .when(self.input_mode == InputMode::ZipName, |d| d.child(".zip")),
+                                .when(self.input_mode == InputMode::ZipName, |d| {
+                                    d.child(format!(".{}{}", self.compress.format.ext(), if self.compress.split_mb != 0 { ".001" } else { "" }))
+                                }),
                         )
+                        .children(compress_options)
                         .child(
                             div()
                                 .flex()

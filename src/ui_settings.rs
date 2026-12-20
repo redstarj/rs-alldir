@@ -417,7 +417,8 @@ impl App {
                 if id.is_empty() {
                     return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                 }
-                div().px_3().py(px(3.)).rounded(px(6.)).child(tx(label)).into_any_element()
+                let arrow = if theme::context_submenu(id).is_some() { "  ›" } else { "" };
+                div().px_3().py(px(3.)).rounded(px(6.)).child(format!("{}{arrow}", tx(label))).into_any_element()
             })
             .collect();
         let tabs = choices(
@@ -877,7 +878,7 @@ impl App {
             while out.last().is_some_and(|(_, id)| id.is_empty()) {
                 out.pop();
             }
-            return out;
+            return Self::group_context(out);
         }
         let mut last: Option<u8> = None;
         for (label, id) in self.ordered_context_items() {
@@ -899,6 +900,76 @@ impl App {
             }
             last = Some(group);
             out.push((label, id));
+        }
+        Self::group_context(out)
+    }
+
+    /// 묶을 수 있는 항목을 하위 메뉴 부모 하나로 접는다. 묶음에 하나만 남으면 접지 않는다.
+    fn group_context(entries: Vec<(&'static str, &'static str)>) -> Vec<(&'static str, &'static str)> {
+        let mut counts: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+        for (_, id) in &entries {
+            if let Some((_, parent)) = theme::context_parent(id) {
+                *counts.entry(parent).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        for (label, id) in entries {
+            match theme::context_parent(id) {
+                Some((parent_label, parent)) if counts.get(parent).copied().unwrap_or(0) > 1 => {
+                    if !out.iter().any(|(_, shown)| *shown == parent) {
+                        out.push((parent_label, parent));
+                    }
+                }
+                _ => out.push((label, id)),
+            }
+        }
+        // 접으면서 생긴 겹친·맨 앞뒤 구분선을 정리한다.
+        let mut cleaned: Vec<(&'static str, &'static str)> = Vec::new();
+        for entry in out {
+            if entry.1.is_empty() && (cleaned.is_empty() || cleaned.last().is_some_and(|(_, id)| id.is_empty())) {
+                continue;
+            }
+            cleaned.push(entry);
+        }
+        while cleaned.last().is_some_and(|(_, id)| id.is_empty()) {
+            cleaned.pop();
+        }
+        cleaned
+    }
+
+    /// 우클릭 하위 메뉴에 실제로 보일 항목. 감춘 항목과 상황에 맞지 않는 항목은 뺀다.
+    pub(crate) fn context_children(&self, parent: &str, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
+        let Some(children) = theme::context_submenu(parent) else {
+            return Vec::new();
+        };
+        let fits = |id: &str| match id {
+            "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
+            "zip_add" => has_zip && !in_archive,
+            _ => true,
+        };
+        let allowed = |id: &str| {
+            if !fits(id) {
+                return false;
+            }
+            match self.settings.context_profile {
+                4 => theme::SIMPLE_LAYOUT.contains(&id),
+                1..=3 => self.settings.context_custom[self.settings.context_profile - 1].iter().any(|item| item == id),
+                _ => !self.settings.context_hidden.iter().any(|hidden| hidden == id),
+            }
+        };
+        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        for &(label, id) in children {
+            if id.is_empty() {
+                if out.last().is_some_and(|(_, last)| !last.is_empty()) {
+                    out.push(("", ""));
+                }
+            } else if allowed(id) {
+                // 라벨은 카탈로그의 것을 쓴다 (압축 항목 이름이 한곳에서 관리되게).
+                out.push((Self::catalog_item(id).map(|(label, _)| label).unwrap_or(label), id));
+            }
+        }
+        while out.last().is_some_and(|(_, id)| id.is_empty()) {
+            out.pop();
         }
         out
     }

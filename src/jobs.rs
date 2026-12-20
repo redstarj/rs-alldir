@@ -256,10 +256,11 @@ impl App {
         });
     }
 
-    pub(crate) fn zip_create(&mut self, sources: Vec<PathBuf>, dest: PathBuf) {
-        self.run_job(crate::lang::tx("압축하는 중…"), move || match archive::create_zip(&sources, &dest) {
+    pub(crate) fn archive_create(&mut self, sources: Vec<PathBuf>, dest: PathBuf, options: archive::CreateOptions) {
+        self.run_job(crate::lang::tx("압축하는 중…"), move || match archive::create_archive(&sources, &dest, &options) {
+            Ok(parts) if parts.len() > 1 => JobDone::status(tf!("압축 완료: {} ({}개로 나눔)", parts[0].display(), parts.len())),
             Ok(_) => JobDone::status(tf!("압축 완료: {}", dest.display())),
-            Err(e) => JobDone::status(tf!("압축 실패: {e}"; e)),
+            Err(e) => JobDone::failed(tf!("압축 실패: {e}"; e)),
         });
     }
 

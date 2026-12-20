@@ -172,6 +172,25 @@ enum InputMode {
     ExtColor,
 }
 
+/// 압축 추가 옵션 창의 상태. 이름 칸은 `input`이 들고 있고, 칸을 옮길 때 여기에 옮겨 적는다.
+#[derive(Clone)]
+struct CompressState {
+    format: archive::CreateFormat,
+    /// 나눌 크기(MB). 0이면 나누지 않고, 999면 직접 입력한 값을 쓴다.
+    split_mb: u64,
+    custom_mb: String,
+    password: String,
+    name: String,
+    /// 지금 입력 중인 칸: 0 이름, 1 비밀번호, 2 직접 크기.
+    field: usize,
+}
+
+impl Default for CompressState {
+    fn default() -> Self {
+        CompressState { format: archive::CreateFormat::Zip, split_mb: 0, custom_mb: String::new(), password: String::new(), name: String::new(), field: 0 }
+    }
+}
+
 /// 앱 안 끌기가 시작되면 지켜본다. 마우스를 누른 채 커서가 창 밖으로 나가면
 /// Windows 끌어 놓기로 바꿔, 탐색기나 다른 프로그램에 파일을 놓을 수 있게 한다.
 /// 끌기는 자체 메시지 반복을 돌리므로 앱 상태를 빌리지 않은 비동기 작업에서 부른다.
@@ -288,6 +307,10 @@ struct App {
     open_menu: Option<usize>,
     /// 파일 메뉴에서 펼쳐 둔 하위 메뉴 id.
     open_submenu: Option<&'static str>,
+    /// 우클릭 메뉴에서 펼쳐 둔 하위 메뉴 id.
+    open_context_submenu: Option<&'static str>,
+    /// 압축 추가 옵션 창의 선택값.
+    compress: CompressState,
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
     typeahead: (String, std::time::Instant),
     /// 너비를 바꾸는 중인 칸: (칸 번호, 누른 x, 그때 너비).
@@ -795,7 +818,14 @@ impl App {
                 match ev {
                     shell::Event::Rename(_) => self.action("rename", cx),
                     shell::Event::Own { id, .. } => {
-                        match id { 1 => self.action("zip_create", cx), 2 => self.action("zip_extract", cx), 3 => self.action("zip_create_named", cx), _ => {} }
+                        match id {
+                        1 => self.action("zip_create", cx),
+                        2 => self.action("zip_extract", cx),
+                        3 => self.action("zip_create_named", cx),
+                        4 => self.action("archive_create_7z", cx),
+                        5 => self.action("archive_create_tar", cx),
+                        _ => {}
+                    }
                     }
                     shell::Event::Changed => self.refresh_all(),
                     shell::Event::Failed(e) => self.status = e,
@@ -911,6 +941,7 @@ impl App {
     }
 
     fn cancel_input(&mut self) {
+        self.compress.password.clear();
         self.input_mode = InputMode::None;
         self.input.clear();
         self.input_targets.clear();
@@ -1193,6 +1224,30 @@ impl App {
         cx.notify();
     }
 
+    /// 압축 옵션 창에서 지금 칸의 글을 상태에 옮겨 적는다.
+    fn compress_sync_field(&mut self) {
+        match self.compress.field {
+            1 => self.compress.password = self.input.text.clone(),
+            2 => self.compress.custom_mb = self.input.text.clone(),
+            _ => self.compress.name = self.input.text.clone(),
+        }
+    }
+
+    /// 압축 옵션 창의 입력 칸을 바꾼다 (0 이름, 1 비밀번호, 2 직접 크기).
+    fn compress_switch_field(&mut self, field: usize) {
+        if self.input_mode != InputMode::ZipName || self.compress.field == field {
+            return;
+        }
+        self.compress_sync_field();
+        self.compress.field = field;
+        let text = match field {
+            1 => self.compress.password.clone(),
+            2 => self.compress.custom_mb.clone(),
+            _ => self.compress.name.clone(),
+        };
+        self.input.set_selected(text);
+    }
+
     fn start_input(&mut self, mode: InputMode, text: impl Into<String>) {
         let p = &self.panels[self.active];
         let targets = match mode {
@@ -1223,10 +1278,12 @@ impl App {
         self.open_menu = None;
         self.open_submenu = None;
         self.context_menu = None;
+        self.open_context_submenu = None;
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
             && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview")
+            && !id.starts_with("archive_opt_")
             && !id.starts_with("sort_")
             && !id.starts_with("view_")
             && !id.starts_with("panels_")
@@ -1408,18 +1465,46 @@ impl App {
             "find_here" => self.open_search(false),
             "search_window" => self.open_search(true),
             "search_big" => self.open_search_window(cx),
-            "zip_create" | "zip_create_named" => {
+            "zip_create" | "archive_create_7z" | "archive_create_tar" | "zip_create_named" => {
                 let targets = self.panels[a].selected_paths();
                 if targets.is_empty() {
                     self.status = tx("압축할 파일을 선택하세요").into();
                 } else {
                     let name = self.panels[a].zip_default_name();
-                    if id == "zip_create" {
-                        let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{name}.zip"));
-                        self.zip_create(targets, dest);
-                    } else {
-                        self.start_input(InputMode::ZipName, name);
+                    match id {
+                        "zip_create_named" => {
+                            self.compress = CompressState { name: name.clone(), ..Default::default() };
+                            self.start_input(InputMode::ZipName, name);
+                        }
+                        _ => {
+                            let format = match id {
+                                "archive_create_7z" => archive::CreateFormat::SevenZ,
+                                "archive_create_tar" => archive::CreateFormat::Tar,
+                                _ => archive::CreateFormat::Zip,
+                            };
+                            let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{name}.{}", format.ext()));
+                            self.archive_create(targets, dest, archive::CreateOptions { format, ..Default::default() });
+                        }
                     }
+                }
+            }
+            _ if id.starts_with("archive_opt_") => {
+                match id {
+                    "archive_opt_format_zip" => self.compress.format = archive::CreateFormat::Zip,
+                    "archive_opt_format_7z" => self.compress.format = archive::CreateFormat::SevenZ,
+                    "archive_opt_format_tar" => self.compress.format = archive::CreateFormat::Tar,
+                    "archive_opt_split_0" => self.compress.split_mb = 0,
+                    "archive_opt_split_20" => self.compress.split_mb = 20,
+                    "archive_opt_split_50" => self.compress.split_mb = 50,
+                    "archive_opt_split_100" => self.compress.split_mb = 100,
+                    "archive_opt_split_custom" => {
+                        self.compress.split_mb = 999;
+                        self.compress_switch_field(2);
+                    }
+                    "archive_opt_field_name" => self.compress_switch_field(0),
+                    "archive_opt_field_password" => self.compress_switch_field(1),
+                    "archive_opt_field_custom" => self.compress_switch_field(2),
+                    _ => {}
                 }
             }
             "zip_name_ok" | "input_ok" => self.confirm_input(cx),
@@ -1510,8 +1595,10 @@ impl App {
                 let has_archive = paths.iter().any(|p| archive::is_archive(p));
                 if let Some(sh) = &self.shell {
                     sh.menu(paths, false, vec![
-                        shell::OwnItem::new(1, self.menu_label("zip으로 압축", "zip_create")),
-                        shell::OwnItem::new(3, tx("R.S AllDir로 압축하기…")),
+                        shell::OwnItem::new(1, self.menu_label("Zip 파일로 압축", "zip_create")),
+                        shell::OwnItem::new(4, tx("7z 파일로 압축")),
+                        shell::OwnItem::new(5, tx("TAR 파일로 압축")),
+                        shell::OwnItem::new(3, tx("압축 추가 옵션…")),
                         shell::OwnItem::new(2, tx("여기에 압축 풀기 (R.S AllDir)")).enabled(has_archive),
                     ]);
                 } else { self.status = tx("Windows에서만 쓸 수 있습니다").into(); }
@@ -1682,22 +1769,50 @@ impl App {
                 }
             }
             InputMode::ZipName => {
-                if let (Some(first), false) = (targets.first(), text.is_empty()) {
-                    match fs_ops::validate_name(&text) {
-                        Ok(()) => {
-                            let dir = first.parent().map(PathBuf::from).unwrap_or_default();
-                            let dest = fs_ops::unique_dest(&dir, &format!("{text}.zip"));
-                            self.zip_create(targets.clone(), dest);
-                        }
-                        // 창을 닫지 않고 이름을 고치게 둔다.
-                        Err(e) => {
-                            self.status = e;
-                            self.input_targets = targets;
-                            cx.notify();
-                            return;
-                        }
-                    }
+                self.compress_sync_field();
+                let name = self.compress.name.trim().to_string();
+                let problem = if targets.is_empty() || name.is_empty() {
+                    Some(tx("압축 파일 이름을 입력하세요").to_string())
+                } else if let Err(e) = fs_ops::validate_name(&name) {
+                    Some(e)
+                } else if self.compress.format == archive::CreateFormat::Tar && !self.compress.password.is_empty() {
+                    Some(tx("TAR 형식은 비밀번호를 걸 수 없습니다. ZIP이나 7z를 고르세요").to_string())
+                } else if self.compress.split_mb == 999
+                    && self.compress.custom_mb.trim().parse::<u64>().map(|mb| mb == 0).unwrap_or(true)
+                {
+                    Some(tx("나눌 크기는 MB 단위 숫자로 입력하세요 (예: 30)").to_string())
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    // 창을 닫지 않고 고치게 둔다.
+                    self.status = problem;
+                    self.input_targets = targets;
+                    cx.notify();
+                    return;
                 }
+                let first = targets.first().unwrap();
+                let dir = first.parent().map(PathBuf::from).unwrap_or_default();
+                let split_mb = match self.compress.split_mb {
+                    0 => None,
+                    999 => self.compress.custom_mb.trim().parse::<u64>().ok(),
+                    mb => Some(mb),
+                };
+                let file_name = format!("{name}.{}", self.compress.format.ext());
+                let dest = if split_mb.is_some() {
+                    // 조각 이름(.001)이 겹치지 않는 기본 이름을 고른다.
+                    let first_part = fs_ops::unique_dest(&dir, &format!("{file_name}.001"));
+                    let text = first_part.to_string_lossy().into_owned();
+                    PathBuf::from(text.strip_suffix(".001").unwrap_or(&text).to_string())
+                } else {
+                    fs_ops::unique_dest(&dir, &file_name)
+                };
+                let options = archive::CreateOptions {
+                    format: self.compress.format,
+                    password: (!self.compress.password.is_empty()).then(|| self.compress.password.clone()),
+                    split_bytes: split_mb.map(|mb| mb * 1024 * 1024),
+                };
+                self.archive_create(targets.clone(), dest, options);
             }
             InputMode::Path => {
                 let path = fs_ops::native(std::path::Path::new(&text));
@@ -1816,6 +1931,16 @@ impl App {
                 "tab" if self.search_open => {
                     self.search_all = !self.search_all;
                     self.run_search(cx);
+                }
+                "tab" if self.input_mode == InputMode::ZipName => {
+                    let next = if self.compress.split_mb == 999 {
+                        (self.compress.field + 1) % 3
+                    } else if self.compress.field == 0 {
+                        1
+                    } else {
+                        0
+                    };
+                    self.compress_switch_field(next);
                 }
                 "enter" => self.confirm_input(cx),
                 "escape" => {
@@ -2813,6 +2938,8 @@ fn main() {
                         weak: None,
                         open_menu: None,
                         open_submenu: None,
+                        open_context_submenu: None,
+                        compress: CompressState::default(),
                         typeahead: (String::new(), std::time::Instant::now()),
                         band: None,
                         resizing: None,

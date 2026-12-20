@@ -786,6 +786,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                         this.cancel_input();
                         this.open_menu = None;
                         this.context_blank = true;
+                        this.open_context_submenu = None;
                         this.context_menu = Some((f32::from(event.position.x), f32::from(event.position.y)));
                         cx.notify();
                     }),
@@ -1133,6 +1134,7 @@ impl App {
                         }
                         this.panels[idx].cursor = Some(i);
                         this.context_blank = false;
+                        this.open_context_submenu = None;
                         this.context_menu = Some((f32::from(event.position.x), f32::from(event.position.y)));
                         cx.notify();
                     }),

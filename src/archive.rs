@@ -1009,9 +1009,307 @@ pub fn new_folder_in_zip(zip_path: &Path, inner_dir: &str, name: &str) -> Result
     })
 }
 
+
+/// 만들 압축 형식. TAR은 묶기만 하고 압축·암호가 없다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CreateFormat {
+    Zip,
+    SevenZ,
+    Tar,
+}
+
+impl CreateFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            CreateFormat::Zip => "zip",
+            CreateFormat::SevenZ => "7z",
+            CreateFormat::Tar => "tar",
+        }
+    }
+}
+
+/// 압축 만들기 옵션. `split_bytes`가 있으면 결과를 `이름.zip.001`, `.002`…로 나눈다.
+#[derive(Clone, Debug)]
+pub struct CreateOptions {
+    pub format: CreateFormat,
+    pub password: Option<String>,
+    pub split_bytes: Option<u64>,
+}
+
+impl Default for CreateOptions {
+    fn default() -> Self {
+        CreateOptions { format: CreateFormat::Zip, password: None, split_bytes: None }
+    }
+}
+
+struct SourceEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+    size: u64,
+    modified: u64,
+}
+
+fn collect_sources(sources: &[PathBuf], skip: &Path) -> Result<Vec<SourceEntry>, String> {
+    fn walk(path: &Path, base: &Path, skip: &Path, out: &mut Vec<SourceEntry>) -> Result<(), String> {
+        let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Ok(());
+        }
+        if std::fs::canonicalize(path).map(|p| p == skip).unwrap_or(false) {
+            return Ok(());
+        }
+        let rel = path.strip_prefix(base).map_err(|e| e.to_string())?;
+        let name = rel.to_string_lossy().replace('\\', "/");
+        if name.is_empty() {
+            return Ok(());
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if meta.is_dir() {
+            out.push(SourceEntry { path: path.to_path_buf(), name, is_dir: true, size: 0, modified });
+            let mut children: Vec<PathBuf> = std::fs::read_dir(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map(|e| e.map(|e| e.path()).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?;
+            children.sort();
+            for child in children {
+                walk(&child, base, skip, out)?;
+            }
+        } else if meta.is_file() {
+            out.push(SourceEntry { path: path.to_path_buf(), name, is_dir: false, size: meta.len(), modified });
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for source in sources {
+        let base = source.parent().unwrap_or_else(|| Path::new(""));
+        walk(source, base, skip, &mut out)?;
+    }
+    if out.is_empty() {
+        return Err(crate::lang::tx("압축할 파일이 없습니다").to_string());
+    }
+    Ok(out)
+}
+
+fn write_zip_entries(file: File, entries: &[SourceEntry], password: Option<&str>) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new(file);
+    for entry in entries {
+        if entry.is_dir {
+            let options = zip::write::SimpleFileOptions::default().large_file(true);
+            zip.add_directory(&entry.name, options).map_err(|e| e.to_string())?;
+        } else if let Some(pw) = password {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(true)
+                .with_aes_encryption(zip::AesMode::Aes256, pw);
+            zip.start_file(&entry.name, options).map_err(|e| e.to_string())?;
+            let mut input = File::open(&entry.path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut input, &mut zip).map_err(|e| e.to_string())?;
+        } else {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(true);
+            zip.start_file(&entry.name, options).map_err(|e| e.to_string())?;
+            let mut input = File::open(&entry.path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut input, &mut zip).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn write_7z_entries(file: File, entries: &[SourceEntry], password: Option<&str>) -> Result<(), String> {
+    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+    let mut writer = ArchiveWriter::new(file).map_err(|e| e.to_string())?;
+    if let Some(pw) = password {
+        writer.set_content_methods(vec![AesEncoderOptions::new(pw.into()).into(), Lzma2Options::default().into()]);
+        writer.set_encrypt_header(true);
+    }
+    for entry in entries {
+        if entry.is_dir {
+            writer
+                .push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(&entry.name), None)
+                .map_err(|e| e.to_string())?;
+        } else {
+            let input = File::open(&entry.path).map_err(|e| e.to_string())?;
+            writer
+                .push_archive_entry(ArchiveEntry::new_file(&entry.name), Some(input))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// ustar 헤더 한 칸을 8진수 글자로 채운다.
+fn tar_octal(field: &mut [u8], value: u64) {
+    let text = format!("{:0width$o}", value, width = field.len() - 1);
+    let bytes = text.as_bytes();
+    let width = field.len() - 1;
+    let start = width - bytes.len().min(width);
+    field[start..width].copy_from_slice(&bytes[bytes.len().saturating_sub(width)..]);
+}
+
+fn write_tar_entries(mut file: File, entries: &[SourceEntry]) -> Result<(), String> {
+    for entry in entries {
+        let name = if entry.is_dir { format!("{}/", entry.name.trim_end_matches('/')) } else { entry.name.clone() };
+        // ustar는 이름 100자 + 접두사 155자까지. 넘으면 pax 확장 헤더로 긴 이름을 적는다.
+        if name.len() > 100 {
+            let pax = format!("{} path={}\n", name.len() + 14, name);
+            // 길이 숫자의 자릿수가 바뀌면 전체 길이를 다시 맞춘다.
+            let mut record = pax;
+            loop {
+                let total = record.len();
+                let fixed = format!("{total} path={name}\n");
+                if fixed.len() == total {
+                    record = fixed;
+                    break;
+                }
+                record = fixed;
+            }
+            write_tar_header(&mut file, "PaxHeaders.0/rs-alldir", record.len() as u64, 0, b'x')?;
+            file.write_all(record.as_bytes()).map_err(|e| e.to_string())?;
+            pad_tar(&mut file, record.len() as u64)?;
+        }
+        let short: String = name.chars().take_while(|_| true).collect();
+        let header_name = if short.len() > 100 { &short[short.len() - 100..] } else { &short };
+        // 바이트 경계가 아닌 곳에서 자르면 깨지므로 글자 단위로 줄인다.
+        let mut header_name = header_name.to_string();
+        while header_name.len() > 100 {
+            header_name.remove(0);
+        }
+        write_tar_header(&mut file, &header_name, if entry.is_dir { 0 } else { entry.size }, entry.modified, if entry.is_dir { b'5' } else { b'0' })?;
+        if !entry.is_dir {
+            let mut input = File::open(&entry.path).map_err(|e| e.to_string())?;
+            let copied = std::io::copy(&mut input, &mut file).map_err(|e| e.to_string())?;
+            if copied != entry.size {
+                return Err(tf!("압축하는 동안 파일이 바뀌었습니다: {}", entry.path.display()));
+            }
+            pad_tar(&mut file, entry.size)?;
+        }
+    }
+    file.write_all(&[0u8; 1024]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn pad_tar(file: &mut File, size: u64) -> Result<(), String> {
+    let pad = (512 - (size % 512)) % 512;
+    if pad > 0 {
+        file.write_all(&vec![0u8; pad as usize]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_tar_header(file: &mut File, name: &str, size: u64, modified: u64, kind: u8) -> Result<(), String> {
+    let mut header = [0u8; 512];
+    let name_bytes = name.as_bytes();
+    header[..name_bytes.len().min(100)].copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
+    tar_octal(&mut header[100..108], 0o644);
+    tar_octal(&mut header[108..116], 0);
+    tar_octal(&mut header[116..124], 0);
+    tar_octal(&mut header[124..136], size);
+    tar_octal(&mut header[136..148], modified);
+    header[148..156].fill(b' ');
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let checksum: u32 = header.iter().map(|b| *b as u32).sum();
+    let text = format!("{checksum:06o}\0 ");
+    header[148..156].copy_from_slice(text.as_bytes());
+    file.write_all(&header).map_err(|e| e.to_string())
+}
+
+fn split_file(source: &Path, dest: &Path, split_bytes: u64) -> Result<Vec<PathBuf>, String> {
+    let mut input = File::open(source).map_err(|e| e.to_string())?;
+    let mut parts = Vec::new();
+    let mut index = 1usize;
+    loop {
+        let part = PathBuf::from(format!("{}.{index:03}", dest.display()));
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut std::io::Read::by_ref(&mut input).take(split_bytes), &mut output).map_err(|e| e.to_string())?;
+        if copied == 0 && !parts.is_empty() {
+            drop(output);
+            let _ = std::fs::remove_file(&part);
+            break;
+        }
+        parts.push(part);
+        index += 1;
+        if copied < split_bytes {
+            break;
+        }
+    }
+    Ok(parts)
+}
+
+/// 고른 파일·폴더를 옵션대로 압축한다. 나눈 경우 조각 경로들을 돌려준다.
+/// 이미 있는 파일은 덮어쓰지 않고, 실패하면 만들다 만 것을 지운다.
+pub fn create_archive(sources: &[PathBuf], dest: &Path, options: &CreateOptions) -> Result<Vec<PathBuf>, String> {
+    if sources.is_empty() {
+        return Err(crate::lang::tx("압축할 파일이 없습니다").to_string());
+    }
+    if options.format == CreateFormat::Tar && options.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        return Err(crate::lang::tx("TAR 형식은 비밀번호를 걸 수 없습니다. ZIP이나 7z를 고르세요").to_string());
+    }
+    if options.split_bytes == Some(0) {
+        return Err(crate::lang::tx("나눌 크기는 0보다 커야 합니다").to_string());
+    }
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    // 나누면 임시 파일에 먼저 만들고 조각으로 자른다. 조각이 이미 있으면 시작 전에 알린다.
+    let work = if options.split_bytes.is_some() {
+        let first = PathBuf::from(format!("{}.001", dest.display()));
+        if first.exists() {
+            return Err(tf!("같은 이름이 이미 있습니다: {}", first.display()));
+        }
+        crate::fs_ops::unique_dest(parent, ".rsalldir-archive.tmp")
+    } else {
+        dest.to_path_buf()
+    };
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&work).map_err(|e| tf!("압축 파일을 만들 수 없습니다: {e}"; e))?;
+    let work_abs = std::fs::canonicalize(&work).unwrap_or_else(|_| work.clone());
+    let written = (|| -> Result<Vec<PathBuf>, String> {
+        let entries = collect_sources(sources, &work_abs)?;
+        let password = options.password.as_deref().filter(|p| !p.is_empty());
+        match options.format {
+            CreateFormat::Zip => write_zip_entries(file, &entries, password)?,
+            CreateFormat::SevenZ => write_7z_entries(file, &entries, password)?,
+            CreateFormat::Tar => write_tar_entries(file, &entries)?,
+        }
+        match options.split_bytes {
+            Some(split) => split_file(&work, dest, split),
+            None => Ok(vec![dest.to_path_buf()]),
+        }
+    })();
+    if options.split_bytes.is_some() {
+        let _ = std::fs::remove_file(&work);
+    }
+    match written {
+        Ok(parts) => Ok(parts),
+        Err(e) => {
+            if options.split_bytes.is_none() {
+                let _ = std::fs::remove_file(dest);
+            } else {
+                for index in 1..1000 {
+                    let part = PathBuf::from(format!("{}.{index:03}", dest.display()));
+                    if std::fs::remove_file(&part).is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(tf!("압축하지 못했습니다: {e}"; e))
+        }
+    }
+}
+
 /// 고른 파일·폴더를 `dest` zip 하나로 묶는다. 폴더는 재귀로 넣고,
 /// 항목 이름은 각 원본의 부모 폴더 기준 상대 경로다. 링크는 따라가지 않는다.
 /// 이미 있는 `dest`는 덮어쓰지 않고, 실패하면 만들다 만 zip을 지운다.
+#[cfg(test)]
 pub fn create_zip(sources: &[PathBuf], dest: &Path) -> Result<(), String> {
     if sources.is_empty() {
         return Err(crate::lang::tx("압축할 파일이 없습니다").to_string());
@@ -1044,6 +1342,7 @@ pub fn create_zip(sources: &[PathBuf], dest: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 fn add_path(
     zip: &mut zip::ZipWriter<File>,
     path: &Path,
@@ -1172,6 +1471,47 @@ mod tests {
         assert!(is_archive(Path::new("a.7z")) && is_sevenz(Path::new("book.CB7")));
         assert!(!is_archive(Path::new("a.rar")));
         assert!(!is_archive(Path::new("a")));
+    }
+
+
+    #[test]
+    fn creating_7z_tar_password_and_split_archives() {
+        let d = temp_dir("create_options");
+        std::fs::create_dir_all(d.join("폴더")).unwrap();
+        std::fs::write(d.join("폴더").join("a.txt"), (0..3000).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>()).unwrap();
+        std::fs::write(d.join("b.txt"), "hello").unwrap();
+        let sources = vec![d.join("폴더"), d.join("b.txt")];
+
+        let seven = d.join("pack.7z");
+        let opts = CreateOptions { format: CreateFormat::SevenZ, password: Some("pw1234".into()), split_bytes: None };
+        assert_eq!(create_archive(&sources, &seven, &opts).unwrap(), vec![seven.clone()]);
+        assert!(needs_password(&seven));
+        assert_eq!(read_pw(&seven, "폴더/a.txt", 4000, Some("pw1234")).unwrap().len(), 3000);
+        assert!(read_pw(&seven, "b.txt", 100, Some("틀림")).is_err());
+
+        let zip = d.join("pack.zip");
+        let opts = CreateOptions { format: CreateFormat::Zip, password: Some("pw1234".into()), split_bytes: Some(700) };
+        let parts = create_archive(&sources, &zip, &opts).unwrap();
+        assert!(parts.len() > 1, "{parts:?}");
+        assert!(parts.iter().all(|part| std::fs::metadata(part).unwrap().len() <= 700));
+        assert!(!zip.exists());
+        let joined = d.join("joined.zip");
+        let mut out = File::create(&joined).unwrap();
+        for part in &parts {
+            out.write_all(&std::fs::read(part).unwrap()).unwrap();
+        }
+        drop(out);
+        assert_eq!(read_pw(&joined, "b.txt", 100, Some("pw1234")).unwrap(), b"hello");
+
+        let tar = d.join("pack.tar");
+        let opts = CreateOptions { format: CreateFormat::Tar, password: None, split_bytes: None };
+        create_archive(&sources, &tar, &opts).unwrap();
+        let bytes = std::fs::read(&tar).unwrap();
+        assert_eq!(bytes.len() % 512, 0);
+        assert_eq!(&bytes[257..262], b"ustar");
+        assert!(bytes.windows(5).any(|w| w == b"hello"));
+        let opts = CreateOptions { format: CreateFormat::Tar, password: Some("pw".into()), split_bytes: None };
+        assert!(create_archive(&sources, &d.join("no.tar"), &opts).is_err());
     }
 
     #[test]
