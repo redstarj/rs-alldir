@@ -31,21 +31,44 @@ pub fn is_drive(path: &Path) -> bool {
     path.parent().is_none() && path.is_absolute()
 }
 
+/// 내 PC에 보이는 알려진 폴더: (표시 이름, 계정 폴더 아래 실제 이름).
+const KNOWN_FOLDERS: &[(&str, &str)] = &[
+    ("문서", "Documents"),
+    ("다운로드", "Downloads"),
+    ("동영상", "Videos"),
+    ("바탕 화면", "Desktop"),
+    ("사진", "Pictures"),
+    ("음악", "Music"),
+];
+
+/// 계정 폴더 바로 아래의 알려진 폴더인지. 여기서 위로 가면 계정 폴더가 아니라
+/// 내 PC로 돌아간다(내 PC에서 들어온 자리로).
+pub fn is_known_folder(path: &Path) -> bool {
+    let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+    is_known_folder_in(path, &home)
+}
+
+fn is_known_folder_in(path: &Path, home: &Path) -> bool {
+    if home.as_os_str().is_empty() {
+        return false;
+    }
+    // 윈도우 경로는 대소문자와 끝 구분자를 가리지 않는다.
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let Some(parent) = path.parent() else { return false };
+    norm(parent) == norm(home)
+        && path
+            .file_name()
+            .is_some_and(|name| KNOWN_FOLDERS.iter().any(|(_, dir)| name.to_string_lossy().eq_ignore_ascii_case(dir)))
+}
+
 /// 알려진 폴더, 드라이브 순서. 각 항목의 이름은 전체 경로라 `내 PC` 경로에 붙여도 그 경로가 된다.
 pub fn items() -> Vec<(PathBuf, Item)> {
     let mut out = Vec::new();
     let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    for (label, dir) in [
-        (tx("문서"), "Documents"),
-        (tx("다운로드"), "Downloads"),
-        (tx("동영상"), "Videos"),
-        (tx("바탕 화면"), "Desktop"),
-        (tx("사진"), "Pictures"),
-        (tx("음악"), "Music"),
-    ] {
+    for (label, dir) in KNOWN_FOLDERS {
         let path = home.join(dir);
         if path.is_dir() {
-            out.push((path, Item { label: label.into(), kind: tx("시스템 폴더").into(), total: 0, free: 0, group: 0 }));
+            out.push((path, Item { label: tx(label).into(), kind: tx("시스템 폴더").into(), total: 0, free: 0, group: 0 }));
         }
     }
     out.extend(drives());
@@ -238,6 +261,23 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(path().join(drive), PathBuf::from("C:\\"));
         assert!(is_drive(drive) || !cfg!(windows));
+    }
+
+    #[test]
+    fn known_folders_are_only_the_ones_under_home() {
+        let home = PathBuf::from("home").join("kim");
+        for (_, dir) in KNOWN_FOLDERS {
+            assert!(is_known_folder_in(&home.join(dir), &home), "{dir}");
+        }
+        // 대소문자가 달라도 같은 폴더다.
+        assert!(is_known_folder_in(&home.join("documents"), &home));
+        // 하위 폴더·계정 폴더 자체·다른 곳의 같은 이름은 아니다.
+        assert!(!is_known_folder_in(&home.join("Documents").join("sub"), &home));
+        assert!(!is_known_folder_in(&home, &home));
+        assert!(!is_known_folder_in(&PathBuf::from("elsewhere").join("Documents"), &home));
+        assert!(!is_known_folder_in(&home.join("AppData"), &home));
+        // 계정 폴더를 모르면 상대 경로를 알려진 폴더로 보지 않는다.
+        assert!(!is_known_folder_in(Path::new("Documents"), Path::new("")));
     }
 
     #[cfg(windows)]

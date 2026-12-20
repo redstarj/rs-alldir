@@ -411,7 +411,7 @@ impl App {
         let Some(ws) = self.settings.workspaces.get(index).and_then(|text| tools::workspace_decode(text)) else {
             return;
         };
-        let count = ws.panels.len().clamp(1, 8);
+        let count = ws.panels.len().clamp(1, crate::settings::MAX_PANELS);
         self.set_panel_count(count);
         let (h, s) = (self.show_hidden(), self.sort());
         for (i, (current, tabs)) in ws.panels.into_iter().take(count).enumerate() {

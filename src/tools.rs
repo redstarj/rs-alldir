@@ -333,11 +333,6 @@ pub fn find_duplicates_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBoo
 }
 
 /// 폴더 아래 파일 (경로, 크기). 심링크는 따라가지 않고, 너무 많으면 거기서 멈춘다.
-#[cfg(test)]
-fn walk_files(root: &Path) -> Vec<(PathBuf, u64)> {
-    walk_files_cancel(root, &std::sync::atomic::AtomicBool::new(false)).unwrap_or_default()
-}
-
 fn walk_files_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<Vec<(PathBuf, u64)>> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];

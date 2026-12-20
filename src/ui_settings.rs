@@ -88,7 +88,7 @@ fn layout_choices(t: &Theme, s: &settings::Settings, cx: &mut Context<App>) -> A
     let mut row = div().flex().flex_row().justify_end().gap_2();
     for (value, label) in [("grid", tx("격자")), ("row", tx("가로 나열")), ("column", tx("세로 나열"))] {
         let selected = settings::panel_layout_of(&s.panel_layout) == value;
-        let count = s.panel_count.clamp(1, 8);
+        let count = s.panel_count.clamp(1, settings::MAX_PANELS);
         let cols = settings::layout_columns(value, count);
         let rows = settings::layout_rows(value, count);
         let cells = settings::layout_cells(value, count);
@@ -410,26 +410,32 @@ impl App {
             .into_any_element()
     }
 
-    /// 바로 가기 메뉴 설정의 오른쪽: 지금 설정대로 우클릭하면 나올 메뉴를 실제와 같은 모양으로 보여 준다.
-    fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 바로 가기 메뉴 설정의 오른쪽: 지금 설정대로 파일을 우클릭하면 나올 메뉴를 실제와 같은 모양으로 보여 준다.
+    /// 압축 파일을 골라도 맨 위 구성은 같고 압축 하위 메뉴 안쪽만 달라지므로, 따로 탭을 두지 않는다.
+    fn context_preview(&self, _cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
-        let archive = self.ctx_scene == 1;
-        let items: Vec<AnyElement> = self
-            .context_entries(true, archive, archive, false)
+        // 그룹은 자식까지 들여 써서 보여 준다. 실제로는 옆으로 펼쳐진다.
+        let mut rows: Vec<(String, String, bool)> = Vec::new();
+        for (label, id) in self.context_entries(true, false, false, false) {
+            let is_group = id.starts_with(crate::context_groups::GROUP_ID_PREFIX);
+            rows.push((label, id.clone(), false));
+            if is_group {
+                for (child_label, child_id) in self.context_children(&id, true, false, false, false) {
+                    rows.push((child_label, child_id, true));
+                }
+            }
+        }
+        let items: Vec<AnyElement> = rows
             .into_iter()
-            .map(|(label, id)| {
+            .map(|(label, id, child)| {
                 if id.is_empty() {
                     return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                 }
-                let arrow = if theme::context_submenu(id).is_some() { "  ›" } else { "" };
-                div().px_3().py(px(3.)).rounded(px(6.)).child(format!("{}{arrow}", tx(label))).into_any_element()
+                let arrow = if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) { "  ›" } else { "" };
+                let indent = if child { "　　" } else { "" };
+                div().px_3().py(px(3.)).rounded(px(6.)).child(format!("{indent}{}{arrow}", self.menu_label(&label, &id))).into_any_element()
             })
             .collect();
-        let tabs = choices(
-            t,
-            [(0, tx("파일")), (1, tx("압축 파일"))].map(|(n, label)| (label.to_string(), self.ctx_scene == n, format!("ctx_scene:{n}"))).to_vec(),
-            cx,
-        );
         div()
             .w(px(300.))
             .flex_shrink_0()
@@ -437,8 +443,7 @@ impl App {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("우클릭하면 이렇게 나옵니다")))
-            .child(tabs)
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 파일을 우클릭했을 때")))
             .child(
                 div()
                     .id("ctxpreview")
@@ -551,7 +556,7 @@ impl App {
                 ]
             }
             3 => {
-                let panels = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| pick(&format!(" {n} "), s.panel_count == n, format!("panels={n}")));
+                let panels = [1, 2, 3, 4].map(|n| pick(&format!(" {n} "), s.panel_count == n, format!("panels={n}")));
                 let side = if s.preview { s.preview_side.as_str() } else { "off" };
                 let sides = [("off", tx("끔")), ("bottom", tx("아래")), ("right", tx("오른쪽"))]
                     .map(|(value, label)| pick(label, side == value, format!("side={value}")));
@@ -677,12 +682,43 @@ impl App {
                 let n = s.context_profile;
                 let list = &s.context_custom[n - 1];
                 let profiles = self.context_profile_choices(cx);
+                let target = self.context_group_target.filter(|at| list.get(*at).is_some_and(|t| crate::context_groups::is_group_start(t)));
                 let mut items: Vec<Item> = vec![
                     plain(profiles),
                     note(&t, tx("▲▼로 순서를 바꾸고 ✕로 뺍니다. ─ 단추는 그 아래에 구분선을 넣습니다. 오른쪽이 우클릭했을 때 실제로 나오는 모양입니다.")),
+                    note(&t, tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹에서 \"여기에 추가\"를 고른 뒤 아래 항목을 추가하면 그룹 안에 들어갑니다. 항목의 ▲▼로 그룹 경계를 넘어 넣고 뺄 수도 있습니다.")),
+                    row(&t, tx("새 하위메뉴 그룹"), tx("이름을 정해 그룹을 만들고 원하는 항목을 넣습니다"), button(&t, tx("그룹 추가"), "cx_group_new", cx)),
                 ];
                 for (i, id) in list.iter().enumerate() {
-                    let title = if id == "-" { format!("────  {}", tx("구분선")) } else { Self::catalog_item(id).map_or(id.clone(), |(label, _)| tx(label).to_string()) };
+                    if let Some(name) = crate::context_groups::group_name(id) {
+                        let chosen = target == Some(i);
+                        items.push(row(
+                            &t,
+                            format!("▸ {}  ({})", name, tx("하위메뉴 그룹")),
+                            if chosen { tx("아래에서 추가하는 항목이 이 그룹에 들어갑니다") } else { "" },
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(button(&t, if chosen { tx("추가 대상") } else { tx("여기에 추가") }, &format!("cx_group_target:{i}"), cx))
+                                .child(button(&t, tx("이름 변경"), &format!("cx_group_rename:{i}"), cx))
+                                .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
+                                .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
+                                .child(button(&t, tx("그룹 풀기"), &format!("cx_group_unwrap:{i}"), cx))
+                                .into_any_element(),
+                        ));
+                        continue;
+                    }
+                    if crate::context_groups::is_group_end(id) {
+                        continue;
+                    }
+                    let inside = crate::context_groups::inside_group(list, i);
+                    let title = if id == "-" {
+                        format!("{}────  {}", if inside { "　　" } else { "" }, tx("구분선"))
+                    } else {
+                        format!("{}{}", if inside { "　　" } else { "" }, Self::catalog_item(id).map_or(id.clone(), |(label, _)| tx(label).to_string()))
+                    };
                     items.push(row(
                         &t,
                         title,
@@ -692,6 +728,7 @@ impl App {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .when(inside, |d| d.child(button(&t, tx("밖으로"), &format!("cx_out:{i}"), cx)))
                             .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
                             .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
                             .when(id != "-", |d| d.child(button(&t, "─", &format!("cx_sep:{i}"), cx)))
@@ -700,6 +737,10 @@ impl App {
                     ));
                 }
                 let mut addable: Vec<Item> = Vec::new();
+                if let Some(at) = target {
+                    let name = crate::context_groups::group_name(&list[at]).unwrap_or_default().to_string();
+                    addable.push(note(&t, tf!("추가하는 항목은 \"{}\" 그룹에 들어갑니다", name)));
+                }
                 for (label, id) in Self::catalog().filter(|(_, id)| !list.iter().any(|x| x == id)) {
                     addable.push(row(&t, tx(label), "", button(&t, tx("추가"), &format!("cx_add:{id}"), cx)));
                 }
@@ -855,8 +896,8 @@ impl App {
 
     /// 파일을 우클릭했을 때 실제로 나오는 줄. 감춘 항목과 상황에 맞지 않는 항목을 빼고,
     /// 묶음이 바뀌는 곳에 구분선(빈 글)을 넣는다. 설정의 미리보기도 같은 함수를 쓴다.
-    pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
-        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    pub(crate) fn context_entries(&self, has_file: bool, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
         let fits = |id: &str| match id {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
             "zip_add" => has_zip && !in_archive,
@@ -865,71 +906,74 @@ impl App {
         };
         if (1..=4).contains(&self.settings.context_profile) {
             // 커스텀·추천: 늘어놓은 그대로. 구분선은 앞뒤·겹침만 정리한다.
+            // 사용자가 만든 그룹은 부모 항목 하나로 접고, 자식은 context_children가 준다.
+            // 그룹이 있으면 기본 묶음(압축 등)으로 또 접지 않는다. 사용자가 정한 모양 그대로다.
             let list: Vec<String> = if self.settings.context_profile == 4 {
                 theme::SIMPLE_LAYOUT.iter().map(|s| s.to_string()).collect()
             } else {
                 self.settings.context_custom[self.settings.context_profile - 1].clone()
             };
-            for id in &list {
-                if id == "-" {
+            let grouped = crate::context_groups::has_group(&list);
+            let mut inside = false;
+            // 손으로 고친 설정에 같은 항목이 두 번 있어도 메뉴에는 한 번만 보인다.
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for (i, id) in list.iter().enumerate() {
+                if let Some(name) = crate::context_groups::group_name(id) {
+                    if !inside {
+                        // 상황에 맞는 자식이 하나도 없으면 빈 그룹을 보이지 않는다.
+                        let any = crate::context_groups::children(&list, i)
+                            .iter()
+                            .any(|child| child != "-" && Self::catalog_item(child).is_some_and(|(_, cid)| fits(cid)));
+                        if any {
+                            out.push((name.to_string(), format!("{}{i}", crate::context_groups::GROUP_ID_PREFIX)));
+                        }
+                    }
+                    inside = true;
+                } else if crate::context_groups::is_group_end(id) {
+                    inside = false;
+                } else if inside {
+                    continue;
+                } else if id == "-" {
                     if out.last().is_some_and(|(_, last)| !last.is_empty()) {
-                        out.push(("", ""));
+                        out.push((String::new(), String::new()));
                     }
                 } else if let Some((label, id)) = Self::catalog_item(id).filter(|(_, id)| fits(id)) {
-                    out.push((label, id));
+                    if seen.insert(id.to_string()) {
+                        out.push((label.to_string(), id.to_string()));
+                    }
                 }
             }
             while out.last().is_some_and(|(_, id)| id.is_empty()) {
                 out.pop();
             }
-            return Self::group_context(out);
+            // 다 지운 커스텀이라도 빈 메뉴가 뜨지 않게 Windows 메뉴는 남긴다.
+            if out.is_empty() {
+                out.push(("Windows 메뉴 더 보기".into(), "shell_menu".into()));
+            }
+            return if grouped { Self::clean_separators(out) } else { Self::group_context(out) };
         }
         let mut last: Option<u8> = None;
         for (label, id) in self.ordered_context_items() {
             if self.settings.context_hidden.iter().any(|h| h == id) {
                 continue;
             }
-            let fits = match id {
-                "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
-                "zip_add" => has_zip && !in_archive,
-                "edit" => has_file && !in_archive,
-                _ => true,
-            };
-            if !fits {
+            if !fits(id) {
                 continue;
             }
             let group = theme::context_group(id);
             if last.is_some_and(|g| g != group) {
-                out.push(("", ""));
+                out.push((String::new(), String::new()));
             }
             last = Some(group);
-            out.push((label, id));
+            out.push((label.to_string(), id.to_string()));
         }
         Self::group_context(out)
     }
 
-    /// 묶을 수 있는 항목을 하위 메뉴 부모 하나로 접는다. 묶음에 하나만 남으면 접지 않는다.
-    fn group_context(entries: Vec<(&'static str, &'static str)>) -> Vec<(&'static str, &'static str)> {
-        let mut counts: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
-        for (_, id) in &entries {
-            if let Some((_, parent)) = theme::context_parent(id) {
-                *counts.entry(parent).or_default() += 1;
-            }
-        }
-        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-        for (label, id) in entries {
-            match theme::context_parent(id) {
-                Some((parent_label, parent)) if counts.get(parent).copied().unwrap_or(0) > 1 => {
-                    if !out.iter().any(|(_, shown)| *shown == parent) {
-                        out.push((parent_label, parent));
-                    }
-                }
-                _ => out.push((label, id)),
-            }
-        }
-        // 접으면서 생긴 겹친·맨 앞뒤 구분선을 정리한다.
-        let mut cleaned: Vec<(&'static str, &'static str)> = Vec::new();
-        for entry in out {
+    /// 겹친·맨 앞뒤 구분선을 정리한다.
+    fn clean_separators(entries: Vec<(String, String)>) -> Vec<(String, String)> {
+        let mut cleaned: Vec<(String, String)> = Vec::new();
+        for entry in entries {
             if entry.1.is_empty() && (cleaned.is_empty() || cleaned.last().is_some_and(|(_, id)| id.is_empty())) {
                 continue;
             }
@@ -941,15 +985,66 @@ impl App {
         cleaned
     }
 
+    /// 묶을 수 있는 항목을 하위 메뉴 부모 하나로 접는다. 묶음에 하나만 남으면 접지 않는다.
+    fn group_context(entries: Vec<(String, String)>) -> Vec<(String, String)> {
+        let mut counts: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
+        for (_, id) in &entries {
+            if let Some((_, parent)) = theme::context_parent(id) {
+                *counts.entry(parent).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (label, id) in entries {
+            match theme::context_parent(&id) {
+                Some((parent_label, parent)) if counts.get(parent).copied().unwrap_or(0) > 1 => {
+                    if !out.iter().any(|(_, shown)| shown == parent) {
+                        out.push((parent_label.to_string(), parent.to_string()));
+                    }
+                }
+                _ => out.push((label, id)),
+            }
+        }
+        Self::clean_separators(out)
+    }
+
     /// 우클릭 하위 메뉴에 실제로 보일 항목. 감춘 항목과 상황에 맞지 않는 항목은 뺀다.
-    pub(crate) fn context_children(&self, parent: &str, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(&'static str, &'static str)> {
-        let Some(children) = theme::context_submenu(parent) else {
-            return Vec::new();
-        };
+    pub(crate) fn context_children(&self, parent: &str, has_file: bool, has_archive: bool, has_zip: bool, in_archive: bool) -> Vec<(String, String)> {
         let fits = |id: &str| match id {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
             "zip_add" => has_zip && !in_archive,
+            "edit" => has_file && !in_archive,
             _ => true,
+        };
+        // 사용자가 만든 그룹: 목록에서 그 그룹의 자식을 그대로 준다.
+        if let Some(at) = parent
+            .strip_prefix(crate::context_groups::GROUP_ID_PREFIX)
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let n = self.settings.context_profile;
+            if !(1..=3).contains(&n) {
+                return Vec::new();
+            }
+            let list = &self.settings.context_custom[n - 1];
+            if !list.get(at).is_some_and(|t| crate::context_groups::is_group_start(t)) {
+                return Vec::new();
+            }
+            let mut out: Vec<(String, String)> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for id in crate::context_groups::children(list, at) {
+                if id == "-" {
+                    if out.last().is_some_and(|(_, last)| !last.is_empty()) {
+                        out.push((String::new(), String::new()));
+                    }
+                } else if let Some((label, id)) = Self::catalog_item(&id).filter(|(_, id)| fits(id)) {
+                    if seen.insert(id.to_string()) {
+                        out.push((label.to_string(), id.to_string()));
+                    }
+                }
+            }
+            return Self::clean_separators(out);
+        }
+        let Some(children) = theme::context_submenu(parent) else {
+            return Vec::new();
         };
         let allowed = |id: &str| {
             if !fits(id) {
@@ -961,21 +1056,18 @@ impl App {
                 _ => !self.settings.context_hidden.iter().any(|hidden| hidden == id),
             }
         };
-        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut out: Vec<(String, String)> = Vec::new();
         for &(label, id) in children {
             if id.is_empty() {
                 if out.last().is_some_and(|(_, last)| !last.is_empty()) {
-                    out.push(("", ""));
+                    out.push((String::new(), String::new()));
                 }
             } else if allowed(id) {
                 // 라벨은 카탈로그의 것을 쓴다 (압축 항목 이름이 한곳에서 관리되게).
-                out.push((Self::catalog_item(id).map(|(label, _)| label).unwrap_or(label), id));
+                out.push((Self::catalog_item(id).map(|(label, _)| label).unwrap_or(label).to_string(), id.to_string()));
             }
         }
-        while out.last().is_some_and(|(_, id)| id.is_empty()) {
-            out.pop();
-        }
-        out
+        Self::clean_separators(out)
     }
 
     /// 커스텀 메뉴에 넣을 수 있는 모든 항목: 기본 항목과 추가 항목.
@@ -1192,6 +1284,7 @@ impl App {
                     } else if let Some(n) = id.strip_prefix("ctx_profile:") {
                         let n: usize = n.parse().unwrap_or(0).min(4);
                         self.settings.context_profile = n;
+                        self.context_group_target = None;
                         // 처음 고르는 커스텀은 기본 구성으로 시작해, 빼고 바꾸는 쪽으로 만든다.
                         if (1..=3).contains(&n) && self.settings.context_custom[n - 1].is_empty() {
                             self.settings.context_custom[n - 1] = Self::default_custom_layout();
@@ -1201,24 +1294,109 @@ impl App {
                         let n = self.settings.context_profile;
                         if (1..=3).contains(&n) {
                             self.settings.context_custom[n - 1] = Self::default_custom_layout();
+                            self.context_group_target = None;
                         }
+                    } else if id == "cx_group_new" {
+                        self.context_group_edit = Some(None);
+                        let count = {
+                            let n = self.settings.context_profile;
+                            if (1..=3).contains(&n) {
+                                crate::context_groups::group_starts(&self.settings.context_custom[n - 1]).len()
+                            } else {
+                                0
+                            }
+                        };
+                        self.start_input(InputMode::ContextGroupName, tf!("내 그룹 {}", count + 1));
                     } else if let Some((verb, arg)) = id.strip_prefix("cx_").and_then(|r| r.split_once(':')) {
                         let n = self.settings.context_profile;
                         if (1..=3).contains(&n) {
-                            let list = &mut self.settings.context_custom[n - 1];
-                            match (verb, arg.parse::<usize>()) {
-                                ("up", Ok(i)) if i > 0 && i < list.len() => list.swap(i, i - 1),
-                                ("down", Ok(i)) if i + 1 < list.len() => list.swap(i, i + 1),
-                                ("del", Ok(i)) if i < list.len() => {
-                                    list.remove(i);
+                            match verb {
+                                "group_rename" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        let name = crate::context_groups::group_name(
+                                            self.settings.context_custom[n - 1].get(i).map(|s| s.as_str()).unwrap_or_default(),
+                                        )
+                                        .unwrap_or_default()
+                                        .to_string();
+                                        self.context_group_edit = Some(Some(i));
+                                        self.start_input(InputMode::ContextGroupName, name);
+                                    }
                                 }
-                                ("sep", Ok(i)) if i < list.len() => list.insert(i + 1, "-".into()),
-                                ("add", _) => list.push(arg.to_string()),
+                                "group_target" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        // 같은 그룹을 다시 누르면 추가 대상을 푼다(맨 위에 넣기).
+                                        self.context_group_target = if self.context_group_target == Some(i) { None } else { Some(i) };
+                                    }
+                                }
+                                "group_unwrap" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        crate::context_groups::unwrap_group(&mut self.settings.context_custom[n - 1], i);
+                                        self.context_group_target = None;
+                                    }
+                                }
+                                "out" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        crate::context_groups::take_out_of_group(&mut self.settings.context_custom[n - 1], i);
+                                    }
+                                }
+                                "up" | "down" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        crate::context_groups::move_item(&mut self.settings.context_custom[n - 1], i, verb == "up");
+                                        self.context_group_target = None;
+                                    }
+                                }
+                                "del" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        let list = &mut self.settings.context_custom[n - 1];
+                                        if i < list.len() {
+                                            if crate::context_groups::is_group_token(&list[i]) {
+                                                crate::context_groups::unwrap_group(list, i);
+                                            } else {
+                                                list.remove(i);
+                                            }
+                                        }
+                                        self.context_group_target = None;
+                                    }
+                                }
+                                "sep" => {
+                                    if let Ok(i) = arg.parse::<usize>() {
+                                        let list = &mut self.settings.context_custom[n - 1];
+                                        if i < list.len() {
+                                            list.insert(i + 1, "-".into());
+                                        }
+                                    }
+                                }
+                                "add" => {
+                                    let target = self.context_group_target.filter(|at| {
+                                        self.settings.context_custom[n - 1]
+                                            .get(*at)
+                                            .is_some_and(|t| crate::context_groups::is_group_start(t))
+                                    });
+                                    match target {
+                                        // 구분선은 그룹 안에도 넣을 수 있다.
+                                        Some(at) if arg == "-" => {
+                                            let list = &mut self.settings.context_custom[n - 1];
+                                            let end = list
+                                                .iter()
+                                                .skip(at + 1)
+                                                .position(|t| crate::context_groups::is_group_end(t))
+                                                .map(|p| at + 1 + p)
+                                                .unwrap_or(list.len());
+                                            list.insert(end, "-".into());
+                                        }
+                                        Some(at) => {
+                                            crate::context_groups::put_into_group(
+                                                &mut self.settings.context_custom[n - 1],
+                                                at,
+                                                arg,
+                                            );
+                                        }
+                                        None => self.settings.context_custom[n - 1].push(arg.to_string()),
+                                    }
+                                }
                                 _ => {}
                             }
                         }
-                    } else if let Some(n) = id.strip_prefix("ctx_scene:") {
-                        self.ctx_scene = n.parse().unwrap_or(0);
                     } else if let Some(item) = id.strip_prefix("ctx_hide:") {
                         if let Some(pos) = self.settings.context_hidden.iter().position(|x| x == item) {
                             self.settings.context_hidden.remove(pos);

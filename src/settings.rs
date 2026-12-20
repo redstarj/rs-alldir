@@ -12,6 +12,9 @@
 
 use std::path::PathBuf;
 
+/// 패널은 최대 4개까지만 연다. 설정·메뉴·단축키가 모두 이 값을 따른다.
+pub const MAX_PANELS: usize = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub theme: String,
@@ -55,7 +58,8 @@ pub struct Settings {
     pub recent_unc: Vec<String>,
     pub context_hidden: Vec<String>,
     pub context_order: Vec<String>,
-    /// 우클릭 메뉴 구성: 0 기본, 1~3 커스텀. 커스텀은 항목 번호와 구분선("-")을 직접 늘어놓는다.
+    /// 우클릭 메뉴 구성: 0 기본, 1~3 커스텀, 4 추천. 커스텀은 항목 번호와 구분선("-"),
+    /// 하위메뉴 그룹 토큰("group:이름"~"endgroup", context_groups.rs)을 직접 늘어놓는다.
     pub context_profile: usize,
     pub context_custom: [Vec<String>; 3],
     /// (명령 이름, 단축키 표기) 쌍.
@@ -251,24 +255,22 @@ pub fn panel_layout_of(layout: &str) -> &'static str {
 }
 
 /// 패널 수와 배치에 따른 열 수.
-/// 격자: 1개 1열, 2개 2열, 3~4개 2열, 5~6개 3열, 7~8개 4열.
+/// 격자: 1개 1열, 2~4개 2열.
 pub fn layout_columns(layout: &str, count: usize) -> usize {
-    let count = count.clamp(1, 8);
+    let count = count.clamp(1, MAX_PANELS);
     match panel_layout_of(layout) {
         "row" => count,
         "column" => 1,
         _ => match count {
             1 => 1,
-            2..=4 => 2,
-            5..=6 => 3,
-            _ => 4,
+            _ => 2,
         },
     }
 }
 
 /// 패널 수와 배치에 따른 행 수.
 pub fn layout_rows(layout: &str, count: usize) -> usize {
-    let count = count.clamp(1, 8);
+    let count = count.clamp(1, MAX_PANELS);
     match panel_layout_of(layout) {
         "row" => 1,
         "column" => count,
@@ -277,10 +279,10 @@ pub fn layout_rows(layout: &str, count: usize) -> usize {
 }
 
 /// 패널 번호 순서대로 각 패널의 자리.
-/// 격자 3개는 왼쪽 큰 패널 1개 + 오른쪽 위아래 2개, 4개는 2x2(1 2 / 3 4),
-/// 5~6개는 3열x2행, 7~8개는 4열x2행으로 왼쪽 위부터 채운다.
+/// 격자 3개는 왼쪽 큰 패널 1개 + 오른쪽 위아래 2개, 4개는 2x2(1 2 / 3 4)로
+/// 왼쪽 위부터 채운다.
 pub fn layout_cells(layout: &str, count: usize) -> Vec<PanelCell> {
-    let count = count.clamp(1, 8);
+    let count = count.clamp(1, MAX_PANELS);
     if panel_layout_of(layout) == "grid" && count == 3 {
         return vec![
             PanelCell { col: 0, row: 0, row_span: 2 },
@@ -613,7 +615,8 @@ impl Settings {
                 "theme" if !value.is_empty() => s.theme = value.into(),
                 "panel_count" => {
                     if let Ok(n) = value.parse::<usize>() {
-                        s.panel_count = n.clamp(1, 8);
+                        // 예전 설정의 5~8개도 4개로 줄여 읽는다.
+                        s.panel_count = n.clamp(1, MAX_PANELS);
                     }
                 }
                 "panel_layout" if matches!(value, "grid" | "row" | "column") => s.panel_layout = value.into(),
@@ -722,7 +725,7 @@ mod tests {
             context_hidden: vec!["open".into(), "zip".into()],
             context_order: vec!["zip".into(), "open".into()],
             context_profile: 2,
-            context_custom: [vec![], vec!["open".into(), "-".into(), "shell_verb_print".into()], vec![]],
+            context_custom: [vec![], vec!["open".into(), "-".into(), "group:내 도구".into(), "shell_verb_print".into(), "endgroup".into()], vec![]],
             shortcuts: vec![("settings".into(), "Ctrl+,".into()), ("search".into(), "Ctrl+Shift+F".into())],
             language: "ja".into(),
             close_to_tray: false,
@@ -746,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn grid_layout_places_one_to_eight_panels() {
+    fn grid_layout_places_one_to_four_panels() {
         let cells = |n| layout_cells("grid", n).iter().map(|c| (c.col, c.row, c.row_span)).collect::<Vec<_>>();
         assert_eq!(cells(1), vec![(0, 0, 1)]);
         assert_eq!(cells(2), vec![(0, 0, 1), (1, 0, 1)]);
@@ -754,22 +757,15 @@ mod tests {
         assert_eq!(cells(3), vec![(0, 0, 2), (1, 0, 1), (1, 1, 1)]);
         // 4개: 2x2, 번호는 1 2 / 3 4.
         assert_eq!(cells(4), vec![(0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)]);
-        assert_eq!((layout_columns("grid", 5), layout_rows("grid", 5)), (3, 2));
-        assert_eq!(cells(5), vec![(0, 0, 1), (1, 0, 1), (2, 0, 1), (0, 1, 1), (1, 1, 1)]);
-        assert_eq!((layout_columns("grid", 6), layout_rows("grid", 6)), (3, 2));
-        assert_eq!(cells(6).last(), Some(&(2, 1, 1)));
-        assert_eq!((layout_columns("grid", 7), layout_rows("grid", 7)), (4, 2));
-        assert_eq!(cells(7).last(), Some(&(2, 1, 1)));
-        assert_eq!((layout_columns("grid", 8), layout_rows("grid", 8)), (4, 2));
-        assert_eq!(cells(8).last(), Some(&(3, 1, 1)));
-        // 범위 밖 개수는 1~8로 묶는다.
+        // 범위 밖 개수는 1~4로 묶는다.
         assert_eq!(layout_cells("grid", 0).len(), 1);
-        assert_eq!(layout_cells("grid", 99).len(), 8);
+        assert_eq!(layout_cells("grid", 5).len(), MAX_PANELS);
+        assert_eq!(layout_cells("grid", 99).len(), MAX_PANELS);
     }
 
     #[test]
     fn row_and_column_layouts_line_up_panels() {
-        for n in 1..=8 {
+        for n in 1..=MAX_PANELS {
             assert_eq!((layout_columns("row", n), layout_rows("row", n)), (n, 1));
             assert_eq!((layout_columns("column", n), layout_rows("column", n)), (1, n));
             assert!(layout_cells("row", n).iter().enumerate().all(|(i, c)| c.col == i && c.row == 0));
@@ -833,7 +829,10 @@ mod tests {
         let parsed = Settings::parse("# 주석\ntheme=\npanel_count=엉뚱\npreview=maybe\n모르는키=값\n깨진줄\n");
         assert_eq!(parsed, Settings::default());
         let parsed = Settings::parse("panel_count=99\nshow_hidden=on\ntray=0\n");
-        assert_eq!(parsed.panel_count, 8);
+        assert_eq!(parsed.panel_count, MAX_PANELS);
+        // 예전 설정에 남은 5~8개도 4개로 줄여 읽는다.
+        assert_eq!(Settings::parse("panel_count=8\n").panel_count, MAX_PANELS);
+        assert_eq!(Settings::parse("panel_count=5\n").panel_count, MAX_PANELS);
         assert!(parsed.show_hidden);
         assert!(!parsed.tray);
     }

@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.21 (2026-12-20)
+
+New
+- You can build your own right-click submenus. In Settings → Shortcut menu, pick Custom 1-3, add a named group, then put items into it or take them out, reorder, and ungroup. The group folds under its name in the real right-click menu, and the settings preview shows its children too. When a group exists, the default bundles (Compress and the like) no longer fold again; the menu looks exactly as arranged
+- A "Recommended (simple)" right-click layout joins the choices: only the frequently used actions, plus Windows features (create shortcut, print, run as administrator, properties)
+
+Changed
+- Panels open up to 4 at most. Old settings with 5-8 panels are read as 4. The grid is: 1 fills the window, 2 side by side, 3 a large panel on the left with two stacked on the right, 4 a 2x2 grid
+
+Fixed
+- A custom menu listing the same item twice now shows it once. Even a custom layout with everything removed keeps the Windows menu instead of showing an empty menu
+
 ## 0.21.20 (2026-12-20)
 
 New

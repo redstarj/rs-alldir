@@ -663,7 +663,22 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
             }
             children.push(row);
         }
-        div().id(("list", idx)).flex_1().overflow_y_scroll().flex().flex_col().children(children).into_any_element()
+        div()
+            .id(("list", idx))
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            // 빈 곳 우클릭은 목록 자체에서도 받는다 (감싼 칸까지 번지지 않아도 열리게).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_blank_menu(idx, event.position, cx);
+                }),
+            )
+            .children(children)
+            .into_any_element()
     } else if app.panels[idx].entries.is_empty() {
         // 빈 폴더: ".." 줄이 있어도 안내를 함께 보여 준다.
         let t = app.theme.clone();
@@ -674,6 +689,14 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
             .min_h(px(0.))
             .flex()
             .flex_col()
+            // 빈 폴더 안내 위에서도 빈 곳 메뉴가 열리게 목록 자체에서 받는다.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_blank_menu(idx, event.position, cx);
+                }),
+            )
             .children(parent_row)
             .child(
                 div()
@@ -702,12 +725,28 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         uniform_list(("list", idx), row_count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.grid_rows(idx, range, cx)))
             .track_scroll(&scroll)
             .flex_1()
+            // 빈 곳 우클릭은 목록 자체에서도 받는다 (감싼 칸까지 번지지 않아도 열리게).
+            // 칸(줄)의 우클릭은 전파를 멈추므로 파일 메뉴가 그대로 열린다.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_blank_menu(idx, event.position, cx);
+                }),
+            )
             .into_any_element()
     } else {
         // 보이는 줄만 만든다.
         uniform_list(("list", idx), count, cx.processor(move |this: &mut App, range: Range<usize>, _, cx| this.rows(idx, range, cx)))
             .track_scroll(&scroll)
             .flex_1()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_blank_menu(idx, event.position, cx);
+                }),
+            )
             .into_any_element()
     };
     let tabs = tab_bar(app, idx, cx);
@@ -766,6 +805,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .children(header)
         .child(
             div()
+                .id(("listwrap", idx))
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
@@ -782,13 +822,8 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.active = idx;
-                        this.cancel_input();
-                        this.open_menu = None;
-                        this.context_blank = true;
-                        this.open_context_submenu = None;
-                        this.context_menu = Some((f32::from(event.position.x), f32::from(event.position.y)));
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.open_blank_menu(idx, event.position, cx);
                     }),
                 )
                 .child(list),
@@ -796,6 +831,20 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
 }
 
 impl App {
+    /// 목록 빈 곳의 우클릭 메뉴를 연다 (새로 만들기·붙여넣기·정렬·도구 등).
+    /// 줄의 우클릭은 줄 쪽에서 전파를 멈추므로 여기까지 오지 않는다.
+    fn open_blank_menu(&mut self, idx: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.active = idx;
+        self.cancel_input();
+        self.open_menu = None;
+        self.open_submenu = None;
+        self.path_popup = None;
+        self.context_blank = true;
+        self.open_context_submenu = None;
+        self.context_menu = Some((f32::from(at.x), f32::from(at.y)));
+        cx.notify();
+    }
+
     /// 패널의 `ti`번째 탭을 닫는다. 보고 있던 탭은 그대로 보인다.
     fn close_tab(&mut self, idx: usize, ti: usize) {
         let panel = &mut self.panels[idx];
@@ -898,7 +947,8 @@ impl App {
         let zip_path = self.panels[idx].path().clone();
         for item in range {
             if item < offset {
-                let up = folder.as_ref().and_then(|f| f.parent()).map(PathBuf::from);
+                // ".."에 끌어다 놓는 곳도 위로 가는 곳과 같게 맞춘다(알려진 폴더면 내 PC라 놓을 수 없다).
+                let up = self.panels[idx].up_target();
                 rows.push(
                     div()
                         .id(("parent", idx))

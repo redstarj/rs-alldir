@@ -156,19 +156,40 @@ pub fn set_current(lang: Lang) {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = lang;
 }
 
+fn rows() -> &'static HashMap<&'static str, (&'static str, &'static str, &'static str)> {
+    static ROWS: OnceLock<HashMap<&str, (&str, &str, &str)>> = OnceLock::new();
+    ROWS.get_or_init(|| crate::strings::TABLE.iter().map(|&(ko, en, ja, zh)| (ko, (en, ja, zh))).collect())
+}
+
 /// 한국어 문구를 지금 언어로. 표([`crate::strings`])에 없으면 그대로 돌려준다.
 pub fn tx(ko: &'static str) -> &'static str {
-    static ROWS: OnceLock<HashMap<&str, (&str, &str, &str)>> = OnceLock::new();
     let lang = current();
     if lang == Lang::Ko {
         return ko;
     }
-    let rows = ROWS.get_or_init(|| crate::strings::TABLE.iter().map(|&(ko, en, ja, zh)| (ko, (en, ja, zh))).collect());
-    rows.get(ko).map_or(ko, |&(en, ja, zh)| match lang {
+    rows().get(ko).map_or(ko, |&(en, ja, zh)| match lang {
         Lang::En => en,
         Lang::Ja => ja,
         _ => zh,
     })
+}
+
+/// [`tx`]의 소유 문자열 판. 사용자가 지은 그룹 이름처럼 수명이 정해지지 않은 글에 쓴다.
+/// 표에 없으면 그대로 돌려준다.
+pub fn tx_owned(ko: &str) -> String {
+    let lang = current();
+    if lang == Lang::Ko {
+        return ko.to_string();
+    }
+    rows()
+        .get(ko)
+        .map(|&(en, ja, zh)| match lang {
+            Lang::En => en,
+            Lang::Ja => ja,
+            _ => zh,
+        })
+        .unwrap_or(ko)
+        .to_string()
 }
 
 /// `{}`는 순서대로, `{이름}`은 이름으로 채운다.

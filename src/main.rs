@@ -47,6 +47,7 @@ mod ui_panel;
 mod ui_main;
 mod usn;
 mod ui_settings;
+mod context_groups;
 mod winicons;
 mod docview;
 mod legacy;
@@ -170,6 +171,8 @@ enum InputMode {
     WorkspaceName,
     /// 확장자 색상 규칙 입력.
     ExtColor,
+    /// 우클릭 메뉴 하위메뉴 그룹 이름 입력.
+    ContextGroupName,
 }
 
 /// 압축 추가 옵션 창의 상태. 이름 칸은 `input`이 들고 있고, 칸을 옮길 때 여기에 옮겨 적는다.
@@ -308,7 +311,11 @@ struct App {
     /// 파일 메뉴에서 펼쳐 둔 하위 메뉴 id.
     open_submenu: Option<&'static str>,
     /// 우클릭 메뉴에서 펼쳐 둔 하위 메뉴 id.
-    open_context_submenu: Option<&'static str>,
+    open_context_submenu: Option<String>,
+    /// 설정에서 이름 짓는 중인 그룹: None이면 새 그룹, Some(i)이면 목록 i자리 그룹 이름 변경.
+    context_group_edit: Option<Option<usize>>,
+    /// 설정에서 "넣을 수 있는 항목"의 추가 대상 그룹 자리. None이면 맨 위에 넣는다.
+    context_group_target: Option<usize>,
     /// 압축 추가 옵션 창의 선택값.
     compress: CompressState,
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
@@ -329,8 +336,6 @@ struct App {
     suppress_click: bool,
     /// 메뉴 밖을 눌러 방금 닫은 메뉴(번호, 때). 같은 제목을 눌러 닫는 동작이 다시 여는 동작과 겹치지 않게 한다.
     menu_closed: Option<(usize, std::time::Instant)>,
-    /// 설정의 바로 가기 메뉴 미리보기가 보여 줄 상황: 0 파일, 1 압축 파일.
-    ctx_scene: usize,
     context_menu: Option<(f32, f32)>,
     /// Windows 메뉴를 미리 만들어 둔 우클릭 메뉴 (자리, 빈 곳인지, 패널).
     shell_prepared: Option<(f32, f32, bool, usize)>,
@@ -1338,8 +1343,9 @@ impl App {
                 }
             }
             "new_tab" => {
-                let tab = self.panels[a].tabs[self.panels[a].tab].clone();
-                self.panels[a].tabs.push(Tab { back: vec![], fwd: vec![], ..tab });
+                // 새 탭은 지금 경로를 복제하지 않고 초기 화면(기본 내 PC)에서 연다.
+                let path = self.start_path();
+                self.panels[a].tabs.push(Tab { path, archive_inner: None, back: vec![], fwd: vec![] });
                 self.panels[a].tab = self.panels[a].tabs.len() - 1;
                 self.refresh_panel(a);
             }
@@ -1693,7 +1699,7 @@ impl App {
     }
 
     fn set_panel_count(&mut self, n: usize) {
-        let n = n.clamp(1, 8);
+        let n = n.clamp(1, settings::MAX_PANELS);
         self.settings.panel_count = n;
         self.save_settings();
         while self.panels.len() < n {
@@ -1871,6 +1877,7 @@ impl App {
             }
             InputMode::WorkspaceName => self.save_workspace(&text),
             InputMode::ExtColor => self.add_ext_rule(&text),
+            InputMode::ContextGroupName => self.confirm_context_group_name(&text),
             InputMode::None | InputMode::SettingsFind => {}
         }
         self.cancel_input();
@@ -2088,7 +2095,7 @@ impl App {
                     let path = self.panels[a].display_path();
                     self.start_input(InputMode::Path, path);
                 }
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => {
+                "1" | "2" | "3" | "4" => {
                     if let Ok(n) = key.parse::<usize>() {
                         self.set_panel_count(n);
                     }
@@ -2394,7 +2401,7 @@ fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
 
 impl App {
     /// 메뉴에 보일 글. 압축 항목은 만들 파일 이름을 넣어 보인다.
-    fn menu_label(&self, label: &'static str, id: &str) -> String {
+    fn menu_label(&self, label: &str, id: &str) -> String {
         let panel = &self.panels[self.active];
         if id == "zip_create" && !panel.selected_paths().is_empty() {
             let name = panel.zip_default_name();
@@ -2413,10 +2420,38 @@ impl App {
                 };
             }
         }
-        tx(label).to_string()
+        // 사용자가 지은 그룹 이름은 번역하지 않는다.
+        if id.starts_with(context_groups::GROUP_ID_PREFIX) {
+            return label.to_string();
+        }
+        lang::tx_owned(label)
     }
 
-    fn context_items(&self) -> Vec<(&'static str, &'static str)> {
+    /// 설정에서 입력한 그룹 이름을 적용한다. 새 그룹이면 목록 끝에 만들고,
+    /// 이름 변경이면 그 자리 그룹의 이름만 바꾼다.
+    fn confirm_context_group_name(&mut self, text: &str) {
+        let n = self.settings.context_profile;
+        if !(1..=3).contains(&n) {
+            return;
+        }
+        let edit = self.context_group_edit.take();
+        let list = &mut self.settings.context_custom[n - 1];
+        let done = match edit {
+            Some(Some(at)) => context_groups::rename_group(list, at, text),
+            _ => context_groups::add_group(list, text),
+        };
+        if done {
+            // 새 그룹은 바로 항목을 넣을 수 있게 추가 대상으로 잡는다.
+            if matches!(edit, Some(None) | None) {
+                self.context_group_target = context_groups::group_starts(&self.settings.context_custom[n - 1]).last().copied();
+            }
+            self.save_settings();
+        } else {
+            self.status = tx("그룹 이름을 입력하세요").into();
+        }
+    }
+
+    fn context_items(&self) -> Vec<(String, String)> {
         let panel = &self.panels[self.active];
         let selected = panel.selected_paths();
         let in_archive = panel.archive_inner().is_some();
@@ -2951,6 +2986,8 @@ fn main() {
                         open_menu: None,
                         open_submenu: None,
                         open_context_submenu: None,
+                        context_group_edit: None,
+                        context_group_target: None,
                         compress: CompressState::default(),
                         typeahead: (String::new(), std::time::Instant::now()),
                         band: None,
@@ -2961,7 +2998,6 @@ fn main() {
                         on_name_text: false,
                         suppress_click: false,
                         menu_closed: None,
-                        ctx_scene: 0,
                         context_menu: None,
                         shell_prepared: None,
                         context_blank: false,

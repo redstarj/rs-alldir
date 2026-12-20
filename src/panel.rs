@@ -396,9 +396,13 @@ impl Panel {
         }
     }
     /// 위로 가면 닿을 곳. 압축 안이면 None(그쪽 규칙으로 간다).
+    /// 문서·다운로드 같은 알려진 폴더에서는 계정 폴더가 아니라 내 PC로 간다.
     pub(crate) fn up_target(&self) -> Option<PathBuf> {
         if self.archive_inner().is_some() || self.is_mypc() {
             return None;
+        }
+        if mypc::is_known_folder(self.path()) {
+            return Some(mypc::path());
         }
         if let Some(up) = network::up(self.path()) {
             return Some(up);

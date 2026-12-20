@@ -29,6 +29,9 @@ impl Render for App {
                                 .enumerate()
                                 .map(|(si, (label, id))| {
                                     let id = *id;
+                                    if id.is_empty() {
+                                        return div().h(px(1.)).my_1().bg(t.border).into_any_element();
+                                    }
                                     div()
                                         .id(("submenuitem", mi * 1000 + ii * 100 + si))
                                         .px_3()
@@ -36,7 +39,16 @@ impl Render for App {
                                         .rounded(px(6.))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(t.hover_bg))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                                        // 하위 메뉴는 본 메뉴 바깥에 떠 있어, 누르는 순간 본 메뉴의
+                                        // 바깥 누름 처리가 메뉴를 닫는다. 떼는 순간(click)까지 기다리면
+                                        // 항목이 사라져 동작이 실행되지 않으므로 누를 때 바로 실행한다.
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.action(id, cx);
+                                            }),
+                                        )
                                         .child(self.menu_label(label, id))
                                         .into_any_element()
                                 })
@@ -218,9 +230,10 @@ impl Render for App {
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
             let panel = &self.panels[self.active];
             let cursor_pc_group = panel.cursor.and_then(|i| panel.entries.get(i)).and_then(|e| e.pc.as_ref()).map(|i| i.group);
-            let entries: Vec<(&'static str, &'static str)> = if !self.context_blank && network::is_server_path(panel.path()) {
+            let owned = |items: Vec<(&str, &str)>| items.into_iter().map(|(label, id)| (label.to_string(), id.to_string())).collect::<Vec<(String, String)>>();
+            let entries: Vec<(String, String)> = if !self.context_blank && network::is_server_path(panel.path()) {
                 // 공유 폴더: 열기·드라이브 연결(유지 옵션 포함)·즐겨찾기·경로 복사.
-                vec![
+                owned(vec![
                     ("열기 (Enter)", "open"),
                     ("", ""),
                     ("드라이브로 연결", "net_map"),
@@ -228,17 +241,17 @@ impl Render for App {
                     ("", ""),
                     ("즐겨찾기에 추가", "fav_add"),
                     ("경로 복사", "copy_path"),
-                ]
+                ])
             } else if !self.context_blank && panel.is_mypc() && cursor_pc_group == Some(2) {
                 // 네트워크 드라이브: 열기·연결 해제·즐겨찾기·경로 복사.
-                vec![
+                owned(vec![
                     ("열기 (Enter)", "open"),
                     ("", ""),
                     ("드라이브 연결 해제", "net_unmap"),
                     ("", ""),
                     ("즐겨찾기에 추가", "fav_add"),
                     ("경로 복사", "copy_path"),
-                ]
+                ])
             } else if self.context_blank {
                 // 빈 곳 메뉴: 새로 만들기·정렬·도구는 하위 메뉴로 접는다. 빈 id는 구분선이다.
                 let mut list = Vec::new();
@@ -255,7 +268,7 @@ impl Render for App {
                 if self.panels[self.active].archive_inner().is_none() {
                     list.extend([("도구", "ctx_tools"), ("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
                 }
-                list
+                owned(list)
             } else {
                 self.context_items()
             };
@@ -263,6 +276,8 @@ impl Render for App {
             let in_archive = panel.archive_inner().is_some();
             let has_archive = in_archive || selected.iter().any(|p| archive::is_archive(p));
             let has_zip = selected.iter().any(|p| archive::is_zip(p));
+            let has_file = panel.selected.iter().any(|&i| panel.entries.get(i).is_some_and(|e| !e.is_dir))
+                || (panel.selected.is_empty() && panel.cursor.and_then(|i| panel.entries.get(i)).is_some_and(|e| !e.is_dir));
             let flip = x > f32::from(window.viewport_size().width) - 500.;
             let items: Vec<AnyElement> = entries
                 .into_iter()
@@ -271,19 +286,19 @@ impl Render for App {
                     if id.is_empty() {
                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                     }
-                    let children: Option<Vec<(&'static str, &'static str)>> = if id == "ctx_new" {
+                    let children: Option<Vec<(String, String)>> = if id == "ctx_new" {
                         let mut list = vec![("새 폴더", "new_folder"), ("새 텍스트 파일", "new_text")];
                         list.extend(shellnew::kinds().iter().map(|k| (k.label, k.id)));
-                        Some(list)
-                    } else if matches!(id, "ctx_sort" | "ctx_tools") {
-                        theme::context_submenu(id).map(|items| items.to_vec())
-                    } else if theme::context_submenu(id).is_some() {
-                        Some(self.context_children(id, has_archive, has_zip, in_archive))
+                        Some(owned(list))
+                    } else if matches!(id.as_str(), "ctx_sort" | "ctx_tools") {
+                        theme::context_submenu(&id).map(|items| owned(items.to_vec()))
+                    } else if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) {
+                        Some(self.context_children(&id, has_file, has_archive, has_zip, in_archive))
                     } else {
                         None
                     };
                     if let Some(children) = children.filter(|children| !children.is_empty()) {
-                        let open = self.open_context_submenu == Some(id);
+                        let open = self.open_context_submenu.as_deref() == Some(id.as_str());
                         let flyout: Option<AnyElement> = open.then(|| {
                             let items: Vec<AnyElement> = children
                                 .into_iter()
@@ -292,6 +307,7 @@ impl Render for App {
                                     if child_id.is_empty() {
                                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                                     }
+                                    let child_label = self.menu_label(&label, &child_id);
                                     div()
                                         .id(("ctxsubitem", ii * 100 + si))
                                         .px_3()
@@ -299,8 +315,18 @@ impl Render for App {
                                         .rounded(px(6.))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(t.hover_bg))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.action(child_id, cx)))
-                                        .child(self.menu_label(label, child_id))
+                                        // 하위 메뉴는 본 메뉴 바깥에 떠 있어, 누르는 순간 본 메뉴의
+                                        // 바깥 누름 처리가 메뉴를 닫는다. 떼는 순간(click)까지 기다리면
+                                        // 항목이 사라져 동작이 실행되지 않으므로 누를 때 바로 실행한다.
+                                        // (압축 > 추가 옵션이 눌러도 반응이 없던 원인)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.action(&child_id, cx);
+                                            }),
+                                        )
+                                        .child(child_label)
                                         .into_any_element()
                                 })
                                 .collect();
@@ -321,6 +347,7 @@ impl Render for App {
                                 .children(items);
                             if flip { flyout.right(px(212.)) } else { flyout.left(px(212.)) }.into_any_element()
                         });
+                        let parent_label = self.menu_label(&label, &id);
                         return div()
                             .id(("ctxitem", ii))
                             .relative()
@@ -334,21 +361,25 @@ impl Render for App {
                             .cursor_pointer()
                             .when(open, |d| d.bg(t.hover_bg))
                             .hover(|s| s.bg(t.hover_bg))
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                if *hovered && this.open_context_submenu != Some(id) {
-                                    this.open_context_submenu = Some(id);
-                                    cx.notify();
+                            .on_hover(cx.listener({
+                                let id = id.clone();
+                                move |this, hovered: &bool, _, cx| {
+                                    if *hovered && this.open_context_submenu.as_deref() != Some(id.as_str()) {
+                                        this.open_context_submenu = Some(id.clone());
+                                        cx.notify();
+                                    }
                                 }
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_context_submenu = if this.open_context_submenu == Some(id) { None } else { Some(id) };
+                                this.open_context_submenu = if this.open_context_submenu.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                                 cx.notify();
                             }))
-                            .child(div().flex_1().child(tx(label)))
+                            .child(div().flex_1().child(parent_label))
                             .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
                             .children(flyout.map(|f| deferred(f).with_priority(2)))
                             .into_any_element();
                     }
+                    let item_label = self.menu_label(&label, &id);
                     div()
                         .id(("ctxitem", ii))
                         .px_3()
@@ -362,8 +393,8 @@ impl Render for App {
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(self.menu_label(label, id))
+                        .on_click(cx.listener(move |this, _, _, cx| this.action(&id, cx)))
+                        .child(item_label)
                         .into_any_element()
                 })
                 .collect();
@@ -682,7 +713,7 @@ impl Render for App {
         // (이름 변경은 줄 안에서, 경로는 주소줄에서, 검색은 검색 오버레이에서 받는다.)
         let input_dialog: Option<AnyElement> = matches!(
             self.input_mode,
-            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor
+            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor | InputMode::ContextGroupName
         )
         .then(|| {
             let (title, desc, confirm): (&str, String, &str) = match self.input_mode {
@@ -717,6 +748,11 @@ impl Render for App {
                 InputMode::WorkspaceName => (
                     tx("작업공간 이름"),
                     tx("지금 패널·탭 구성을 이름 붙여 저장합니다").to_string(),
+                    tx("저장 (Enter)"),
+                ),
+                InputMode::ContextGroupName => (
+                    tx("하위메뉴 그룹 이름"),
+                    tx("우클릭 메뉴에서 이 이름으로 접혀 보입니다").to_string(),
                     tx("저장 (Enter)"),
                 ),
                 _ => (
