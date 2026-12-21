@@ -148,7 +148,7 @@ impl Default for Settings {
             index_on: true,
             index_limit: 1_500_000,
             content_index: false,
-            conflict: "keep".into(),
+            conflict: "ask".into(),
             trash: true,
             confirm_trash: false,
             copy_name: "copy".into(),

@@ -2,6 +2,27 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.39 (2026-12-21)
+
+### English
+
+Fixed
+- Pasting or copying over existing names never asked what to do. A dialog now asks: replace, keep both, skip, or cancel (Settings > Copy and move > Ask when names conflict, now the default for new settings)
+- Ctrl+dragging a file onto its own folder did nothing. It now makes a copy with a "- Copy" name, like Explorer
+- Pressing F5 with both panels on the same folder made stray copies, and an archive could be added into itself. Both are now refused with a message
+- Right-clicking blank parts of a panel (tab/tool/header areas) often opened nothing, and the file menu had no New submenu. Blank areas anywhere in the panel now open the blank menu, and the file/folder menu includes New (folder, text file, and templates)
+- The network drive icon was a globe, hard to read as a folder. It is now a normal yellow folder with a small network badge
+
+### 한국어
+
+고친 것
+- 같은 이름 위에 붙여넣기·복사할 때 어떻게 할지 묻지 않았습니다. 이제 덮어쓰기·둘 다 남기기·건너뛰기·취소를 묻는 창이 뜹니다 (설정 > 복사 및 이동 > 겹칠 때 묻기, 새 설정 기본값)
+- 같은 폴더에 Ctrl을 누르고 끌어다 놓으면 아무 일도 없었습니다. 이제 탐색기처럼 "- 복사본" 이름으로 복사됩니다
+- 두 패널이 같은 폴더일 때 F5를 누르면 엉뚱한 복사본이 생겼고, 압축 파일이 자기 안으로 들어갈 수도 있었습니다. 이제 둘 다 막고 알려 줍니다
+- 패널 빈 곳(탭·도구·제목 줄 쪽) 우클릭이 안 열리는 곳이 많았고, 파일 메뉴에는 새로 만들기가 없었습니다. 이제 패널 빈 곳 어디서든 빈 곳 메뉴가 열리고, 파일·폴더 메뉴에도 새로 만들기(폴더·텍스트 파일·양식)가 들어갑니다
+- 네트워크 드라이브 아이콘이 지구본이라 폴더인지 알기 어려웠습니다. 이제 일반 노란 폴더에 작은 네트워크 배지를 붙인 모양입니다
+
+
 ## 0.21.38 (2026-12-21)
 
 ### English

@@ -75,17 +75,23 @@ pub(crate) fn drive_icon(t: &Theme, kind: crate::mypc::DriveKind) -> AnyElement 
             v.push(label("VM", 30., 15.).into_any_element());
             v
         }
-        K::Network => vec![
-            // 지구본 + 연결선 + 작은 드라이브: 딱 봐도 네트워크.
-            bx(3., 4., 26., 26., body, accent, 13.).into_any_element(),
-            bx(3., 16., 26., 1.5, accent, accent, 1.).into_any_element(),
-            bx(15., 4., 1.5, 26., accent, accent, 1.).into_any_element(),
-            bx(8., 7., 16., 20., rgba(0), accent, 8.).into_any_element(),
-            bx(27., 24., 14., 1.5, accent, accent, 1.).into_any_element(),
-            bx(34., 25., 16., 11., body, edge, 3.).into_any_element(),
-            dot(45., 28., 3., accent).into_any_element(),
-            dot(28., 22., 4., accent).into_any_element(),
-        ],
+        K::Network => {
+            // 일반 폴더 변형: 노란 폴더 + 오른쪽 아래 네트워크 배지(점·연결선).
+            let folder = rgb(0xf2c14e);
+            let folder_edge = rgb(0xc9962e);
+            vec![
+                bx(4., 8., 18., 8., folder, folder_edge, 3.).into_any_element(),
+                bx(4., 13., 44., 24., folder, folder_edge, 4.).into_any_element(),
+                bx(4., 17., 44., 3., rgb(0xf7d774), rgb(0xf7d774), 1.).into_any_element(),
+                bx(33., 23., 17., 17., body, accent, 8.5).into_any_element(),
+                bx(38., 30.5, 7., 1.5, accent, accent, 1.).into_any_element(),
+                bx(40.5, 27., 1.5, 7., accent, accent, 1.).into_any_element(),
+                dot(37., 29.5, 3.5, accent).into_any_element(),
+                dot(42.5, 29.5, 3.5, accent).into_any_element(),
+                dot(39.75, 25., 3.5, accent).into_any_element(),
+                dot(39.75, 33.5, 3.5, accent).into_any_element(),
+            ]
+        }
         K::Optical => vec![
             bx(8., 3., 34., 34., body, muted, 17.).into_any_element(),
             bx(20., 15., 10., 10., body, accent, 5.).into_any_element(),
@@ -1101,6 +1107,13 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .border_1()
         .border_color(if is_active { t.selected_bg } else { t.border })
         .bg(t.panel_bg)
+        // 탭·도구·제목 줄 등 패널 빈 곳 어디서든 빈 곳 메뉴가 열린다 (줄·주소칸은 전파를 멈춘다).
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.open_blank_menu(idx, event.position, cx);
+            }),
+        )
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
             if this.panels[idx].is_mypc() || network::is_server_path(this.panels[idx].path()) {
                 return;
@@ -1211,8 +1224,14 @@ impl App {
         if self.opened_by_press || paths.is_empty() {
             return;
         }
-        // 자기 자신 위에 놓았거나 이미 그 폴더에 있으면 할 일이 없다.
-        if paths.contains(&dest) || paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
+        // 자기 자신 위에 놓았으면 할 일이 없다. 같은 폴더라도 Ctrl이면 탐색기처럼 복사본을 만든다.
+        if paths.contains(&dest) {
+            return;
+        }
+        if paths.iter().all(|p| p.parent() == Some(dest.as_path())) {
+            if mods.control {
+                self.transfer(paths, dest, false);
+            }
             return;
         }
         let same_drive = paths[0].components().next() == dest.components().next();

@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.39 (2026-12-21)
+
+### English
+
+Fixed
+- Pasting or copying over existing names never asked what to do. A dialog now asks: replace, keep both, skip, or cancel (Settings > Copy and move > Ask when names conflict, now the default for new settings)
+- Ctrl+dragging a file onto its own folder did nothing. It now makes a copy with a "- Copy" name, like Explorer
+- Pressing F5 with both panels on the same folder made stray copies, and an archive could be added into itself. Both are now refused with a message
+- Right-clicking blank parts of a panel (tab/tool/header areas) often opened nothing, and the file menu had no New submenu. Blank areas anywhere in the panel now open the blank menu, and the file/folder menu includes New (folder, text file, and templates)
+
+- The network drive icon was a globe, hard to read as a folder. It is now a normal yellow folder with a small network badge
+
 ## 0.21.38 (2026-12-21)
 
 ### English

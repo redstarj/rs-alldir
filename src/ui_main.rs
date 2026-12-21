@@ -656,7 +656,13 @@ impl Render for App {
                 }
                 owned(list)
             } else {
-                self.context_items()
+                // 파일·폴더 메뉴에서도 바로 만들 수 있게 새로 만들기를 붙인다.
+                let mut items = self.context_items();
+                if panel.archive_inner().is_none() && !panel.is_mypc() && !network::is_server_path(panel.path()) && !items.iter().any(|(_, id)| id == "ctx_new") {
+                    items.push(("".into(), "".into()));
+                    items.push(("새로 만들기".into(), "ctx_new".into()));
+                }
+                items
             };
             let selected = panel.selected_paths();
             let in_archive = panel.archive_inner().is_some();
@@ -1102,6 +1108,61 @@ impl Render for App {
                                 .pt_2()
                                 .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
                                 .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
+                        ),
+                )
+                .into_any_element()
+        });
+
+
+        let conflict_dialog: Option<AnyElement> = self.pending_conflict.as_ref().map(|(_, dest, moving, names)| {
+            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(t.input_bg)
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                    .child(label)
+            };
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(500.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tf!("같은 이름이 {}개 있습니다. 어떻게 할까요?", names.len())))
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(dest.display().to_string()))
+                        .children(names.iter().take(8).map(|n| div().child(n.clone()).into_any_element()))
+                        .when(names.len() > 8, |d| d.child(tf!("… 외 {}개", names.len() - 8)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .pt_2()
+                                .child(button("conflict_cancel", tx("취소 (Esc)"), cx))
+                                .child(button("conflict_skip", tx("건너뛰기"), cx))
+                                .child(button("conflict_keep", tx("둘 다 남기기"), cx))
+                                .child(button("conflict_replace", if *moving { tx("덮어쓰고 이동") } else { tx("덮어쓰기") }, cx)),
                         ),
                 )
                 .into_any_element()
@@ -1679,6 +1740,7 @@ impl Render for App {
             .when_some(tools_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
+            .when_some(conflict_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))
     }

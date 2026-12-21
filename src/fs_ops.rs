@@ -8,6 +8,7 @@ pub enum Conflict {
     Replace,  // 덮어쓰기: Windows가 확인 창을 띄운다.
     Skip,     // 건너뛰기
     Newer,    // 원본이 더 새 파일일 때만 덮어쓴다. 덮어쓰기 전에 Windows가 확인한다.
+    Ask,      // 겹치면 사용자에게 묻는다 (탐색기 기본).
 }
 
 impl Conflict {
@@ -16,6 +17,7 @@ impl Conflict {
             "replace" => Conflict::Replace,
             "skip" => Conflict::Skip,
             "newer" => Conflict::Newer,
+            "ask" => Conflict::Ask,
             _ => Conflict::KeepBoth,
         }
     }
@@ -82,6 +84,19 @@ fn is_newer(a: &Path, b: &Path) -> bool {
     matches!((modified(a), modified(b)), (Some(a), Some(b)) if a > b)
 }
 
+/// 대상에 이미 있어 이름이 겹치는 항목 이름들. 같은 폴더 복사(복사본 만들기)는 겹침으로 보지 않는다.
+pub fn conflict_names(srcs: &[PathBuf], dest: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for src in srcs {
+        let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let same_folder = src.parent().is_some_and(|p| is_within(p, dest) && is_within(dest, p));
+        if !same_folder && dest.join(&name).symlink_metadata().is_ok() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// 복사·이동 요청을 Windows 작업 목록으로 만든다. 원본을 잃을 수 있는 요청은 여기서 거른다.
 pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: bool, style: NameStyle) -> Result<Vec<Item>, String> {
     if !dest.is_dir() {
@@ -138,7 +153,7 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
                 new_name = keep_both();
             } else {
                 match conflict {
-                    Conflict::KeepBoth => new_name = keep_both(),
+                    Conflict::KeepBoth | Conflict::Ask => new_name = keep_both(),
                     Conflict::Skip => continue,
                     // 폴더는 합쳐지는 안쪽까지 여기서 가를 수 없어 Windows의 확인에 맡긴다.
                     Conflict::Newer if !src.is_dir() && !target.is_dir() && !is_newer(src, &target) => continue,
@@ -388,6 +403,16 @@ mod audit_tests {
         for good in ["console.txt", "com10.txt", "a.txt"] {
             assert!(validate_name(good).is_ok(), "{good}");
         }
+    }
+
+    #[test]
+    fn conflict_names_skips_same_folder_copy() {
+        let d = temp("ask");
+        std::fs::write(d.join("a/f.txt"), "a").unwrap();
+        std::fs::write(d.join("dest/f.txt"), "old").unwrap();
+        assert_eq!(conflict_names(&[d.join("a/f.txt")], &d.join("dest")), vec!["f.txt"]);
+        assert!(conflict_names(&[d.join("dest/f.txt")], &d.join("dest")).is_empty());
+        assert_eq!(Conflict::parse("ask"), Conflict::Ask);
     }
 
     #[test]

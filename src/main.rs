@@ -697,6 +697,8 @@ struct App {
     confirm_delete: Option<(Vec<PathBuf>, bool)>,
     /// 압축 안에서 지우기 전에 물을 때의 (zip 경로, 내부 경로들). 휴지통이 없어 항상 묻는다.
     confirm_archive_delete: Option<(PathBuf, Vec<String>)>,
+    /// 이름이 겹쳐 어떻게 할지 묻는 중인 (원본들, 대상 폴더, 이동인지, 겹친 이름들).
+    pending_conflict: Option<(Vec<PathBuf>, PathBuf, bool, Vec<String>)>,
     show_settings: bool,
     settings_page: usize,
     /// 첫 실행 안내 창을 보여 줄지.
@@ -1070,6 +1072,10 @@ impl App {
             return;
         }
         let dest = self.panels[other].path().clone();
+        if self.panels[a].archive_inner().is_none() && dest == *self.panels[a].path() {
+            self.status = tx("반대 패널이 같은 폴더라 복사하지 않았습니다").into();
+            return;
+        }
         if self.panels[a].archive_inner().is_some() {
             // 압축 안에서 반대 패널로 풀기
             self.extract_entries(dest);
@@ -1899,6 +1905,23 @@ impl App {
                 }
             }
             "archive_delete_cancel" => self.confirm_archive_delete = None,
+            "conflict_replace" | "conflict_keep" | "conflict_skip" => {
+                if let Some((srcs, dest, moving, _)) = self.pending_conflict.take() {
+                    let chosen = match id {
+                        "conflict_replace" => fs_ops::Conflict::Replace,
+                        "conflict_skip" => fs_ops::Conflict::Skip,
+                        _ => fs_ops::Conflict::KeepBoth,
+                    };
+                    if !self.transfer_with(srcs, dest, moving, Some(chosen)) {
+                        self.pending_cut = None;
+                    }
+                }
+            }
+            "conflict_cancel" => {
+                self.pending_conflict = None;
+                self.pending_cut = None;
+                self.status = tx("취소했습니다").into();
+            }
             "copy" | "cut" => {
                 if self.panels[a].archive_inner().is_some() {
                     self.status = tx("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요").into();
@@ -2578,6 +2601,12 @@ impl App {
                 self.action("delete_confirmed", cx);
             } else if key == "escape" {
                 self.action("delete_cancel", cx);
+            }
+            return;
+        }
+        if self.pending_conflict.is_some() {
+            if key == "escape" {
+                self.action("conflict_cancel", cx);
             }
             return;
         }
@@ -4065,6 +4094,7 @@ fn main() {
                         window_saved: None,
                         confirm_delete: None,
                         confirm_archive_delete: None,
+                        pending_conflict: None,
                         show_settings: false,
                         settings_page: 0,
                         show_welcome,

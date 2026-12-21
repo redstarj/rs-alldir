@@ -1142,10 +1142,11 @@ impl App {
                 ]
             }
             5 => {
-                let conflicts = [("keep", tx("둘 다 남기기")), ("replace", tx("새 것으로 바꾸기")), ("newer", tx("더 새 파일이면 바꾸기")), ("skip", tx("그대로 두기"))]
+                let conflicts = [("ask", tx("겹칠 때 묻기")), ("keep", tx("둘 다 남기기")), ("replace", tx("새 것으로 바꾸기")), ("newer", tx("더 새 파일이면 바꾸기")), ("skip", tx("그대로 두기"))]
                     .map(|(value, label)| {
                         let selected = match value {
-                            "keep" => !matches!(s.conflict.as_str(), "replace" | "newer" | "skip"),
+                            "ask" => !matches!(s.conflict.as_str(), "keep" | "replace" | "newer" | "skip"),
+                            "keep" => s.conflict == "keep",
                             other => s.conflict == other,
                         };
                         pick(label, selected, format!("conflict={value}"))

@@ -185,11 +185,22 @@ impl App {
 
     /// 복사 또는 이동. 붙여넣기·반대 패널·끌어다 놓기가 모두 여기로 온다.
     pub(crate) fn transfer(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, moving: bool) -> bool {
+        self.transfer_with(srcs, dest, moving, None)
+    }
+
+    pub(crate) fn transfer_with(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, moving: bool, chosen: Option<fs_ops::Conflict>) -> bool {
         if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
             self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
             return false;
         }
-        let conflict = fs_ops::Conflict::parse(&self.settings.conflict);
+        let conflict = chosen.unwrap_or_else(|| fs_ops::Conflict::parse(&self.settings.conflict));
+        if conflict == fs_ops::Conflict::Ask {
+            let names = fs_ops::conflict_names(&srcs, &dest);
+            if !names.is_empty() {
+                self.pending_conflict = Some((srcs, dest, moving, names));
+                return true;
+            }
+        }
         let items = match fs_ops::plan_transfer(&srcs, &dest, conflict, moving, fs_ops::NameStyle::parse(&self.settings.copy_name)) {
             Ok(items) => items,
             Err(e) => {
@@ -396,8 +407,8 @@ impl App {
             self.status = crate::lang::tx("넣을 파일이 없습니다").into();
             return false;
         }
-        // zip이 든 폴더를 그 zip 안으로 옮기면 넣은 뒤 원본 폴더와 함께 zip까지 휴지통으로 간다.
-        if moving && files.iter().any(|f| zip.starts_with(f)) {
+        // 압축 파일 자신(이나 그것을 든 폴더)을 그 안에 넣으면 이상한 중첩 파일이 생긴다.
+        if files.iter().any(|f| zip.starts_with(f)) {
             self.status = crate::lang::tx("압축 파일이 든 폴더는 그 안으로 옮길 수 없습니다").into();
             return false;
         }

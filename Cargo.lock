@@ -4672,7 +4672,7 @@ dependencies = [
 
 [[package]]
 name = "rs-alldir-gpui"
-version = "0.21.38"
+version = "0.21.39"
 dependencies = [
  "embed-resource",
  "encoding_rs",
