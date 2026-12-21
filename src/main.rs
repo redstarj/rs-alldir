@@ -450,6 +450,10 @@ struct App {
     search_busy: bool,
     /// 문서 내용 검색 진행 숫자(본 파일/전체). 내용 검색 중일 때만 있다.
     search_progress: Option<std::sync::Arc<search::ContentProgress>>,
+    /// 이름 검색(폴더 순회)을 멈추라는 표시. 새 검색·Esc·닫기가 세운다.
+    search_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Esc나 멈추기 단추로 멈췄는지. 결과 줄에 "멈춤"을 붙인다.
+    search_stopped: bool,
     watch: Option<watch::Watch>,
     places: Vec<(String, PathBuf)>,
     search_hits: Vec<search::SearchHit>,
@@ -1033,6 +1037,23 @@ impl App {
         if self.apply_folder_views() {
             cx.notify();
         }
+        // 오래 걸려 백그라운드로 넘긴 폴더 읽기를 받아 붙이고, 못 읽은 폴더는 상태 줄에 알린다.
+        let mut loaded = false;
+        let mut fresh_error = None;
+        for p in &mut self.panels {
+            loaded |= p.poll_loading();
+            if p.error_fresh {
+                p.error_fresh = false;
+                fresh_error = p.error.clone().or(fresh_error);
+            }
+        }
+        if let Some(reason) = fresh_error {
+            self.status = reason;
+            loaded = true;
+        }
+        if loaded {
+            cx.notify();
+        }
         // 먼 곳과 가상 위치는 지켜보지 않는다(묻다가 멈출 수 있다).
         let folders: Vec<PathBuf> = self
             .panels
@@ -1120,7 +1141,25 @@ impl App {
         cx.notify();
     }
 
+    /// 돌고 있는 검색 스레드에 멈추라고 알린다(결과는 기다리지 않는다).
+    fn cancel_search_work(&mut self) {
+        self.search_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(progress) = &self.search_progress {
+            progress.cancel();
+        }
+    }
+
+    /// Esc·멈추기: 검색은 멈추고 창은 둔다. 그때까지 찾은 것은 보여 준다.
+    fn stop_search(&mut self) {
+        if !self.search_busy {
+            return;
+        }
+        self.search_stopped = true;
+        self.cancel_search_work();
+    }
+
     fn close_search(&mut self) {
+        self.cancel_search_work();
         self.search_ticket += 1;
         self.search_busy = false;
         self.search_open = false;
@@ -1162,6 +1201,11 @@ impl App {
         self.search_rx = None;
         self.search_ticket += 1;
         let ticket = self.search_ticket;
+        // 앞 검색은 결과를 버릴 뿐 아니라 스레드도 멈춘다(글자마다 30만 개를 다시 훑지 않게).
+        self.cancel_search_work();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.search_cancel = cancel.clone();
+        self.search_stopped = false;
         self.search_busy = false;
         let kinds = self.search_kinds;
         let content = self.search_content;
@@ -1246,7 +1290,7 @@ impl App {
                 } else if content {
                     search::search_contents_walk_progress(&[here], &text, 500, progress.as_deref())
                 } else {
-                    search::search_walk_kinds(&[here], &text, kinds, 500)
+                    search::search_walk_kinds(&[here], &text, kinds, 500, Some(&cancel))
                 };
                 let _ = sender.send((ticket, text, hits));
             });
@@ -1311,11 +1355,8 @@ impl App {
         self.panels[a].go(target, None, h, &s);
         if !is_dir {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Some(pos) = self.panels[a].entries.iter().position(|e| e.name == name) {
-                self.panels[a].selected.clear();
-                self.panels[a].selected.insert(pos);
-                self.panels[a].cursor = Some(pos);
-            }
+            // 큰 폴더라 아직 읽는 중이면 다 읽은 뒤에 고른다.
+            self.panels[a].select_name(&name);
         }
         self.search_open = false;
         self.search_hits.clear();
@@ -1894,10 +1935,7 @@ impl App {
                                 self.undo.push_rename(pairs);
                                 self.status = tf!("이름 변경: {text}"; text);
                                 self.refresh_all();
-                                if let Some(i) = self.panels[a].entries.iter().position(|e| e.name == text) {
-                                    self.panels[a].cursor = Some(i);
-                                    self.panels[a].selected = [i].into();
-                                }
+                                self.panels[a].select_name(&text);
                             }
                             Err(e) => {
                                 // 고친 글자를 버리지 않고 다시 고치게 둔다.
@@ -2147,6 +2185,8 @@ impl App {
                     self.compress_switch_field(next);
                 }
                 "enter" => self.confirm_input(cx),
+                // 찾는 중이면 첫 Esc는 검색만 멈추고, 다음 Esc가 창을 닫는다.
+                "escape" if self.search_open && self.search_busy => self.stop_search(),
                 "escape" => {
                     self.close_search();
                 }
@@ -3007,6 +3047,8 @@ impl App {
             tx("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요").to_string()
         } else if self.input.text.trim().is_empty() && self.search_kinds == 0 {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
+        } else if self.search_busy && self.search_stopped {
+            tx("검색을 멈추는 중…").to_string()
         } else if self.search_busy {
             match self.search_progress.as_ref().map(|p| p.snapshot()) {
                 Some((done, total)) if total > 0 => {
@@ -3015,6 +3057,8 @@ impl App {
                 Some(_) => tx("문서 내용 후보 모으는 중…").to_string(),
                 None => tx("찾는 중…").to_string(),
             }
+        } else if self.search_stopped {
+            tf!("검색을 멈췄습니다 · 그때까지 {}개", self.search_hits.len())
         } else if self.search_hits.is_empty() {
             tx("결과 없음").to_string()
         } else {
@@ -3078,6 +3122,12 @@ impl App {
                     .flex_wrap()
                     .child(div().flex().flex_row().gap_1().children(scope_chips))
                     .child(div().flex_1())
+                    .when(self.search_busy && !self.search_stopped, |d| {
+                        d.child(action("search_stop", "검색 멈추기 (Esc)").on_click(cx.listener(|this, _, _, cx| {
+                            this.stop_search();
+                            cx.notify();
+                        })))
+                    })
                     .child(action("search_big", "큰 창으로 열기").on_click(cx.listener(|this, _, _, cx| {
                         this.open_search_window(cx);
                         this.close_search();
@@ -3431,6 +3481,8 @@ fn main() {
                         search_ticket: 0,
                         search_busy: false,
                         search_progress: None,
+                        search_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        search_stopped: false,
                         watch: watch::Watch::new(),
                         places: quick_places(),
                         search_hits: vec![],

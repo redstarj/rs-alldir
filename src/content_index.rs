@@ -380,7 +380,7 @@ fn search_in_with(
     let epoch = lock(cache).epoch;
     let mut hits = Vec::new();
     for path in candidates.into_iter().take(MAX_CANDIDATES) {
-        if hits.len() >= limit {
+        if hits.len() >= limit || progress.is_some_and(|p| p.is_cancelled()) {
             break;
         }
         let metadata = std::fs::metadata(&path).ok();
@@ -421,12 +421,12 @@ fn search_in_with(
 }
 
 /// 폴더 아래 문서·글 파일 후보를 모은다. `search.rs`의 순회 상한과 같다.
-fn collect_candidates(roots: &[PathBuf]) -> Vec<PathBuf> {
+fn collect_candidates(roots: &[PathBuf], progress: Option<&ContentProgress>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let mut stack: Vec<PathBuf> = roots.to_vec();
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
-        if candidates.len() >= MAX_CANDIDATES || visited > MAX_VISITED {
+        if candidates.len() >= MAX_CANDIDATES || visited > MAX_VISITED || progress.is_some_and(|p| p.is_cancelled()) {
             break;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -491,7 +491,7 @@ pub fn search_contents_walk_progress(
     limit: usize,
     progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
-    search_contents_in_progress(collect_candidates(roots), query, limit, progress)
+    search_contents_in_progress(collect_candidates(roots, progress), query, limit, progress)
 }
 
 #[cfg(test)]
@@ -653,7 +653,7 @@ mod tests {
         std::fs::write(dir.join("note.txt"), "글").unwrap();
         std::fs::write(dir.join("sub").join("doc.docx"), "글").unwrap();
         std::fs::write(dir.join("photo.png"), "글").unwrap();
-        let mut found = collect_candidates(&[dir.clone()]);
+        let mut found = collect_candidates(&[dir.clone()], None);
         found.sort();
         assert_eq!(found, vec![dir.join("note.txt"), dir.join("sub").join("doc.docx")]);
         let _ = std::fs::remove_dir_all(&dir);

@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.34 (2026-12-21)
+
+Fixed
+- Windows hidden and system files (such as desktop.ini) stayed visible with Show hidden files turned off. They now follow that setting together with names starting with a dot
+- Folders you can't open, or that no longer exist, looked empty. The list now says why (no permission, not found, could not read) and the status bar reports it too
+- Opening a folder with a very large number of items froze the window until it was read. Slow folders are now read in the background with "Reading folder…" shown, and you can move elsewhere without waiting
+
+New
+- A long Find (Ctrl+F) can be stopped with Esc or the Stop search button. Results found so far stay, and a second Esc closes Find
+
 ## 0.21.33 (2026-12-21)
 
 New

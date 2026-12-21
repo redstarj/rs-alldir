@@ -1078,7 +1078,7 @@ impl App {
                         &t,
                         tx("표시할 항목"),
                         vec![
-                            row(&t, tx("숨김 파일 보기"), tx("점(.)으로 시작하는 이름"), switch(&t, "show_hidden", s.show_hidden, cx)),
+                            row(&t, tx("숨김 파일 보기"), tx("숨김·시스템 속성 파일과 점(.)으로 시작하는 이름"), switch(&t, "show_hidden", s.show_hidden, cx)),
                             row(&t, tx("파일 확장명 표시"), tx("끄면 report.txt를 report로 보여 줍니다"), switch(&t, "show_ext", s.show_ext, cx)),
                             row(&t, tx("상위 폴더(..) 줄 표시"), tx("끄면 목록 맨 위의 .. 줄이 사라집니다. 위로 가기는 도구줄 단추와 Backspace로 합니다"), switch(&t, "show_parent_row", s.show_parent_row, cx)),
                         ],

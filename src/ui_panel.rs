@@ -912,7 +912,25 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
             .into_any_element()
     } else if app.panels[idx].entries.is_empty() {
         // 빈 폴더: ".." 줄이 있어도 안내를 함께 보여 준다.
+        // 아직 읽는 중이거나 못 읽은 폴더는 "비어 있습니다"라고 말하지 않는다.
         let t = app.theme.clone();
+        let state = if app.panels[idx].is_loading() {
+            EmptyState::Loading
+        } else if app.panels[idx].error.is_some() {
+            EmptyState::Failed
+        } else {
+            EmptyState::Empty
+        };
+        let failed = state == EmptyState::Failed;
+        let (icon, title, hint): (&'static str, SharedString, SharedString) = match state {
+            EmptyState::Loading => (winicons::SYNC, tx("폴더를 읽는 중…").into(), tx("항목이 많으면 잠시 걸립니다. 그동안 다른 곳으로 가도 됩니다").into()),
+            EmptyState::Failed => (
+                winicons::WARNING,
+                app.panels[idx].error.clone().unwrap_or_default().into(),
+                tx("권한을 확인한 뒤 새로 고침하거나 다른 폴더로 가세요").into(),
+            ),
+            EmptyState::Empty => (winicons::FOLDER, tx("이 폴더는 비어 있습니다").into(), tx("새 폴더를 만들거나 파일을 끌어다 놓으세요").into()),
+        };
         let parent_row: Vec<AnyElement> = if app.panels[idx].parent_offset() > 0 { app.rows(idx, 0..1, cx) } else { Vec::new() };
         div()
             .id(("list", idx))
@@ -938,10 +956,10 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                     .justify_center()
                     .gap_2()
                     .p_4()
-                    .child(div().font_family(winicons::FONT).text_size(px(20.)).text_color(t.muted).child(winicons::FOLDER))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("이 폴더는 비어 있습니다")))
-                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("새 폴더를 만들거나 파일을 끌어다 놓으세요")))
-                    .when(!network::is_server_path(app.panels[idx].path()), |d| {
+                    .child(div().font_family(winicons::FONT).text_size(px(20.)).text_color(if failed { t.danger } else { t.muted }).child(icon))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(hint))
+                    .when(state == EmptyState::Empty && !network::is_server_path(app.panels[idx].path()), |d| {
                         d.child(small_button(&t, ("emptynew", idx)).child(tx("새 폴더")).on_click(cx.listener(move |this, _, _, cx| {
                             this.active = idx;
                             this.action("new_folder", cx);
@@ -1528,4 +1546,12 @@ impl App {
         }
         rows
     }
+}
+
+/// 빈 목록 자리에 무엇을 보여 줄지.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyState {
+    Loading,
+    Failed,
+    Empty,
 }
