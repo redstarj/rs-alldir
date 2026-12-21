@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.30 (2026-12-21)
+
+Fixed
+- The logo at the left of the menu row showed an "R" letter box; it now uses the existing app icon (red star)
+
 ## 0.21.29 (2026-12-21)
 
 New

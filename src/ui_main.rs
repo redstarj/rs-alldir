@@ -80,8 +80,17 @@ impl App {
             .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
     }
 
-    /// 메뉴 줄 왼쪽의 작은 로고. 이름 글자는 넣지 않고, 끌면 창이 움직인다.
-    fn app_logo(&self, t: &Theme) -> AnyElement {
+    /// 메뉴 줄 왼쪽의 작은 로고. 기존 앱 아이콘(빨간 별)을 그대로 쓰고, 끌면 창이 움직인다.
+    fn app_logo(&self, _t: &Theme) -> AnyElement {
+        static LOGO: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
+        let logo = LOGO
+            .get_or_init(|| {
+                std::sync::Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    include_bytes!("../assets/icon-256.png").to_vec(),
+                ))
+            })
+            .clone();
         div()
             .id("app-logo")
             .w(px(34.))
@@ -91,20 +100,7 @@ impl App {
             .items_center()
             .justify_center()
             .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .w(px(22.))
-                    .h(px(22.))
-                    .rounded(px(6.))
-                    .bg(t.accent)
-                    .text_color(rgb(0xffffff))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(13.))
-                    .child("R"),
-            )
+            .child(img(logo).w(px(22.)).h(px(22.)).rounded(px(6.)))
             .into_any_element()
     }
 
