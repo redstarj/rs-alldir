@@ -1827,7 +1827,7 @@ impl App {
             _ if id.starts_with("go_fav:") || id.starts_with("go_recent:") => {
                 let (list, n) = id.split_once(':').unwrap_or_default();
                 let target = n.parse::<usize>().ok().and_then(|n| {
-                    if list == "go_fav" { self.settings.favorites.get(n).cloned() } else { self.settings.recent_dirs.get(n).cloned() }
+                    if list == "go_fav" { self.settings.sorted_favorites().get(n).cloned() } else { self.settings.recent_dirs.get(n).cloned() }
                 });
                 if let Some(path) = target {
                     self.go_to_place(a, path);
@@ -3352,12 +3352,12 @@ impl App {
     }
 
     /// 이동 메뉴 `go_fav:N`·`go_recent:N` 칸이 가리키는 경로.
-    fn go_menu_path(&self, id: &str) -> Option<&PathBuf> {
+    fn go_menu_path(&self, id: &str) -> Option<PathBuf> {
         let (list, n) = id.split_once(':')?;
         let n = n.parse::<usize>().ok()?;
         match list {
-            "go_fav" => self.settings.favorites.get(n),
-            "go_recent" => self.settings.recent_dirs.get(n),
+            "go_fav" => self.settings.sorted_favorites().get(n).cloned(),
+            "go_recent" => self.settings.recent_dirs.get(n).cloned(),
             _ => None,
         }
     }

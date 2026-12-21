@@ -69,8 +69,12 @@ thread_local! {
 /// 아이콘 그림. 처음 한 번만 셸에 묻고, 못 가져오면 `None`.
 pub fn image(kind: Kind) -> Option<Arc<Image>> {
     CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        // exe·lnk처럼 파일마다 다른 아이콘이 무한히 쌓이지 않게 상한을 둔다.
+        if cache.len() > 512 && !cache.contains_key(&kind) {
+            cache.retain(|k, _| !matches!(k, Kind::Path(_)));
+        }
         cache
-            .borrow_mut()
             .entry(kind.clone())
             .or_insert_with(|| {
                 let (w, h, rgba) = load(&kind)?;

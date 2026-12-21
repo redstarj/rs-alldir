@@ -1129,12 +1129,22 @@ impl App {
             }
             4 => {
                 let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더")), ("last", tx("마지막으로 연 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
-                let mut favs: Vec<Item> = vec![note(&t, tx("즐겨찾기는 패널에서 폴더를 우클릭해 추가합니다. 패널 주소창 오른쪽 ▼ 목록에서 바로 이동할 수 있습니다."))];
+                let fav_sorts = [("manual", tx("직접 정한 순서")), ("frequent", tx("자주 쓰는 순")), ("recent", tx("최근 쓴 순"))]
+                    .map(|(value, label)| pick(label, s.fav_sort == value || (value == "manual" && !matches!(s.fav_sort.as_str(), "frequent" | "recent")), format!("fav_sort={value}")));
+                let mut favs: Vec<Item> = vec![
+                    row(&t, tx("즐겨찾기 순서"), tx("주소창 ▼ 목록과 이동 메뉴에 보이는 순서"), choices(&t, fav_sorts.to_vec(), cx)),
+                    row(&t, tx("현재 폴더를 즐겨찾기에 추가"), "", button(&t, tx("추가"), "fav_add_current", cx)),
+                ];
                 if s.favorites.is_empty() {
                     favs.push(note(&t, tx("아직 즐겨찾기가 없습니다")));
                 }
-                for fav in &s.favorites {
-                    favs.push(row(&t, fav.display().to_string(), "", div().into_any_element()));
+                for (i, fav) in s.favorites.iter().enumerate() {
+                    let controls = div().flex().flex_row().gap_1()
+                        .child(button(&t, "↑", &format!("fav_up:{i}"), cx))
+                        .child(button(&t, "↓", &format!("fav_down:{i}"), cx))
+                        .child(button(&t, "×", &format!("fav_del:{i}"), cx))
+                        .into_any_element();
+                    favs.push(row(&t, fav.display().to_string(), "", controls));
                 }
                 vec![
                     card(&t, tx("홈"), vec![row(&t, tx("처음 열 곳"), tx("프로그램을 켤 때와 새 탭이 처음 보여 줄 곳"), choices(&t, starts.to_vec(), cx))]),
@@ -1822,8 +1832,25 @@ impl App {
             "col_date" => self.settings.col_date = !self.settings.col_date,
             "col_type" => self.settings.col_type = !self.settings.col_type,
             "col_size" => self.settings.col_size = !self.settings.col_size,
+                "fav_add_current" => {
+                    let here = self.panels[self.active].path().to_path_buf();
+                    if !crate::mypc::is(&here) && !self.settings.favorites.contains(&here) {
+                        self.settings.favorites.push(here);
+                    }
+                }
                 _ => {
-                    if let Some((verb, arg)) = id.strip_prefix("user_command_").and_then(|r| r.split_once(':')) {
+                    if let Some(value) = id.strip_prefix("fav_sort=") {
+                        self.settings.fav_sort = value.to_string();
+                    } else if let Some((verb, arg)) = id.strip_prefix("fav_").and_then(|r| r.split_once(':')) {
+                        if let Ok(i) = arg.parse::<usize>() {
+                            match verb {
+                                "del" => { if i < self.settings.favorites.len() { self.settings.favorites.remove(i); } }
+                                "up" => { if i > 0 && i < self.settings.favorites.len() { self.settings.favorites.swap(i, i - 1); } }
+                                "down" => { if i + 1 < self.settings.favorites.len() { self.settings.favorites.swap(i, i + 1); } }
+                                _ => {}
+                            }
+                        }
+                    } else if let Some((verb, arg)) = id.strip_prefix("user_command_").and_then(|r| r.split_once(':')) {
                         if let Ok(i) = arg.parse::<usize>() {
                             match verb {
                                 "edit" => {

@@ -17,7 +17,7 @@ use hashbrown::HashTable;
 const DEAD: u8 = 1;
 /// 다시 읽기를 시작한 뒤 아직 디스크에서 못 본 항목.
 const STALE: u8 = 2;
-/// 지운 자리가 이만큼 넘고 전체의 1/4을 넘으면 정리한다.
+/// 지운 자리가 이만큼 넘고 전체의 1/8을 넘으면 정리한다. 이름 덩어리도 함께 줄어든다.
 const COMPACT_MIN: usize = 1024;
 
 /// 부모가 없는 폴더(`C:\` 같은 맨 위, 상대 경로의 빈 폴더)의 부모 번호.
@@ -435,7 +435,7 @@ impl Index {
     }
 
     fn compact_if_wasteful(&mut self) {
-        if self.dead < COMPACT_MIN || self.dead * 4 < self.entries.len() {
+        if self.dead < COMPACT_MIN || self.dead * 8 < self.entries.len() {
             return;
         }
         let mut fresh = Index::default();

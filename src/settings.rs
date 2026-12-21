@@ -65,6 +65,10 @@ pub struct Settings {
     pub autostart: bool,
     pub update_check: bool,
     pub favorites: Vec<PathBuf>,
+    /// 즐겨찾기 순서: "manual" 직접, "frequent" 자주 쓰는 순, "recent" 최근 쓴 순.
+    pub fav_sort: String,
+    /// 즐겨찾기 사용 기록 "횟수\t마지막(초)\t경로".
+    pub fav_use: Vec<String>,
     /// 최근 접속한 네트워크 주소(`\\서버[\공유]`), 최근 것이 앞.
     pub recent_unc: Vec<String>,
     /// 최근 연 로컬 폴더, 최근 것이 앞. 최대 [`RECENT_DIRS_MAX`]개.
@@ -119,6 +123,33 @@ impl Settings {
             (p == path).then(|| (v.to_string(), so.to_string()))
         })
     }
+    /// 즐겨찾기를 설정한 순서로. 자주/최근은 사용 기록 기준, 기록 없으면 뒤로.
+    pub fn sorted_favorites(&self) -> Vec<PathBuf> {
+        let mut list = self.favorites.clone();
+        if self.fav_sort == "frequent" || self.fav_sort == "recent" {
+            let stat = |p: &PathBuf| {
+                self.fav_use.iter().find_map(|line| {
+                    let mut it = line.splitn(3, '\t');
+                    let (count, last, path) = (it.next()?, it.next()?, it.next()?);
+                    (path == p.to_string_lossy()).then(|| (count.parse::<u64>().unwrap_or(0), last.parse::<u64>().unwrap_or(0)))
+                }).unwrap_or((0, 0))
+            };
+            let frequent = self.fav_sort == "frequent";
+            list.sort_by_key(|p| { let (c, l) = stat(p); std::cmp::Reverse(if frequent { (c, l) } else { (l, c) }) });
+        }
+        list
+    }
+    pub fn record_fav_use(&mut self, path: &std::path::Path) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let key = path.to_string_lossy().into_owned();
+        let mut count = 1u64;
+        self.fav_use.retain(|line| {
+            let mut it = line.splitn(3, '\t');
+            let (c, _, p) = (it.next().unwrap_or(""), it.next(), it.next().unwrap_or(""));
+            if p == key { count = c.parse::<u64>().unwrap_or(0) + 1; false } else { true }
+        });
+        self.fav_use.push(format!("{count}\t{now}\t{key}"));
+    }
     pub fn remember_folder(&mut self, path: &str, view: &str, sort: &str) {
         if path.is_empty() || path.contains('\t') { return; }
         self.folder_views.retain(|line| line.split('\t').next() != Some(path));
@@ -157,6 +188,8 @@ impl Default for Settings {
             autostart: false,
             update_check: true,
             favorites: Vec::new(),
+            fav_sort: "manual".into(),
+            fav_use: Vec::new(),
             recent_unc: Vec::new(),
             recent_dirs: Vec::new(),
             context_hidden: Vec::new(),
@@ -508,9 +541,11 @@ impl Settings {
         line("remember_folder_view", bool_text(self.remember_folder_view));
         line("welcome_seen", bool_text(self.welcome_seen));
         for item in &self.folder_views { line("folder_view", item); }
+        line("fav_sort", &self.fav_sort);
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
         }
+        for item in &self.fav_use { line("fav_use", item); }
         for addr in &self.recent_unc {
             line("recent_unc", addr);
         }
@@ -585,6 +620,8 @@ impl Settings {
                     }
                     continue;
                 }
+                "fav_sort" => { s.fav_sort = value.trim().to_string(); continue; }
+                "fav_use" => { if value.contains('\t') { s.fav_use.push(value.to_string()); } continue; }
                 "recent_unc" => {
                     if !seen_recent_unc {
                         s.recent_unc.clear();
@@ -790,6 +827,19 @@ mod tests {
     }
 
     #[test]
+    fn favorites_sort_by_use() {
+        let mut s = Settings { favorites: vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")], ..Default::default() };
+        s.fav_use = vec!["1\t100\ta".into(), "5\t50\tb".into(), "2\t200\tc".into()];
+        assert_eq!(s.sorted_favorites(), s.favorites);
+        s.fav_sort = "frequent".into();
+        assert_eq!(s.sorted_favorites(), vec![PathBuf::from("b"), PathBuf::from("c"), PathBuf::from("a")]);
+        s.fav_sort = "recent".into();
+        assert_eq!(s.sorted_favorites(), vec![PathBuf::from("c"), PathBuf::from("a"), PathBuf::from("b")]);
+        s.record_fav_use(std::path::Path::new("a"));
+        assert_eq!(s.sorted_favorites()[0], PathBuf::from("a"));
+    }
+
+    #[test]
     fn settings_survive_a_round_trip() {
         let original = Settings {
             theme: "light".into(),
@@ -819,6 +869,8 @@ mod tests {
             autostart: true,
             update_check: false,
             favorites: vec![PathBuf::from(r"C:\Users\a b\문서"), PathBuf::from(r"D:\자료")],
+            fav_sort: "frequent".into(),
+            fav_use: vec!["3\t1700000000\tD:\\자료".into()],
             recent_unc: vec![r"\\nas\docs".into(), r"\\192.168.0.2".into()],
             recent_dirs: vec![PathBuf::from(r"C:\작업\보고서"), PathBuf::from(r"D:\사진")],
             context_hidden: vec!["open".into(), "zip".into()],

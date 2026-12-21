@@ -2,6 +2,24 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.40 (2026-12-21)
+
+### English
+
+Fixed
+- The network folder badge looked like a fan. It is now a small globe on the yellow folder
+- Dialogs (delete, name conflict, compress, and other popups) blended into the background, especially in dark mode. The background now dims, dialog borders are thicker, and menu/dialog backgrounds and borders have stronger contrast in both themes
+- Favorites in Settings were read-only. They can now be added (current folder), removed, and reordered with up/down buttons, and the order shown in the address-bar list and Go menu can be manual, most used, or recently used
+- Memory crept up over time: per-file icons (exe/lnk/ico/msi/url) were cached without a limit, and the search index only compacted after a quarter of its entries were dead. The icon cache is now capped and the index compacts earlier, so its name storage shrinks too
+
+### 한국어
+
+고친 것
+- 네트워크 폴더 배지가 선풍기처럼 보였습니다. 이제 노란 폴더에 작은 지구본 모양입니다
+- 삭제·이름 겹침·압축하기 등 팝업창이 배경에 묻혀 잘 안 보였습니다(다크 모드에서 더 심함). 이제 배경이 어두워지고 팝업 테두리가 두꺼워졌으며, 다크·라이트 모두 메뉴·팝업 배경과 테두리 대비를 키웠습니다
+- 설정의 즐겨찾기를 수정할 수 없었습니다. 이제 현재 폴더 추가, 삭제, 위/아래 순서 바꾸기가 되고, 주소창 ▼ 목록과 이동 메뉴에 보이는 순서를 직접 정한 순서·자주 쓰는 순·최근 쓴 순 중에서 고를 수 있습니다
+- 메모리가 조금씩 늘던 원인: exe·lnk·ico·msi·url 파일마다 다른 아이콘을 제한 없이 쌓아 두고, 검색 색인은 지운 항목이 전체의 1/4을 넘어야 정리했습니다. 이제 아이콘 캐시에 상한을 두고 색인을 더 일찍 정리해 이름 저장 공간도 줄어듭니다
+
 ## 0.21.39 (2026-12-21)
 
 ### English

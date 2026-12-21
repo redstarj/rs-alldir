@@ -83,13 +83,10 @@ pub(crate) fn drive_icon(t: &Theme, kind: crate::mypc::DriveKind) -> AnyElement 
                 bx(4., 8., 18., 8., folder, folder_edge, 3.).into_any_element(),
                 bx(4., 13., 44., 24., folder, folder_edge, 4.).into_any_element(),
                 bx(4., 17., 44., 3., rgb(0xf7d774), rgb(0xf7d774), 1.).into_any_element(),
-                bx(33., 23., 17., 17., body, accent, 8.5).into_any_element(),
-                bx(38., 30.5, 7., 1.5, accent, accent, 1.).into_any_element(),
-                bx(40.5, 27., 1.5, 7., accent, accent, 1.).into_any_element(),
-                dot(37., 29.5, 3.5, accent).into_any_element(),
-                dot(42.5, 29.5, 3.5, accent).into_any_element(),
-                dot(39.75, 25., 3.5, accent).into_any_element(),
-                dot(39.75, 33.5, 3.5, accent).into_any_element(),
+                // 지구본 배지: 원 + 가로줄 + 세로 타원(좁은 둥근 상자).
+                bx(32., 22., 19., 19., body, accent, 9.5).into_any_element(),
+                bx(34.5, 30.75, 14., 1.5, accent, accent, 1.).into_any_element(),
+                bx(38.5, 24.5, 6., 14., body, accent, 3.).into_any_element(),
             ]
         }
         K::Optical => vec![
@@ -636,7 +633,7 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
             .child(label)
     };
     let mut list: Vec<AnyElement> = vec![div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("즐겨찾기")).into_any_element()];
-    for (i, path) in app.settings.favorites.iter().enumerate() {
+    for (i, path) in app.settings.sorted_favorites().iter().enumerate() {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         let gone = path.clone();
         list.push(
@@ -1239,6 +1236,10 @@ impl App {
     }
 
     pub(crate) fn go_to_place(&mut self, idx: usize, path: PathBuf) {
+        if self.settings.favorites.contains(&path) {
+            self.settings.record_fav_use(&path);
+            self.save_settings();
+        }
         self.active = idx;
         self.cancel_input();
         let (h, s) = (self.show_hidden(), self.sort());
