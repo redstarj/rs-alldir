@@ -10,8 +10,8 @@ instead of opening four separate tools.
 
 ## Features
 
-- **1–4 panels** with tabs, address bar, favorites and recent folders
-- **File list:** name / date / type / size columns, sorting, list and grid (thumbnail) views,
+- **1–4 panels** with tabs (reopen closed tabs), address bar (subfolder completion), favorites and recent folders
+- **File list:** name / date / type / size columns, sorting, list filter and pattern select, list and grid (thumbnail) views,
   extension colors, optional folder-size column
 - **Preview:** images, text, PDF (built-in Windows.Data.Pdf, no extra DLL),
   Word / Excel / PowerPoint / Hangul (hwp, hwpx) documents with tables and headings,
@@ -58,13 +58,16 @@ use [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1).
 | Enter / Backspace | Open / parent folder |
 | Tab | Switch panel |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New tab / close tab / next tab |
+| Ctrl+Shift+T / Ctrl+Shift+Tab | Reopen closed tab / previous tab |
 | Ctrl+C / X / V / A | Copy / cut / paste / select all |
+| Ctrl+E / Ctrl+M / Ctrl+I | Filter list / select by pattern / invert selection |
 | F2 / Ctrl+F2 | Rename / batch rename |
 | F4 | Edit |
 | F5 / F6 | Copy / move to the other panel |
 | Delete / Shift+Delete | Delete (Recycle Bin) / delete permanently |
 | Ctrl+Z | Undo |
-| Ctrl+Shift+N | New folder |
+| Ctrl+Shift+N (Ctrl+N) | New folder |
+| Alt+← / Alt+→ / Alt+↑ | Back / forward / up |
 | Ctrl+L / Ctrl+F / Ctrl+Shift+F | Type a path / search / search window |
 | Ctrl+, | Settings |
 
@@ -77,6 +80,20 @@ cargo +nightly build --release
 ```
 
 Rust nightly and the Visual Studio C++ Build Tools are required (GPUI needs nightly).
+
+- **Release files** don't need to be built by hand. Pushing a tag such as `v0.21.35` makes the
+  GitHub Actions Windows runner build with nightly and publish the regular and portable zips with
+  their SHA-256 values ([`.github/workflows/release.yml`](.github/workflows/release.yml)). A manual run without a tag only keeps the zips as artifacts.
+- **To check without Visual Studio**, run the Windows-target checks with the GNU toolchain.
+  On Linux or WSL, install MinGW (`gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`), then:
+
+  ```sh
+  rustup +nightly target add x86_64-pc-windows-gnu
+  cargo +nightly clippy --target x86_64-pc-windows-gnu --locked
+  cargo +nightly test --locked   # tests that use Windows paths or APIs run only on Windows
+  ```
+
+  Binaries built this way are not the release build; releases are the MSVC builds made by Actions.
 
 ## Version history
 

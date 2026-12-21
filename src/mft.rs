@@ -328,6 +328,7 @@ mod tests {
     ];
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn home_and_drives_are_listed_with_the_same_rules_as_the_ordinary_index() {
         let request = Request { home: r"C:\users\ME".into(), extras: vec![r"C:\".into(), r"E:\".into()], rules: vec!["secret".into()], limit: 100 };
         let (total, skipped, got) = answer(&request, FILES);
@@ -338,6 +339,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn the_limit_stops_the_list_and_a_cut_answer_is_an_error() {
         let request = Request { home: r"C:\Users".into(), limit: 2, ..Default::default() };
         assert_eq!(answer(&request, FILES).0, 2);

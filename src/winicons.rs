@@ -294,9 +294,11 @@ fn load(_kind: &Kind) -> Option<(u32, u32, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
 
     #[test]
+    #[cfg(windows)] // 윈도우 API를 쓴다
     fn windows_gives_folder_drive_and_file_icons() {
         for kind in [Kind::Folder, Kind::Drive, Kind::File("txt".into()), Kind::File(String::new())] {
             let image = load(&kind).unwrap_or_else(|| panic!("{kind:?} 아이콘을 못 가져왔다"));

@@ -9,8 +9,8 @@ Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기�
 
 ## 기능
 
-- **패널 1~4개**와 탭, 주소줄, 즐겨찾기, 최근 폴더
-- **파일 목록**: 이름·날짜·유형·크기 열, 정렬, 목록/격자(섬네일) 보기,
+- **패널 1~4개**와 탭(닫은 탭 다시 열기), 주소줄(하위 폴더 자동 완성), 즐겨찾기, 최근 폴더
+- **파일 목록**: 이름·날짜·유형·크기 열, 정렬, 목록 필터·패턴 선택, 목록/격자(섬네일) 보기,
   확장자 색상, 폴더 크기 열(선택)
 - **미리보기**: 그림, 글, PDF(Windows 내장 Windows.Data.Pdf, 별도 DLL 없음),
   워드·엑셀·파워포인트·한글(hwp, hwpx) 문서의 표·제목 구조, 두 파일 비교
@@ -54,13 +54,16 @@ Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기�
 | Enter / Backspace | 열기 / 상위 폴더 |
 | Tab | 패널 전환 |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | 새 탭 / 탭 닫기 / 탭 전환 |
+| Ctrl+Shift+T / Ctrl+Shift+Tab | 닫은 탭 다시 열기 / 이전 탭 |
 | Ctrl+C / X / V / A | 복사 / 잘라내기 / 붙여넣기 / 모두 선택 |
+| Ctrl+E / Ctrl+M / Ctrl+I | 목록 필터 / 패턴으로 고르기 / 선택 반전 |
 | F2 / Ctrl+F2 | 이름 변경 / 일괄 이름 변경 |
 | F4 | 편집 |
 | F5 / F6 | 반대 패널로 복사 / 이동 |
 | Delete / Shift+Delete | 삭제(휴지통) / 영구 삭제 |
 | Ctrl+Z | 되돌리기 |
-| Ctrl+Shift+N | 새 폴더 |
+| Ctrl+Shift+N (Ctrl+N) | 새 폴더 |
+| Alt+← / Alt+→ / Alt+↑ | 뒤로 / 앞으로 / 위로 |
 | Ctrl+L / Ctrl+F / Ctrl+Shift+F | 경로 입력 / 검색 / 검색 창 |
 | Ctrl+, | 설정 |
 
@@ -73,6 +76,20 @@ cargo +nightly build --release
 ```
 
 Rust nightly와 Visual Studio C++ 빌드 도구가 필요합니다(GPUI가 nightly를 요구합니다).
+
+- **릴리스 파일**은 직접 만들 필요가 없습니다. `v0.21.35` 같은 태그를 올리면 GitHub Actions의
+  Windows 러너가 nightly로 빌드해 일반판·포터블판 zip과 SHA-256 값을 릴리스에 올립니다
+  ([`.github/workflows/release.yml`](.github/workflows/release.yml)). 태그 없이 수동 실행하면 zip을 아티팩트로만 남깁니다.
+- **Visual Studio 없이 확인만** 하려면 GNU 툴체인으로 Windows 대상 검사를 돌릴 수 있습니다.
+  리눅스·WSL에서는 MinGW(`gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`)를 설치한 뒤:
+
+  ```sh
+  rustup +nightly target add x86_64-pc-windows-gnu
+  cargo +nightly clippy --target x86_64-pc-windows-gnu --locked
+  cargo +nightly test --locked   # 윈도우 경로·API를 쓰는 테스트는 윈도우에서만 돕니다
+  ```
+
+  이렇게 만든 실행 파일은 배포용이 아닙니다. 배포판은 위 Actions가 만든 MSVC 빌드입니다.
 
 ## 버전 기록
 

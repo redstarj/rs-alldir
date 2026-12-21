@@ -77,7 +77,7 @@ use theme::Theme;
 use ui_panel::quick_places;
 pub(crate) use panel::{name_key, sort_mark, toggled_sort, NameKey, Panel, Tab};
 #[cfg(test)]
-pub(crate) use panel::{natural_cmp, nearest_in_next_row, sort_entries, zip_stem, Entry};
+pub(crate) use panel::{natural_cmp, nearest_in_next_row, sort_entries, Entry};
 pub(crate) use format::{fmt_date, fmt_size, input_line, side_text, tab_label, ui_font};
 #[cfg(test)]
 pub(crate) use format::fmt_local;
@@ -189,6 +189,48 @@ enum InputMode {
     UserCommandName,
     /// 사용자 명령 실행 글 입력.
     UserCommandCommand,
+    /// 목록 필터 입력. 칠 때마다 바로 거른다.
+    Filter,
+    /// 패턴으로 고르기(`*.jpg` 등).
+    SelectPattern,
+}
+
+/// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
+#[derive(Default)]
+struct Suggest {
+    /// 이름을 읽어 둔 부모 폴더(친 글 그대로, 끝의 `\` 포함).
+    parent: String,
+    /// 그 폴더의 하위 폴더 이름들.
+    names: Vec<String>,
+    /// 백그라운드로 읽는 중이면 (부모, 채널).
+    rx: Option<(String, Receiver<Vec<String>>)>,
+    /// 지금 보이는 제시(전체 경로 글).
+    items: Vec<String>,
+    /// 방향키로 고른 제시.
+    sel: Option<usize>,
+}
+
+/// 자동 완성에 보일 최대 개수.
+const SUGGEST_MAX: usize = 12;
+
+/// 친 주소를 (부모 폴더 글, 이어 칠 이름)으로 나눈다. 로컬 드라이브 경로만 다룬다(네트워크 주소는 묻다가 멈출 수 있다).
+fn suggest_split(text: &str) -> Option<(&str, &str)> {
+    let cut = text.rfind(['\\', '/'])?;
+    let (parent, prefix) = (&text[..=cut], &text[cut + 1..]);
+    let bytes = parent.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    (drive && !parent.starts_with("\\\\")).then_some((parent, prefix))
+}
+
+/// 부모 폴더의 이름들 중 이어 칠 글로 시작하는 것(대소문자 무시)을 전체 경로 글로.
+fn suggest_items(parent: &str, names: &[String], prefix: &str) -> Vec<String> {
+    let lower = prefix.to_lowercase();
+    names
+        .iter()
+        .filter(|n| n.to_lowercase().starts_with(&lower) && !n.eq_ignore_ascii_case(prefix))
+        .take(SUGGEST_MAX)
+        .map(|n| format!("{parent}{n}"))
+        .collect()
 }
 
 /// 압축 추가 옵션 창의 상태. 이름 칸은 `input`이 들고 있고, 칸을 옮길 때 여기에 옮겨 적는다.
@@ -513,7 +555,22 @@ struct App {
     archive_pw: Option<String>,
     pending_archive: Option<PathBuf>,
     capture_shortcut: Option<keymap::Action>,
+    /// 닫은 탭(최근 것이 뒤). Ctrl+Shift+T로 다시 연다.
+    closed_tabs: Vec<Tab>,
+    /// 최근 폴더에 마지막으로 적은 경로. 같은 곳을 거듭 적지 않는다.
+    recent_seen: Option<PathBuf>,
+    /// 마지막으로 쓴 고르기 패턴.
+    last_pattern: String,
+    /// 주소창 자동 완성.
+    suggest: Suggest,
 }
+
+/// 도움말 > 변경 기록이 여는 곳.
+const CHANGELOG_URL_KO: &str = "https://github.com/redstarj/rs-alldir/blob/main/CHANGELOG.md";
+const CHANGELOG_URL_EN: &str = "https://github.com/redstarj/rs-alldir/blob/main/CHANGELOG.en.md";
+
+/// 다시 열 수 있게 기억할 닫은 탭 수.
+const CLOSED_TABS_MAX: usize = 20;
 
 impl App {
     /// 고른 첫 파일을 편집 프로그램으로 연다.
@@ -1051,6 +1108,10 @@ impl App {
             self.status = reason;
             loaded = true;
         }
+        if self.poll_suggest() {
+            cx.notify();
+        }
+        self.note_recent_dir();
         if loaded {
             cx.notify();
         }
@@ -1081,6 +1142,8 @@ impl App {
             self.user_command_pending_name.clear();
         }
         self.compress.password.clear();
+        self.suggest.items.clear();
+        self.suggest.sel = None;
         self.input_mode = InputMode::None;
         self.input.clear();
         self.input_targets.clear();
@@ -1450,7 +1513,9 @@ impl App {
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
-            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel")
+            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
+            && !id.starts_with("go_fav:")
+            && !id.starts_with("go_recent:")
             && !id.starts_with("archive_opt_")
             && !id.starts_with("sort_")
             && !id.starts_with("view_")
@@ -1509,9 +1574,81 @@ impl App {
             "close_tab" => {
                 if self.panels[a].tabs.len() > 1 {
                     let ti = self.panels[a].tab;
-                    self.panels[a].tabs.remove(ti);
+                    let closed = self.panels[a].tabs.remove(ti);
+                    self.remember_closed_tab(closed);
                     self.panels[a].tab = self.panels[a].tab.min(self.panels[a].tabs.len() - 1);
                     self.refresh_panel(a);
+                }
+            }
+            "next_tab" | "prev_tab" => {
+                let n = self.panels[a].tabs.len();
+                if n > 1 {
+                    let cur = self.panels[a].tab;
+                    self.panels[a].tab = if id == "next_tab" { (cur + 1) % n } else { (cur + n - 1) % n };
+                    self.refresh_panel(a);
+                }
+            }
+            "reopen_tab" => match self.closed_tabs.pop() {
+                Some(tab) => {
+                    let shown = tab.path.display().to_string();
+                    self.panels[a].tabs.push(tab);
+                    self.panels[a].tab = self.panels[a].tabs.len() - 1;
+                    self.refresh_panel(a);
+                    self.status = tf!("닫은 탭을 다시 열었습니다: {shown}"; shown);
+                }
+                None => self.status = tx("다시 열 탭이 없습니다").into(),
+            },
+            "path_input" => {
+                let path = self.panels[a].display_path();
+                self.start_input(InputMode::Path, path);
+            }
+            "go_back" => self.nav(a, netjobs::Nav::Back),
+            "go_forward" => self.nav(a, netjobs::Nav::Fwd),
+            "go_up" => self.nav(a, netjobs::Nav::Up),
+            "filter" => {
+                let current = self.panels[a].filter.clone();
+                self.start_input(InputMode::Filter, current);
+            }
+            "filter_clear" => self.set_filter(a, String::new()),
+            "select_pattern" => {
+                let last = self.last_pattern.clone();
+                self.start_input(InputMode::SelectPattern, last);
+            }
+            "invert_selection" => {
+                self.panels[a].invert_selection();
+                self.status = tf!("{}개 선택", self.panels[a].selected.len());
+            }
+            "select_none" => {
+                let p = &mut self.panels[a];
+                p.selected.clear();
+                p.anchor = p.cursor;
+            }
+            "help_keys" => {
+                self.settings_page = 8;
+                self.show_settings = true;
+            }
+            "help_update" | "help_about" => {
+                self.settings_page = ui_settings::INFO_PAGE;
+                self.show_settings = true;
+                if id == "help_update" {
+                    self.check_update();
+                } else {
+                    self.check_update_on_info();
+                }
+            }
+            "help_changelog" => {
+                let url = if lang::current() == lang::Lang::Ko { CHANGELOG_URL_KO } else { CHANGELOG_URL_EN };
+                if let Err(e) = fs_ops::open_path(std::path::Path::new(url)) {
+                    self.status = e;
+                }
+            }
+            _ if id.starts_with("go_fav:") || id.starts_with("go_recent:") => {
+                let (list, n) = id.split_once(':').unwrap_or_default();
+                let target = n.parse::<usize>().ok().and_then(|n| {
+                    if list == "go_fav" { self.settings.favorites.get(n).cloned() } else { self.settings.recent_dirs.get(n).cloned() }
+                });
+                if let Some(path) = target {
+                    self.go_to_place(a, path);
                 }
             }
             "rename" => {
@@ -2095,10 +2232,117 @@ impl App {
                 self.user_command_pending_name.clear();
                 self.user_commands_open = true;
             }
+            InputMode::Filter => self.set_filter(a, text),
+            InputMode::SelectPattern => {
+                if !text.is_empty() {
+                    let added = self.panels[a].select_matching(&text);
+                    self.status = tf!("{added}개를 더 골랐습니다 ({pattern})"; added, pattern = text);
+                    self.last_pattern = text;
+                }
+            }
             InputMode::None | InputMode::SettingsFind => {}
         }
         self.cancel_input();
         cx.notify();
+    }
+
+    /// 패널 목록 필터를 걸거나 바꾸거나 푼다(빈 글). 상태 줄에 결과를 알린다.
+    fn set_filter(&mut self, panel: usize, filter: String) {
+        let sort = self.sort();
+        let p = &mut self.panels[panel];
+        if !p.set_filter(&filter, &sort) {
+            self.status = tx("이 위치에서는 이 작업을 할 수 없습니다").into();
+            return;
+        }
+        self.status = if p.filter.is_empty() {
+            tx("필터를 풀었습니다").into()
+        } else {
+            let (shown, total) = (p.entries.len(), p.entries.len() + p.filtered_out.len());
+            tf!("필터 {filter}: {shown}/{total}개 보임 (Esc 풀기)"; filter = p.filter, shown, total)
+        };
+    }
+
+    /// 닫은 탭을 기억한다(다시 열기용).
+    pub(crate) fn remember_closed_tab(&mut self, tab: Tab) {
+        self.closed_tabs.push(tab);
+        if self.closed_tabs.len() > CLOSED_TABS_MAX {
+            self.closed_tabs.remove(0);
+        }
+    }
+
+    /// 입력 글이 바뀌었다. 필터는 바로 거르고, 주소 입력은 자동 완성을 고친다.
+    fn input_changed(&mut self) {
+        match self.input_mode {
+            InputMode::Filter => {
+                let text = self.input.text.clone();
+                let sort = self.sort();
+                self.panels[self.active].set_filter(&text, &sort);
+            }
+            InputMode::Path => self.update_suggest(),
+            _ => {}
+        }
+    }
+
+    /// 주소창 글에 맞춰 자동 완성을 고친다. 처음 보는 부모 폴더는 백그라운드에서 읽는다.
+    fn update_suggest(&mut self) {
+        let text = self.input.text.clone();
+        let Some((parent, prefix)) = suggest_split(&text) else {
+            self.suggest.items.clear();
+            self.suggest.sel = None;
+            return;
+        };
+        if self.suggest.parent != parent {
+            let pending = self.suggest.rx.as_ref().is_some_and(|(p, _)| p == parent);
+            if !pending {
+                let (tx_names, rx) = std::sync::mpsc::channel();
+                let dir = PathBuf::from(parent);
+                let show_hidden = self.show_hidden();
+                std::thread::spawn(move || {
+                    let mut names: Vec<String> = std::fs::read_dir(&dir)
+                        .map(|rd| {
+                            rd.flatten()
+                                .take(5000)
+                                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                                .filter(|e| show_hidden || !panel::is_hidden(&e.file_name().to_string_lossy(), e.metadata().ok().as_ref()))
+                                .map(|e| e.file_name().to_string_lossy().into_owned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    names.sort_by_cached_key(|n| name_key(n));
+                    let _ = tx_names.send(names);
+                });
+                self.suggest.rx = Some((parent.to_string(), rx));
+            }
+            self.suggest.items.clear();
+            self.suggest.sel = None;
+            return;
+        }
+        self.suggest.items = suggest_items(parent, &self.suggest.names, prefix);
+        self.suggest.sel = self.suggest.sel.filter(|&i| i < self.suggest.items.len());
+    }
+
+    /// 자동 완성 폴더 읽기가 끝났으면 받는다. 다시 그려야 하면 true.
+    fn poll_suggest(&mut self) -> bool {
+        let Some((parent, rx)) = &self.suggest.rx else { return false };
+        let Ok(names) = rx.try_recv() else { return false };
+        self.suggest.parent = parent.clone();
+        self.suggest.names = names;
+        self.suggest.rx = None;
+        if self.input_mode == InputMode::Path {
+            self.update_suggest();
+        }
+        true
+    }
+
+    /// 고른(없으면 첫) 제시를 주소칸에 넣는다. 이어서 그 아래 폴더를 제시하게 끝에 `\`를 붙인다.
+    fn accept_suggest(&mut self) -> bool {
+        let Some(item) = self.suggest.sel.or((!self.suggest.items.is_empty()).then_some(0)).and_then(|i| self.suggest.items.get(i)).cloned() else {
+            return false;
+        };
+        self.input.set(format!("{item}\\"));
+        self.suggest.sel = None;
+        self.update_suggest();
+        true
     }
 
     /// 위 검색 결과가 떠 있을 때의 키: 위·아래·PageUp/Down으로 고르고(이동 없이 미리보기),
@@ -2165,7 +2409,31 @@ impl App {
 
         if self.input_mode != InputMode::None {
             // 글자는 IME·WM_CHAR 경로(EntityInputHandler)로만 들어온다. 여기서 또 넣으면 두 번 들어간다.
+            let suggesting = self.input_mode == InputMode::Path && !self.suggest.items.is_empty();
             match key {
+                // 주소 자동 완성: ↓↑로 고르고 Tab으로 넣는다. 고른 채 Enter면 그 폴더로 간다.
+                "down" if suggesting => {
+                    let n = self.suggest.items.len();
+                    self.suggest.sel = Some(self.suggest.sel.map_or(0, |i| (i + 1) % n));
+                }
+                "up" if suggesting => {
+                    let n = self.suggest.items.len();
+                    self.suggest.sel = Some(self.suggest.sel.map_or(n - 1, |i| (i + n - 1) % n));
+                }
+                "tab" if suggesting => {
+                    self.accept_suggest();
+                }
+                "enter" if suggesting && self.suggest.sel.is_some() => {
+                    if let Some(item) = self.suggest.sel.and_then(|i| self.suggest.items.get(i)).cloned() {
+                        self.input.set(item);
+                    }
+                    self.confirm_input(cx);
+                }
+                // 필터 입력에서 Esc는 필터를 풀고 닫는다.
+                "escape" if self.input_mode == InputMode::Filter => {
+                    self.cancel_input();
+                    self.set_filter(self.active, String::new());
+                }
                 // 설정 찾기는 글자를 칠 때마다 바로 걸러 보이므로 Enter가 할 일이 없다.
                 "enter" if self.input_mode == InputMode::SettingsFind => {}
                 "enter" if self.search_open => self.run_search(cx),
@@ -2216,6 +2484,9 @@ impl App {
                 }
                 _ => {}
             }
+            if matches!(key, "backspace" | "delete" | "v" | "x") {
+                self.input_changed();
+            }
             cx.notify();
             return;
         }
@@ -2246,32 +2517,14 @@ impl App {
             cx.notify();
             return;
         }
+        // Ctrl+"+"(Shift+=)와 Ctrl+"_"도 확대·축소로 받는다. "+"는 단축키로 적을 수 없어 이렇게 맞춘다.
+        let key = match key {
+            "+" | "plus" if mods.control => "=",
+            "_" | "underscore" if mods.control => "-",
+            other => other,
+        };
         if let Some(act) = self.keymap.action_for(mods.control, mods.alt, mods.shift, key) {
-            use keymap::Action::*;
-            match act {
-                QuickSearch => self.open_search(false),
-                FindWindow => self.open_search(true),
-                Settings => self.show_settings = !self.show_settings,
-                NewTab => self.action("new_tab", cx),
-                CloseTab => self.action("close_tab", cx),
-                NextTab => { self.panels[a].tab = (self.panels[a].tab + 1) % self.panels[a].tabs.len(); self.refresh_panel(a); }
-                SelectAll => self.action("select_all", cx),
-                Rename => self.action("rename", cx),
-                BatchRename => self.action("batch_rename", cx),
-                Delete => self.action("delete", cx),
-                Edit => self.action("edit", cx),
-                DeletePermanent => self.action("delete_permanent", cx),
-                Undo => self.action("undo", cx),
-                Copy => self.action("copy", cx),
-                Cut => self.action("cut", cx),
-                Paste => self.action("paste", cx),
-                Refresh => self.action("refresh", cx),
-                NewFolder => self.action("new_folder", cx),
-                Preview => self.action("toggle_preview", cx),
-                PathInput => { let path = self.panels[a].display_path(); self.start_input(InputMode::Path, path); }
-                CopyOther => self.action("copy_other", cx),
-                MoveOther => self.action("move_other", cx),
-            }
+            self.run_key_action(act, cx);
             cx.notify();
             return;
         }
@@ -2297,43 +2550,25 @@ impl App {
                 _ => {}
             }
         }
+        // 예전에는 Ctrl+글자를 Shift·Alt가 섞여도 받았다(Ctrl+Shift+C도 복사). 그 동작을 지키려고,
+        // 딱 맞는 키가 없으면 Shift·Alt를 뺀 Ctrl+키로 한 번 더 찾는다. Ctrl 조합은 글자 찾기로 넘기지 않는다.
         if mods.control {
-            match key {
-                "c" => self.action("copy", cx),
-                "x" => self.action("cut", cx),
-                "v" => self.action("paste", cx),
-                "a" => self.action("select_all", cx),
-                "t" => self.action("new_tab", cx),
-                "w" => self.action("close_tab", cx),
-                "n" => self.action("new_folder", cx),
-                "r" => self.action("refresh", cx),
-                "p" => self.action("toggle_preview", cx),
-                "f" => self.open_search(false),
-                "l" => {
-                    let path = self.panels[a].display_path();
-                    self.start_input(InputMode::Path, path);
-                }
-                "1" | "2" | "3" | "4" => {
-                    if let Ok(n) = key.parse::<usize>() {
-                        self.set_panel_count(n);
-                    }
-                }
-                // 그림·PDF 미리보기 확대·축소 (Ctrl+0은 원래 크기).
-                "=" | "+" | "equal" | "equals" | "plus" => { self.zoom_preview(1); }
-                "-" | "minus" | "underscore" => { self.zoom_preview(-1); }
-                "0" => { self.preview_zoom = 1.0; }
-                _ => {}
+            if let Some(act) = self.keymap.action_for(true, false, false, key) {
+                self.run_key_action(act, cx);
             }
             cx.notify();
             return;
         }
-
+        // Alt+Shift+←처럼 Shift가 섞여도 Alt 조합(뒤로·앞으로·위로·속성)으로 받는다.
+        if mods.alt && mods.shift {
+            if let Some(act) = self.keymap.action_for(false, true, false, key) {
+                self.run_key_action(act, cx);
+                cx.notify();
+                return;
+            }
+        }
         match key {
-            // Alt+←/→/↑: 탐색기처럼 뒤로, 앞으로, 위로. Alt+Enter: 속성.
-            "left" if mods.alt => self.nav(a, netjobs::Nav::Back),
-            "right" if mods.alt => self.nav(a, netjobs::Nav::Fwd),
-            "up" if mods.alt => self.nav(a, netjobs::Nav::Up),
-            "enter" if mods.alt => self.action("properties", cx),
+            // 뒤로·앞으로·위로(Alt+방향키)와 속성(Alt+Enter)은 이제 단축키 표에 있다.
             "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => self.move_cursor(key, mods.shift, false),
             "menu" => self.keyboard_menu(),
             "f10" if mods.shift => self.keyboard_menu(),
@@ -2344,16 +2579,13 @@ impl App {
             }
             "backspace" => self.nav(a, netjobs::Nav::Up),
             "tab" => self.active = (a + 1) % self.panels.len(),
-            "delete" => {
-                if mods.shift {
-                    self.action("delete_permanent", cx);
-                } else {
-                    self.action("delete", cx);
+            // Delete·F2·F5·F6은 단축키 표에서 처리한다. 설정에서 키를 바꾸면 옛 키는 더 이상 먹지 않는다.
+            // Shift가 섞인 F키(Shift+F2 등)는 예전처럼 Shift를 뺀 키로 받는다.
+            _ if mods.shift && !mods.alt && self.keymap.action_for(false, false, false, key).is_some() && key != "delete" => {
+                if let Some(act) = self.keymap.action_for(false, false, false, key) {
+                    self.run_key_action(act, cx);
                 }
             }
-            "f2" => self.action("rename", cx),
-            "f5" => self.action("copy_other", cx),
-            "f6" => self.action("move_other", cx),
             // 글자를 치면 그 이름으로 시작하는 줄로 간다. 같은 글자를 거듭 치면 다음 줄로 넘어간다.
             _ if !mods.alt && ks.key_char.as_deref().is_some_and(|c| c.chars().count() == 1 && !c.trim().is_empty()) => {
                 let typed = ks.key_char.clone().unwrap_or_default().to_lowercase();
@@ -2380,6 +2612,12 @@ impl App {
                 }
             }
             "escape" => {
+                // 필터가 걸려 있으면 첫 Esc는 필터만 푼다.
+                if self.open_menu.is_none() && self.context_menu.is_none() && self.path_popup.is_none() && !self.panels[a].filter.is_empty() {
+                    self.set_filter(a, String::new());
+                    cx.notify();
+                    return;
+                }
                 self.open_menu = None;
                 self.open_submenu = None;
                 self.context_menu = None;
@@ -2395,6 +2633,73 @@ impl App {
 }
 
 impl App {
+    /// 지금 패널이 다 읽은 로컬 폴더면 최근 폴더에 적는다.
+    fn note_recent_dir(&mut self) {
+        let p = &self.panels[self.active];
+        if p.is_loading() || p.error.is_some() || p.archive_inner().is_some() || p.is_mypc() {
+            return;
+        }
+        let path = p.path();
+        if self.recent_seen.as_ref() == Some(path) || network::is_server_path(path) || network::is_unc(path) || netjobs::is_remote(path) {
+            return;
+        }
+        let path = path.clone();
+        settings::push_recent_dir(&mut self.settings.recent_dirs, &path);
+        self.recent_seen = Some(path);
+        self.save_settings();
+    }
+
+    /// 단축키 표의 액션을 실행한다. 메뉴·키 입력이 같은 길을 쓴다.
+    fn run_key_action(&mut self, act: keymap::Action, cx: &mut Context<Self>) {
+        use keymap::Action::*;
+        let a = self.active;
+        match act {
+            QuickSearch => self.open_search(false),
+            FindWindow => self.open_search(true),
+            Settings => self.show_settings = !self.show_settings,
+            NewTab => self.action("new_tab", cx),
+            CloseTab => self.action("close_tab", cx),
+            NextTab => self.action("next_tab", cx),
+            PrevTab => self.action("prev_tab", cx),
+            ReopenTab => self.action("reopen_tab", cx),
+            SelectAll => self.action("select_all", cx),
+            Rename => self.action("rename", cx),
+            BatchRename => self.action("batch_rename", cx),
+            Delete => self.action("delete", cx),
+            Edit => self.action("edit", cx),
+            DeletePermanent => self.action("delete_permanent", cx),
+            Undo => self.action("undo", cx),
+            Copy => self.action("copy", cx),
+            Cut => self.action("cut", cx),
+            Paste => self.action("paste", cx),
+            Refresh => self.action("refresh", cx),
+            NewFolder | NewFolderAlt => self.action("new_folder", cx),
+            Preview => self.action("toggle_preview", cx),
+            PathInput => self.action("path_input", cx),
+            CopyOther => self.action("copy_other", cx),
+            MoveOther => self.action("move_other", cx),
+            Back => self.nav(a, netjobs::Nav::Back),
+            Forward => self.nav(a, netjobs::Nav::Fwd),
+            Up => self.nav(a, netjobs::Nav::Up),
+            Properties => self.action("properties", cx),
+            Filter => self.action("filter", cx),
+            SelectPattern => self.action("select_pattern", cx),
+            InvertSelection => self.action("invert_selection", cx),
+            SelectNone => self.action("select_none", cx),
+            Panels1 => self.set_panel_count(1),
+            Panels2 => self.set_panel_count(2),
+            Panels3 => self.set_panel_count(3),
+            Panels4 => self.set_panel_count(4),
+            ZoomIn => {
+                self.zoom_preview(1);
+            }
+            ZoomOut => {
+                self.zoom_preview(-1);
+            }
+            ZoomReset => self.preview_zoom = 1.0,
+        }
+    }
+
     /// 방향키 등으로 커서를 옮긴다. `range`(Shift)는 시작점부터 고르고, `keep`(Ctrl)은 고른 것을 그대로 둔다.
     fn move_cursor(&mut self, key: &str, range: bool, keep: bool) {
         let grid = self.settings.is_grid();
@@ -2513,6 +2818,7 @@ impl EntityInputHandler for App {
     ) {
         if self.input_mode != InputMode::None {
             self.input.replace(range, text);
+            self.input_changed();
             cx.notify();
         }
     }
@@ -2526,6 +2832,7 @@ impl EntityInputHandler for App {
     ) {
         if self.input_mode != InputMode::None {
             self.input.mark(range, new_text);
+            self.input_changed();
             cx.notify();
         }
     }
@@ -2658,6 +2965,22 @@ impl App {
             "copy_other" => CopyOther,
             "move_other" => MoveOther,
             "edit" => Edit,
+            "next_tab" => NextTab,
+            "prev_tab" => PrevTab,
+            "reopen_tab" => ReopenTab,
+            "path_input" => PathInput,
+            "go_back" => Back,
+            "go_forward" => Forward,
+            "go_up" => Up,
+            "properties" => Properties,
+            "filter" => Filter,
+            "select_pattern" => SelectPattern,
+            "invert_selection" => InvertSelection,
+            "select_none" => SelectNone,
+            "panels_1" => Panels1,
+            "panels_2" => Panels2,
+            "panels_3" => Panels3,
+            "panels_4" => Panels4,
             _ => return None,
         })
     }
@@ -2791,6 +3114,17 @@ impl App {
                 }
             }
             "close_tab" => (panel.tabs.len() <= 1).then_some("마지막 탭은 닫을 수 없습니다"),
+            "next_tab" | "prev_tab" => (panel.tabs.len() <= 1).then_some("탭이 하나뿐입니다"),
+            "reopen_tab" => self.closed_tabs.is_empty().then_some("다시 열 탭이 없습니다"),
+            "go_back" => panel.tabs[panel.tab].back.is_empty().then_some("뒤로 갈 곳이 없습니다"),
+            "go_forward" => panel.tabs[panel.tab].fwd.is_empty().then_some("앞으로 갈 곳이 없습니다"),
+            "go_up" => (panel.up_target().is_none() && panel.archive_inner().is_none()).then_some("더 위로 갈 곳이 없습니다"),
+            "filter" => special_place.then_some("이 위치에서는 이 작업을 할 수 없습니다"),
+            "filter_clear" => panel.filter.is_empty().then_some("걸린 필터가 없습니다"),
+            "select_pattern" | "invert_selection" => panel.entries.is_empty().then_some("이 폴더는 비어 있습니다"),
+            "select_none" => panel.selected.is_empty().then_some("고른 것이 없습니다"),
+            "go_fav_none" => Some("아직 즐겨찾기가 없습니다"),
+            "go_recent_none" => Some("최근 폴더가 없습니다"),
             "switch_panel" => (self.panels.len() < 2).then_some("패널이 하나뿐입니다"),
             "new_folder" | "new_text" | "terminal" => {
                 (special_place || (id == "terminal" && in_archive)).then_some("이 위치에서는 이 작업을 할 수 없습니다")
@@ -2798,6 +3132,27 @@ impl App {
             "select_all" => panel.entries.is_empty().then_some("이 폴더는 비어 있습니다"),
             _ if id.starts_with("shell_verb_") => (!has_paths).then_some("파일을 먼저 선택하세요"),
             _ => None,
+        }
+    }
+
+    /// 이동 메뉴 `go_fav:N`·`go_recent:N` 칸이 가리키는 경로.
+    fn go_menu_path(&self, id: &str) -> Option<&PathBuf> {
+        let (list, n) = id.split_once(':')?;
+        let n = n.parse::<usize>().ok()?;
+        match list {
+            "go_fav" => self.settings.favorites.get(n),
+            "go_recent" => self.settings.recent_dirs.get(n),
+            _ => None,
+        }
+    }
+
+    /// 하위 메뉴에서 감출 칸: 목록보다 많은 즐겨찾기·최근 폴더 칸, 목록이 있을 때의 "없음" 칸.
+    pub(crate) fn menu_hidden(&self, id: &str) -> bool {
+        match id {
+            "go_fav_none" => !self.settings.favorites.is_empty(),
+            "go_recent_none" => !self.settings.recent_dirs.is_empty(),
+            _ if id.starts_with("go_fav:") || id.starts_with("go_recent:") => self.go_menu_path(id).is_none(),
+            _ => false,
         }
     }
 
@@ -2836,6 +3191,10 @@ impl App {
                     tx("이 zip에 파일 넣기…").to_string()
                 };
             }
+        }
+        // 이동 메뉴의 즐겨찾기·최근 폴더 칸은 실제 경로를 보인다.
+        if let Some(path) = self.go_menu_path(id) {
+            return path.display().to_string();
         }
         // 사용자가 지은 그룹·명령 이름은 번역하지 않는다.
         if id.starts_with(context_groups::GROUP_ID_PREFIX) || id.starts_with("user_cmd:") {
@@ -3532,6 +3891,10 @@ fn main() {
                         archive_pw: None,
                         pending_archive: None,
                         capture_shortcut: None,
+                        closed_tabs: Vec::new(),
+                        recent_seen: None,
+                        last_pattern: "*.*".into(),
+                        suggest: Suggest::default(),
                     };
                     app.apply_theme();
                     let n = app.settings.panel_count;
@@ -3616,11 +3979,14 @@ fn set_autostart(on: bool) {
 
 #[cfg(test)]
 mod sort_tests {
-    use super::{nearest_in_next_row, zip_stem};
+    use super::nearest_in_next_row;
+    #[cfg(windows)]
+    use crate::panel::zip_stem;
     // `use super::*`는 gpui의 `test` 매크로까지 들여온다.
     use super::{sort_entries, sort_mark, toggled_sort, Entry};
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn a_new_zip_is_named_after_the_one_item_or_the_folder() {
         let folder = std::path::Path::new(r"C:\work\resale-radar");
         assert_eq!(zip_stem(None, folder), "resale-radar");

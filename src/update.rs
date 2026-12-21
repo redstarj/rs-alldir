@@ -103,12 +103,70 @@ pub fn check(current: &str) -> Status {
 
 /// 내려받을 압축 파일의 주소.
 pub fn asset_url(version: &str, portable: bool) -> String {
+    format!("https://github.com/redstarj/rs-alldir/releases/download/v{version}/{}", asset_name(version, portable))
+}
+
+/// 릴리스 정보를 묻는 주소. 릴리스 본문 끝에 CI가 붙인 SHA-256 줄이 있다.
+pub fn release_api_url(version: &str) -> String {
+    format!("https://api.github.com/repos/redstarj/rs-alldir/releases/tags/v{version}")
+}
+
+/// 내려받을 압축 파일의 이름.
+fn asset_name(version: &str, portable: bool) -> String {
     let kind = if portable { "-portable" } else { "" };
-    format!("https://github.com/redstarj/rs-alldir/releases/download/v{version}/rs-alldir-{version}-win-x64{kind}.zip")
+    format!("rs-alldir-{version}-win-x64{kind}.zip")
+}
+
+/// 릴리스 본문(또는 그 본문을 담은 JSON)에서 `file`의 SHA-256 값을 찾는다.
+/// CI는 `<64자리 16진수>  <파일 이름>` 줄을 붙인다. 값은 소문자로 돌려준다.
+pub fn expected_sha256(text: &str, file: &str) -> Option<String> {
+    let needle = format!("  {file}");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&needle) {
+        let at = from + found;
+        from = at + needle.len();
+        // 이름 뒤에 다른 글자가 이어지면(예: 다른 파일 이름의 앞부분) 다른 줄이다.
+        if text[from..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+            continue;
+        }
+        let Some(start) = at.checked_sub(64) else { continue };
+        let Some(hash) = text.get(start..at) else { continue };
+        let before_ok = text[..start].chars().next_back().is_none_or(|c| !c.is_ascii_hexdigit());
+        if before_ok && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 내려받은 파일이 릴리스에 적힌 SHA-256과 같은지 본다.
+fn verify(zip: &Path, version: &str, portable: bool) -> Result<(), String> {
+    let output = curl()
+        .args(["--location", "--fail", "--max-time", "30", "--header", "Accept: application/vnd.github+json"])
+        .arg(release_api_url(version))
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let Some(output) = output else {
+        return Err(crate::lang::tx("릴리스의 SHA-256 값을 받지 못해 설치하지 않았습니다").into());
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Some(expected) = expected_sha256(&text, &asset_name(version, portable)) else {
+        return Err(crate::lang::tx("릴리스에 이 파일의 SHA-256 값이 없어 설치하지 않았습니다").into());
+    };
+    let actual = crate::tools::hash_file(zip).map(|h| to_hex(&h));
+    if actual.as_deref() != Some(expected.as_str()) {
+        return Err(crate::lang::tx("내려받은 파일의 SHA-256이 릴리스에 적힌 값과 달라 설치하지 않았습니다").into());
+    }
+    Ok(())
 }
 
 /// 새 버전을 내려받아 `exe`가 있는 폴더에 설치한다. 화면 스레드에서 부르지 않는다.
-/// 고정된 저장소 주소에서 https로만 받고, 압축의 검사값(CRC)이 맞아야 설치한다.
+/// 고정된 저장소 주소에서 https로만 받고, 릴리스에 적힌 SHA-256과 압축의 검사값(CRC)이 맞아야 설치한다.
 pub fn install(version: &str, exe: &Path, portable: bool) -> Result<(), String> {
     let zip = std::env::temp_dir().join(format!("rs-alldir-update-{version}-{}.zip", std::process::id()));
     let output = curl()
@@ -119,6 +177,7 @@ pub fn install(version: &str, exe: &Path, portable: bool) -> Result<(), String> 
         .map_err(|e| e.to_string());
     let result = output.and_then(|o| {
         if o.status.success() {
+            verify(&zip, version, portable)?;
             apply(&zip, exe)
         } else {
             Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
@@ -299,6 +358,19 @@ mod tests {
         assert!(!is_newer("0.8.0", "0.8.0"));
         assert!(!is_newer("0.7.1", "0.8.0"));
         assert!(!is_newer("0.8", "0.8.0"));
+    }
+
+    #[test]
+    fn the_checksum_is_read_for_the_right_file_only() {
+        let a = "863FB429C0CC05D626D28C8ED9DC5D14C99DD8C1B4302EE3E1565574D15014A0";
+        let b = "82D35BFE0965938DB869641FE9301875B9E6105A388FAF3938015740A4549B5C";
+        // 릴리스 API는 본문을 JSON 문자열로 주므로 줄바꿈이 \n으로 온다.
+        let body = format!(r###"{{"body":"## English\n- ...\n\nSHA-256\n{a}  rs-alldir-0.21.33-win-x64-portable.zip\r\n{b}  rs-alldir-0.21.33-win-x64.zip\r\n"}}"###);
+        assert_eq!(expected_sha256(&body, "rs-alldir-0.21.33-win-x64.zip").as_deref(), Some(b.to_ascii_lowercase().as_str()));
+        assert_eq!(expected_sha256(&body, "rs-alldir-0.21.33-win-x64-portable.zip").as_deref(), Some(a.to_ascii_lowercase().as_str()));
+        assert_eq!(expected_sha256(&body, "rs-alldir-0.21.34-win-x64.zip"), None);
+        assert_eq!(expected_sha256("ABC  rs-alldir-1-win-x64.zip", "rs-alldir-1-win-x64.zip"), None, "64자리가 아니면 값이 아니다");
+        assert_eq!(asset_name("1.2.3", true), "rs-alldir-1.2.3-win-x64-portable.zip");
     }
 
     #[test]

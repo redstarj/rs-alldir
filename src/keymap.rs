@@ -29,9 +29,29 @@ pub enum Action {
     CopyOther,
     MoveOther,
     Edit,
+    /// 0.21.35: 숨은 고정 키·탐색 키를 표로 옮기고 새 기능을 더했다.
+    NewFolderAlt,
+    PrevTab,
+    ReopenTab,
+    Back,
+    Forward,
+    Up,
+    Properties,
+    Filter,
+    SelectPattern,
+    InvertSelection,
+    SelectNone,
+    Panels1,
+    Panels2,
+    Panels3,
+    Panels4,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 /// (액션, 저장 이름, 기본 단축키). 이름표 문구는 `lang`의 `key.<저장 이름>` 키를 쓴다.
+/// 기본 단축키가 빈 글이면 처음에는 키가 없다(설정에서 정할 수 있다).
 pub const ALL: &[(Action, &str, &str)] = &[
     (Action::QuickSearch, "quick_search", "Ctrl+F"),
     (Action::FindWindow, "find_window", "Ctrl+Shift+F"),
@@ -55,6 +75,24 @@ pub const ALL: &[(Action, &str, &str)] = &[
     (Action::CopyOther, "copy_other", "F5"),
     (Action::MoveOther, "move_other", "F6"),
     (Action::Edit, "edit", "F4"),
+    (Action::NewFolderAlt, "new_folder_alt", "Ctrl+N"),
+    (Action::PrevTab, "prev_tab", "Ctrl+Shift+Tab"),
+    (Action::ReopenTab, "reopen_tab", "Ctrl+Shift+T"),
+    (Action::Back, "back", "Alt+Left"),
+    (Action::Forward, "forward", "Alt+Right"),
+    (Action::Up, "up", "Alt+Up"),
+    (Action::Properties, "properties", "Alt+Enter"),
+    (Action::Filter, "filter", "Ctrl+E"),
+    (Action::SelectPattern, "select_pattern", "Ctrl+M"),
+    (Action::InvertSelection, "invert_selection", "Ctrl+I"),
+    (Action::SelectNone, "select_none", ""),
+    (Action::Panels1, "panels_1", "Ctrl+1"),
+    (Action::Panels2, "panels_2", "Ctrl+2"),
+    (Action::Panels3, "panels_3", "Ctrl+3"),
+    (Action::Panels4, "panels_4", "Ctrl+4"),
+    (Action::ZoomIn, "zoom_in", "Ctrl+="),
+    (Action::ZoomOut, "zoom_out", "Ctrl+-"),
+    (Action::ZoomReset, "zoom_reset", "Ctrl+0"),
 ];
 
 impl Action {
@@ -68,9 +106,13 @@ impl Action {
         ALL.iter().find(|(_, name, _)| *name == id).map(|(a, ..)| *a)
     }
 
-    pub fn default_shortcut(self) -> Shortcut {
+    /// 기본 단축키. 표에 빈 글이면 None(처음부터 키가 없는 액션).
+    pub fn default_shortcut(self) -> Option<Shortcut> {
         let text = ALL.iter().find(|(a, ..)| *a == self).map(|(.., s)| *s).unwrap_or("");
-        Shortcut::parse(text).expect("기본 단축키 표가 잘못됐다")
+        if text.is_empty() {
+            return None;
+        }
+        Some(Shortcut::parse(text).expect("기본 단축키 표가 잘못됐다"))
     }
 }
 
@@ -183,7 +225,7 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        Keymap { bindings: ALL.iter().map(|(a, ..)| (*a, Some(a.default_shortcut()))).collect() }
+        Keymap { bindings: ALL.iter().map(|(a, ..)| (*a, a.default_shortcut())).collect() }
     }
 }
 
@@ -246,7 +288,7 @@ impl Keymap {
 
     #[cfg(test)]
     pub fn reset(&mut self, action: Action) {
-        self.set(action, Some(action.default_shortcut()));
+        self.set(action, action.default_shortcut());
     }
 
     /// 눌린 키에 맞는 액션. 조합키는 정확히 같아야 한다.
@@ -261,7 +303,7 @@ impl Keymap {
     pub fn overrides(&self) -> Vec<(String, String)> {
         self.bindings
             .iter()
-            .filter(|(a, s)| *s != Some(a.default_shortcut()))
+            .filter(|(a, s)| *s != a.default_shortcut())
             .map(|(a, s)| (a.id().to_string(), s.as_ref().map(Shortcut::text).unwrap_or_default()))
             .collect()
     }
@@ -319,5 +361,35 @@ mod tests {
         assert_eq!(again.label(Action::QuickSearch), "");
         map.reset(Action::Rename);
         assert_eq!(map.label(Action::Rename), "F2");
+    }
+
+    #[test]
+    fn every_default_parses_and_no_two_share_a_key() {
+        let mut seen = std::collections::HashSet::new();
+        for (action, id, text) in ALL {
+            if text.is_empty() {
+                assert!(action.default_shortcut().is_none(), "{id}");
+                continue;
+            }
+            let shortcut = action.default_shortcut().unwrap_or_else(|| panic!("{id}"));
+            assert!(seen.insert(shortcut.text()), "{id}: {text} 가 겹친다");
+        }
+    }
+
+    #[test]
+    fn moved_fixed_keys_keep_their_old_meaning() {
+        let map = Keymap::default();
+        assert_eq!(map.action_for(true, false, false, "n"), Some(Action::NewFolderAlt));
+        assert_eq!(map.action_for(true, false, true, "tab"), Some(Action::PrevTab));
+        assert_eq!(map.action_for(true, false, false, "tab"), Some(Action::NextTab));
+        assert_eq!(map.action_for(true, false, true, "t"), Some(Action::ReopenTab));
+        assert_eq!(map.action_for(false, true, false, "left"), Some(Action::Back));
+        assert_eq!(map.action_for(false, true, false, "enter"), Some(Action::Properties));
+        assert_eq!(map.action_for(true, false, false, "3"), Some(Action::Panels3));
+        assert_eq!(map.action_for(true, false, false, "equal"), Some(Action::ZoomIn));
+        assert_eq!(map.action_for(true, false, false, "minus"), Some(Action::ZoomOut));
+        assert_eq!(map.action_for(true, false, false, "0"), Some(Action::ZoomReset));
+        assert_eq!(map.label(Action::SelectNone), "");
+        assert!(map.overrides().is_empty(), "기본값은 설정 파일에 적지 않는다");
     }
 }

@@ -186,18 +186,15 @@ pub const MENUS: &[MenuDef] = &[
         items: &[
             ("열기 (Enter)", "open"),
             ("새로 만들기", "submenu_new"),
-            ("탭 닫기 (Ctrl+W)", "close_tab"),
-            ("", ""),
             ("이름 변경", "submenu_rename"),
             ("삭제 (Delete)", "delete"),
-            ("되돌리기 (Ctrl+Z)", "undo"),
             ("", ""),
             ("압축 파일", "submenu_archive"),
             ("", ""),
-            ("즐겨찾기에 추가", "fav_add"),
+            ("속성", "properties"),
+            ("연결 프로그램", "open_with"),
             ("탐색기에서 위치 열기", "reveal"),
-            ("", ""),
-            ("도구", "submenu_tools"),
+            ("Windows 메뉴 더 보기", "shell_menu"),
             ("", ""),
             ("종료", "quit"),
         ],
@@ -205,23 +202,24 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "편집",
         items: &[
-            ("검색", "submenu_search"),
+            ("되돌리기 (Ctrl+Z)", "undo"),
             ("", ""),
             ("복사 (Ctrl+C)", "copy"),
             ("잘라내기 (Ctrl+X)", "cut"),
             ("붙여넣기 (Ctrl+V)", "paste"),
-            ("모두 선택 (Ctrl+A)", "select_all"),
             ("", ""),
-            ("반대 패널로", "submenu_other_panel"),
             ("경로 복사", "copy_path"),
+            ("반대 패널로", "submenu_other_panel"),
             ("", ""),
-            ("Windows", "submenu_windows"),
+            ("선택", "submenu_select"),
         ],
     },
     MenuDef {
         title: "보기",
         items: &[
             ("새로 고침 (Ctrl+R)", "refresh"),
+            ("목록 필터…", "filter"),
+            ("필터 풀기", "filter_clear"),
             ("", ""),
             ("미리보기", "submenu_preview"),
             ("숨김 파일 표시", "toggle_hidden"),
@@ -235,18 +233,77 @@ pub const MENUS: &[MenuDef] = &[
         ],
     },
     MenuDef {
+        title: "이동",
+        items: &[
+            ("뒤로", "go_back"),
+            ("앞으로", "go_forward"),
+            ("위로", "go_up"),
+            ("", ""),
+            ("주소 입력", "path_input"),
+            ("", ""),
+            ("즐겨찾기", "submenu_go_fav"),
+            ("최근 폴더", "submenu_go_recent"),
+            ("즐겨찾기에 추가", "fav_add"),
+        ],
+    },
+    MenuDef {
+        title: "탭",
+        items: &[
+            ("새 탭", "new_tab"),
+            ("탭 닫기", "close_tab"),
+            ("닫은 탭 다시 열기", "reopen_tab"),
+            ("", ""),
+            ("다음 탭", "next_tab"),
+            ("이전 탭", "prev_tab"),
+        ],
+    },
+    MenuDef {
+        title: "도구",
+        items: &[
+            ("검색", "submenu_search"),
+            ("", ""),
+            ("중복 파일 찾기", "find_duplicates"),
+            ("폴더 비교 (반대 패널과)", "compare_folders"),
+            ("목록 내보내기", "submenu_export"),
+            ("", ""),
+            ("터미널 열기", "terminal"),
+            ("NTFS 빠른 색인 다시 만들기", "ntfs_index"),
+            ("", ""),
+            ("도구 창 열기", "tools"),
+        ],
+    },
+    MenuDef {
         title: "설정",
         items: &[
             ("설정 열기", "settings"),
             ("테마", "submenu_theme"),
-            ("", ""),
-            ("NTFS 빠른 색인 다시 만들기", "ntfs_index"),
         ],
     },
     MenuDef {
         title: "도움말",
-        items: &[("단축키 안내", "help")],
+        items: &[
+            ("단축키 안내", "help"),
+            ("업데이트 확인", "help_update"),
+            ("변경 기록", "help_changelog"),
+            ("", ""),
+            ("버전 정보", "help_about"),
+        ],
     },
+];
+
+/// 이동 메뉴의 즐겨찾기·최근 폴더 하위 메뉴 칸. 라벨은 그릴 때 실제 경로로 바꾸고,
+/// 목록보다 많은 칸은 감춘다(`App::menu_hidden`). 비었으면 "…없음" 칸 하나만 보인다.
+pub const GO_FAV_ITEMS: &[(&str, &str)] = &[
+    ("", "go_fav:0"), ("", "go_fav:1"), ("", "go_fav:2"), ("", "go_fav:3"), ("", "go_fav:4"),
+    ("", "go_fav:5"), ("", "go_fav:6"), ("", "go_fav:7"), ("", "go_fav:8"), ("", "go_fav:9"),
+    ("", "go_fav:10"), ("", "go_fav:11"), ("", "go_fav:12"), ("", "go_fav:13"), ("", "go_fav:14"),
+    ("아직 즐겨찾기가 없습니다", "go_fav_none"),
+];
+pub const GO_RECENT_ITEMS: &[(&str, &str)] = &[
+    ("", "go_recent:0"), ("", "go_recent:1"), ("", "go_recent:2"), ("", "go_recent:3"), ("", "go_recent:4"),
+    ("", "go_recent:5"), ("", "go_recent:6"), ("", "go_recent:7"), ("", "go_recent:8"), ("", "go_recent:9"),
+    ("", "go_recent:10"), ("", "go_recent:11"), ("", "go_recent:12"), ("", "go_recent:13"), ("", "go_recent:14"),
+    ("최근 폴더가 없습니다", "go_recent_none"),
 ];
 
 /// 압축 하위 메뉴 항목 (파일 메뉴와 우클릭 메뉴가 함께 쓴다).
@@ -269,20 +326,23 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "submenu_new" => Some(&[
             ("새 폴더 (Ctrl+N)", "new_folder"),
             ("새 텍스트 파일", "new_text"),
-            ("새 탭 (Ctrl+T)", "new_tab"),
+        ]),
+        "submenu_select" => Some(&[
+            ("모두 선택 (Ctrl+A)", "select_all"),
+            ("선택 반전", "invert_selection"),
+            ("패턴으로 고르기…", "select_pattern"),
+            ("선택 해제", "select_none"),
+        ]),
+        "submenu_go_fav" => Some(GO_FAV_ITEMS),
+        "submenu_go_recent" => Some(GO_RECENT_ITEMS),
+        "submenu_export" => Some(&[
+            ("목록 내보내기 CSV", "export_csv"),
+            ("목록 내보내기 TXT", "export_txt"),
+            ("목록 내보내기 HTML", "export_html"),
         ]),
         "submenu_rename" => Some(&[
             ("이름 변경 (F2)", "rename"),
             ("일괄 이름 변경 (Ctrl+F2)", "batch_rename"),
-        ]),
-        "submenu_tools" => Some(&[
-            ("목록 내보내기 CSV", "export_csv"),
-            ("목록 내보내기 TXT", "export_txt"),
-            ("목록 내보내기 HTML", "export_html"),
-            ("", ""),
-            ("중복 파일 찾기", "find_duplicates"),
-            ("폴더 비교 (반대 패널과)", "compare_folders"),
-            ("도구 열기", "tools"),
         ]),
         "submenu_search" => Some(&[
             ("이 폴더에서 찾기 (Ctrl+F)", "find_here"),
@@ -292,13 +352,6 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "submenu_other_panel" => Some(&[
             ("반대 패널로 복사 (F5)", "copy_other"),
             ("반대 패널로 이동 (F6)", "move_other"),
-        ]),
-        "submenu_windows" => Some(&[
-            ("터미널 열기", "terminal"),
-    ("연결 프로그램", "open_with"),
-            ("속성", "properties"),
-            ("", ""),
-            ("Windows 메뉴 더 보기", "shell_menu"),
         ]),
         "submenu_preview" => Some(&[
             ("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview"),

@@ -2,7 +2,9 @@
 
 [한국어](CHANGELOG.md) | **English**
 
-## 0.21.34 (2026-12-21)
+## 0.21.35 (2026-12-21)
+
+0.21.34 was not released on its own; its fixes are part of this version.
 
 Fixed
 - Windows hidden and system files (such as desktop.ini) stayed visible with Show hidden files turned off. They now follow that setting together with names starting with a dot
@@ -10,7 +12,18 @@ Fixed
 - Opening a folder with a very large number of items froze the window until it was read. Slow folders are now read in the background with "Reading folder…" shown, and you can move elsewhere without waiting
 
 New
+- List filter (Ctrl+E, View > Filter list…): narrows the current list by text in the name or a pattern such as `*.jpg; *.png`. It applies as you type; Esc or View > Clear filter removes it, and moving to another folder or switching tabs clears it
+- Select by pattern (Ctrl+M), Invert selection (Ctrl+I) and Select none under Edit > Select. Select by pattern adds matching files to what is already selected
+- Address bar completion: while you type a path, the folders under it are listed below. Use ↑↓ to pick, Tab to fill in and Enter to go. It works on local drive paths, not network paths
+- Recent folders: local folders you open are remembered (up to 15) in the address bar ▼ list and Go > Recent folders. Before, only network addresses were remembered
+- Reopen closed tab (Ctrl+Shift+T, up to 20) and Previous tab (Ctrl+Shift+Tab)
 - A long Find (Ctrl+F) can be stopped with Esc or the Stop search button. Results found so far stay, and a second Esc closes Find
+
+Changed
+- Before installing an update, the downloaded file's SHA-256 is checked against the value listed in the release. If the value can't be fetched or doesn't match, the update is not installed and the reason is shown
+- The menus are reorganized. New Go (Back, Forward, Up, Enter address, Favorites, Recent folders) and Tabs menus; Undo moved to Edit, Properties and Open with to File, and Rebuild the NTFS index to Tools. Duplicate tool entries are merged into one Tools menu, and Help now has Shortcut guide, Check for updates, Changelog and About
+- Shortcuts that were fixed in code and missing from Settings (Ctrl+N new folder, Ctrl+1–4 panel count, Ctrl+= / Ctrl+- / Ctrl+0 preview zoom, Alt+← / Alt+→ / Alt+↑, Alt+Enter properties) are now defaults in Settings > Shortcuts. The default keys work as before and can now be changed or cleared; after a change the old key no longer does that action
+- Ctrl+Shift+T used to open a new tab; it now reopens the last closed tab. Ctrl+T still opens a new tab
 
 ## 0.21.33 (2026-12-21)
 

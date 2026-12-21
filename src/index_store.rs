@@ -371,7 +371,7 @@ impl Index {
     }
 
     /// 색인이 잡고 있는 힙 크기.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn heap_bytes(&self) -> usize {
         self.names.capacity()
             + self.entries.capacity() * std::mem::size_of::<Entry>()
@@ -483,6 +483,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn paths_come_back_whole_and_a_folder_is_stored_once() {
         let list = [p(r"C:\"), p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\a\한글 파일.pdf"), p("alone")];
         let index: Index = list.iter().cloned().collect();
@@ -535,6 +536,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn folders_that_are_entries_and_odd_roots_come_back_whole() {
         let list = [p(r"C:\"), p(r"C:\Users"), p(r"C:\Users\me"), p(r"C:\Users\me\a.txt"), p(r"D:\"), p(r"d\rel.txt")];
         let mut index: Index = list.iter().cloned().collect();
@@ -565,6 +567,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn children_lists_only_direct_entries() {
         let index: Index = [p(r"C:\a\x"), p(r"C:\a\sub"), p(r"C:\a\sub\y"), p(r"C:\b\z")].into_iter().collect();
         let found = index.children(&[p(r"C:\a"), p(r"C:\none")].into_iter().collect());
@@ -575,6 +578,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn a_large_index_stays_within_its_memory_budget() {
         // 실제 드라이브처럼: 폴더 하나에 파일 20개, 폴더 깊이 6, 이름 16바이트.
         let mut index = Index::default();

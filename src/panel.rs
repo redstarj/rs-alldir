@@ -80,6 +80,54 @@ pub(crate) struct Panel {
     pub(crate) loading: Option<Loading>,
     /// 읽기가 끝나면 고를 이름(이동 직후 그 파일을 고르려는데 아직 읽는 중일 때).
     pending_select: Option<String>,
+    /// 목록 필터 글(`;`로 여러 개, `*`·`?` 와일드카드, 없으면 이름에 든 글). 다른 폴더로 가면 비운다.
+    pub(crate) filter: String,
+    /// 필터에 걸러져 지금 안 보이는 항목. 필터를 바꾸거나 풀면 다시 합친다.
+    pub(crate) filtered_out: Vec<Entry>,
+    /// 필터를 건 곳(경로, 압축 안 폴더). 탭을 바꿔 다른 곳을 읽으면 필터를 푼다.
+    filter_at: Option<(PathBuf, Option<String>)>,
+}
+
+/// `*`·`?` 와일드카드 맞추기. 대소문자는 가리지 않는다.
+fn wildcard(pattern: &[char], name: &[char]) -> bool {
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1;
+        } else if let Some((sp, sn)) = star {
+            p = sp + 1;
+            n = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// 필터·패턴 글에 이름이 맞는지. `;`(또는 `,`)로 나눈 것 중 하나라도 맞으면 참.
+/// `*`·`?`가 든 조각은 와일드카드로, 아니면 이름에 그 글이 들었는지로 본다. 빈 글은 모두 맞다.
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return true;
+    }
+    let lower: Vec<char> = name.to_lowercase().chars().collect();
+    let lower_text: String = lower.iter().collect();
+    parts.iter().any(|part| {
+        let part = part.to_lowercase();
+        if part.contains(['*', '?']) {
+            let chars: Vec<char> = part.chars().collect();
+            wildcard(&chars, &lower)
+        } else {
+            lower_text.contains(&part)
+        }
+    })
 }
 
 /// 윈도우 숨김·시스템 속성인지. 탐색기처럼 "숨김 파일 보기"가 꺼져 있으면 감춘다.
@@ -314,6 +362,9 @@ impl Panel {
             error_fresh: false,
             loading: None,
             pending_select: None,
+            filter: String::new(),
+            filtered_out: vec![],
+            filter_at: None,
         }
     }
     /// 아직 백그라운드에서 읽는 중인지.
@@ -373,6 +424,7 @@ impl Panel {
         let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
         let anchor = self.anchor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
         sort_entries(&mut self.entries, sort);
+        sort_entries(&mut self.filtered_out, sort);
         self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
         self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name));
         self.anchor = anchor.and_then(|name| self.entries.iter().position(|e| e.name == name));
@@ -400,6 +452,13 @@ impl Panel {
         self.generation += 1;
         // 읽던 것은 버린다(채널을 놓으면 늦게 온 옛 결과는 무시된다).
         self.loading = None;
+        let here = (self.path().clone(), self.tabs[self.tab].archive_inner.clone());
+        if keep.is_none() || self.filter_at.as_ref() != Some(&here) {
+            // 다른 곳으로 가거나 다른 탭을 읽으면 목록 필터는 푼다.
+            self.filter.clear();
+            self.filtered_out.clear();
+            self.filter_at = None;
+        }
         if keep.is_none() {
             // 다른 곳으로 가면 앞서 고르려던 이름은 잊는다.
             self.pending_select = None;
@@ -476,12 +535,21 @@ impl Panel {
                 if let Some(sort) = sort {
                     sort_entries(&mut entries, sort);
                 }
+                if self.filter.is_empty() {
+                    self.filtered_out.clear();
+                } else {
+                    let filter = self.filter.clone();
+                    let (shown, hidden): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| name_matches(&filter, &e.name));
+                    entries = shown;
+                    self.filtered_out = hidden;
+                }
                 self.entries = entries;
                 self.error = None;
                 self.error_fresh = false;
             }
             Err(reason) => {
                 self.entries.clear();
+                self.filtered_out.clear();
                 // 같은 오류가 새로 고침마다 상태 줄을 덮지 않게, 바뀌었을 때만 알린다.
                 self.error_fresh = keep.is_none() || self.error.as_deref() != Some(reason.as_str());
                 self.error = Some(reason);
@@ -622,6 +690,64 @@ impl Panel {
             self.go(up, None, show_hidden, sort);
         }
     }
+    /// 필터를 걸거나 바꾸거나 푼다(빈 글). 다시 읽지 않고 들고 있는 항목만 거른다.
+    /// 고른 항목·커서는 이름으로 따라가고, 걸러져 안 보이게 된 것은 고른 것에서 빠진다.
+    /// 내 PC·공유 폴더 목록에서는 걸지 않는다(false).
+    pub(crate) fn set_filter(&mut self, filter: &str, sort: &str) -> bool {
+        let filter = filter.trim();
+        if self.is_mypc() || network::is_server_path(self.path()) {
+            return false;
+        }
+        if filter == self.filter {
+            return true;
+        }
+        let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
+        let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
+        let sort = self.effective_sort(sort).to_string();
+        let mut all = std::mem::take(&mut self.entries);
+        all.append(&mut self.filtered_out);
+        sort_entries(&mut all, &sort);
+        self.filter = filter.to_string();
+        self.filter_at = (!self.filter.is_empty()).then(|| (self.path().clone(), self.tabs[self.tab].archive_inner.clone()));
+        if self.filter.is_empty() {
+            self.entries = all;
+        } else {
+            let (shown, hidden): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| name_matches(filter, &e.name));
+            self.entries = shown;
+            self.filtered_out = hidden;
+        }
+        self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
+        self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name)).or((!self.entries.is_empty()).then_some(0));
+        self.anchor = self.cursor;
+        self.generation += 1;
+        self.scroll_to_top();
+        true
+    }
+    /// 이름이 패턴에 맞는 파일을 고른 것에 더한다(폴더는 빼고). 더한 수.
+    pub(crate) fn select_matching(&mut self, pattern: &str) -> usize {
+        let mut added = 0;
+        for (i, e) in self.entries.iter().enumerate() {
+            if !e.is_dir && e.pc.is_none() && name_matches(pattern, &e.name) && self.selected.insert(i) {
+                added += 1;
+            }
+        }
+        if added > 0 && self.cursor.is_none_or(|c| !self.selected.contains(&c)) {
+            self.cursor = self.selected.iter().min().copied();
+            self.anchor = self.cursor;
+        }
+        added
+    }
+    /// 고른 것을 뒤집는다(보이는 항목 안에서).
+    pub(crate) fn invert_selection(&mut self) {
+        let n = self.entries.len();
+        self.selected = (0..n).filter(|i| !self.selected.contains(i)).collect();
+        if let Some(first) = self.selected.iter().min().copied() {
+            if self.cursor.is_none_or(|c| !self.selected.contains(&c)) {
+                self.cursor = Some(first);
+            }
+        }
+        self.anchor = self.cursor;
+    }
     pub(crate) fn selected_names(&self) -> Vec<String> {
         let mut idx: Vec<usize> = if self.selected.is_empty() {
             self.cursor.into_iter().collect()
@@ -748,6 +874,59 @@ mod tests {
     }
 
     /// 이동 직후 고르려는 이름은 읽기가 끝난 뒤에도 골라진다.
+    #[test]
+    fn filter_patterns() {
+        assert!(name_matches("*.jpg", "Photo.JPG"));
+        assert!(!name_matches("*.jpg", "photo.jpeg"));
+        assert!(name_matches("*.jpg; *.png", "a.png"));
+        assert!(name_matches("rep", "Report 2026.docx"));
+        assert!(name_matches("a?c*", "abcdef"));
+        assert!(!name_matches("a?c", "abcd"));
+        assert!(name_matches("  ", "무엇이든"));
+        assert!(name_matches("보고*", "보고서.hwp"));
+    }
+
+    #[test]
+    fn filter_hides_and_restores_entries() {
+        let dir = std::env::temp_dir().join(format!("rs-alldir-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.jpg", "b.png", "c.jpg", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let mut p = Panel::new(dir.clone());
+        p.reload(true, "name");
+        p.wait_for_load();
+        assert_eq!(p.entries.len(), 4);
+        p.selected.insert(p.entries.iter().position(|e| e.name == "c.jpg").unwrap());
+        assert!(p.set_filter("*.jpg", "name"));
+        let names: Vec<&str> = p.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a.jpg", "c.jpg"]);
+        assert_eq!(p.selected_names(), ["c.jpg"], "고른 것은 이름으로 따라간다");
+        p.refresh(true, "name");
+        p.wait_for_load();
+        assert_eq!(p.entries.len(), 2, "새로 고침해도 필터는 남는다");
+        p.set_filter("", "name");
+        assert_eq!(p.entries.len(), 4);
+        assert_eq!(p.selected_names(), ["c.jpg"], "필터를 풀어도 고른 것은 남는다");
+        p.selected.clear();
+        assert_eq!(p.select_matching("*.png;*.txt"), 2);
+        p.invert_selection();
+        assert_eq!(p.selected_names(), ["a.jpg", "c.jpg"]);
+        p.set_filter("note", "name");
+        p.tabs.push(Tab { path: dir.join(".."), archive_inner: None, back: vec![], fwd: vec![] });
+        p.tab = 1;
+        p.refresh(true, "name");
+        p.wait_for_load();
+        assert!(p.filter.is_empty(), "다른 탭으로 바꾸면 필터를 푼다");
+        p.tab = 0;
+        p.set_filter("note", "name");
+        p.go(dir.join("..").canonicalize().unwrap(), None, true, "name");
+        p.wait_for_load();
+        assert!(p.filter.is_empty(), "다른 폴더로 가면 필터를 푼다");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn select_name_after_load() {
         let dir = std::env::temp_dir().join(format!("rsalldir-panel-select-{}", std::process::id()));
