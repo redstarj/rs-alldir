@@ -232,7 +232,6 @@ pub const MENUS: &[MenuDef] = &[
             ("", ""),
             ("동기 탐색", "toggle_sync"),
             ("폴더 크기 표시", "toggle_folder_size"),
-            ("작업공간·도구…", "tools"),
         ],
     },
     MenuDef {
@@ -283,7 +282,7 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("", ""),
             ("중복 파일 찾기", "find_duplicates"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
-            ("작업공간·도구…", "tools"),
+            ("도구 열기", "tools"),
         ]),
         "submenu_search" => Some(&[
             ("이 폴더에서 찾기 (Ctrl+F)", "find_here"),
@@ -440,7 +439,7 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
             ("목록 내보내기 CSV", "export_csv"),
             ("중복 파일 찾기", "find_duplicates"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
-            ("작업공간·도구…", "tools"),
+            ("도구 열기", "tools"),
         ]),
         _ => None,
     }

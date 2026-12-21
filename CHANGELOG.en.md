@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.32 (2026-12-21)
+
+Changed
+- The File menu tools and the View menu workspaces/tools entry are now one: tools live under File > Tools (export list, find duplicates, compare folders, open tools) and the blank-area right-click menu; the View menu entry is gone
+- The Tools window groups its cards under Browsing / File tools / Workspaces & rules, two equal-width cards per row, instead of one long stretched list
+
 ## 0.21.31 (2026-12-21)
 
 Fixed

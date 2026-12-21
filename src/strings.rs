@@ -757,6 +757,8 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("작업공간·확장자 색상", "Workspaces & extension colors", "ワークスペースと拡張子の色", "工作区与扩展名颜色"),
     ("저장·복원과 색상 규칙은 도구 창에서", "Save/restore and color rules are in the Tools window", "保存・復元と色ルールはツール ウィンドウで", "保存/恢复与颜色规则在工具窗口中"),
     ("도구 열기", "Open tools", "ツールを開く", "打开工具"),
+    ("파일 도구", "File tools", "ファイル ツール", "文件工具"),
+    ("작업공간·규칙", "Workspaces & rules", "ワークスペースとルール", "工作区与规则"),
     ("동기 탐색 켬: 패널이 함께 움직입니다", "Synchronized navigation on: panels move together", "同期ナビゲーション オン: パネルが一緒に動きます", "同步导航已开:面板一起移动"),
     ("동기 탐색 끔", "Synchronized navigation off", "同期ナビゲーション オフ", "同步导航已关"),
     ("폴더 크기 표시 켬", "Folder sizes on", "フォルダー サイズ表示 オン", "文件夹大小显示已开"),

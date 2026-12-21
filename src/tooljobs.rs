@@ -495,7 +495,7 @@ impl App {
         let card = |title: &'static str, desc: &'static str, control: AnyElement| {
             div()
                 .flex_1()
-                .min_w(px(260.))
+                .min_w(px(0.))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -535,46 +535,95 @@ impl App {
                 cx.notify();
             })))
             .into_any_element();
+        // 쭉 늘어놓지 않고 묶음별로 나눈다: 탐색 / 파일 도구 / 작업공간·규칙.
+        // 카드는 한 줄에 두 개씩 같은 폭으로 맞춘다.
+        let section = |title: &'static str, cards: Vec<AnyElement>| {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            let mut iter = cards.into_iter();
+            loop {
+                let Some(first) = iter.next() else { break };
+                let mut row = div().flex().flex_row().gap_2().child(div().flex_1().min_w(px(0.)).child(first));
+                if let Some(second) = iter.next() {
+                    row = row.child(div().flex_1().min_w(px(0.)).child(second));
+                } else {
+                    row = row.child(div().flex_1());
+                }
+                rows.push(row.into_any_element());
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.accent).child(tx(title)))
+                        .child(div().flex_1().h(px(1.)).bg(t.border)),
+                )
+                .children(rows)
+                .into_any_element()
+        };
         let actions = div()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .child(card("동기 탐색", "한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다", crate::ui_settings::switch(&t, "sync_nav", self.settings.sync_nav, cx)))
-            .child(card("폴더 크기 표시", "크기 칸에 폴더 크기를 계산해 보여 줍니다", crate::ui_settings::switch(&t, "folder_size", self.settings.folder_size, cx)))
-            .child(card("목록 내보내기", "지금 목록을 파일로 저장합니다", export))
-            .child(card(
-                "중복 파일 찾기",
-                "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
-                ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
-                    this.find_duplicates();
-                    cx.notify();
-                })).into_any_element(),
+            .flex_col()
+            .gap(px(12.))
+            .child(section(
+                "탐색",
+                vec![
+                    card("동기 탐색", "한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다", crate::ui_settings::switch(&t, "sync_nav", self.settings.sync_nav, cx)).into_any_element(),
+                    card("폴더 크기 표시", "크기 칸에 폴더 크기를 계산해 보여 줍니다", crate::ui_settings::switch(&t, "folder_size", self.settings.folder_size, cx)).into_any_element(),
+                ],
             ))
-            .child(card(
-                "폴더 비교 (반대 패널과)",
-                "반대 패널과 비교해 다른 항목을 골라 둡니다",
-                ui_panel::small_button(&t, "tools_cmp").child(tx("비교")).on_click(cx.listener(|this, _, _, cx| {
-                    this.compare_folders();
-                    cx.notify();
-                })).into_any_element(),
+            .child(section(
+                "파일 도구",
+                vec![
+                    card("목록 내보내기", "지금 목록을 파일로 저장합니다", export).into_any_element(),
+                    card(
+                        "중복 파일 찾기",
+                        "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
+                        ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
+                            this.find_duplicates();
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                    card(
+                        "폴더 비교 (반대 패널과)",
+                        "반대 패널과 비교해 다른 항목을 골라 둡니다",
+                        ui_panel::small_button(&t, "tools_cmp").child(tx("비교")).on_click(cx.listener(|this, _, _, cx| {
+                            this.compare_folders();
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                ],
             ))
-            .child(card(
-                "작업공간 저장…",
-                "지금 패널·탭 구성을 이름 붙여 저장합니다",
-                ui_panel::small_button(&t, "tools_wssave").child(tx("저장")).on_click(cx.listener(|this, _, _, cx| {
-                    let n = this.settings.workspaces.len() + 1;
-                    this.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
-                    cx.notify();
-                })).into_any_element(),
-            ))
-            .child(card(
-                "확장자 색상 규칙 추가…",
-                "확장자마다 이름 색을 정합니다",
-                ui_panel::small_button(&t, "tools_extadd").child(tx("추가")).on_click(cx.listener(|this, _, _, cx| {
-                    this.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
-                    cx.notify();
-                })).into_any_element(),
+            .child(section(
+                "작업공간·규칙",
+                vec![
+                    card(
+                        "작업공간 저장…",
+                        "지금 패널·탭 구성을 이름 붙여 저장합니다",
+                        ui_panel::small_button(&t, "tools_wssave").child(tx("저장")).on_click(cx.listener(|this, _, _, cx| {
+                            let n = this.settings.workspaces.len() + 1;
+                            this.start_input(InputMode::WorkspaceName, tf!("작업공간 {n}"; n));
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                    card(
+                        "확장자 색상 규칙 추가…",
+                        "확장자마다 이름 색을 정합니다",
+                        ui_panel::small_button(&t, "tools_extadd").child(tx("추가")).on_click(cx.listener(|this, _, _, cx| {
+                            this.start_input(InputMode::ExtColor, "jpg,png=#e5c07b");
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                ],
             ));
 
         let mut side: Vec<AnyElement> = Vec::new();
