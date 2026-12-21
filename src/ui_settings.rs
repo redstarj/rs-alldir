@@ -10,7 +10,7 @@ pub(crate) const PAGES: &[(&str, &str)] = &[
     ("모양", "\u{E790}"),
     ("탐색", "\u{E838}"),
     ("탭 및 창", "\u{E7C4}"),
-    ("사이드바 및 홈", "\u{E8A9}"),
+    ("즐겨찾기 및 홈", "\u{E8A9}"),
     ("파일 작업", "\u{E8C8}"),
     ("검색", "\u{E721}"),
     ("바로 가기 메뉴", "\u{E700}"),
@@ -434,7 +434,7 @@ impl App {
     }
 
 
-    /// 상황별 미리보기 항목. 고정 메뉴(빈 공간·서버·검색·사이드바)는 실제 메뉴와 같은 목록을 보여 준다.
+    /// 상황별 미리보기 항목. 고정 메뉴(빈 공간·서버·검색·즐겨찾기)는 실제 메뉴와 같은 목록을 보여 준다.
     fn situation_entries(&self) -> Vec<(String, String)> {
         let owned = |items: Vec<(&str, &str)>| items.into_iter().map(|(l, i)| (l.to_string(), i.to_string())).collect::<Vec<(String, String)>>();
         match self.context_situation {
@@ -531,7 +531,7 @@ impl App {
     fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
         let profile = self.settings.context_profile;
-        let situations = ["파일", "폴더", "빈 공간", "여러 항목", "압축 파일", "압축 안", "서버", "검색 결과", "사이드바"];
+        let situations = ["파일", "폴더", "빈 공간", "여러 항목", "압축 파일", "압축 안", "서버", "검색 결과", "즐겨찾기"];
         let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.));
         for (i, name) in situations.iter().enumerate() {
             let on = self.context_situation == i;
@@ -793,7 +793,7 @@ impl App {
             }
             4 => {
                 let starts = [("pc", tx("내 PC")), ("home", tx("사용자 폴더")), ("last", tx("마지막으로 연 폴더"))].map(|(value, label)| pick(label, s.start_in == value, format!("start={value}")));
-                let mut favs: Vec<Item> = vec![note(&t, tx("즐겨찾기는 패널에서 폴더를 우클릭해 추가합니다. 사이드바와 주소창에서 바로 이동할 수 있습니다."))];
+                let mut favs: Vec<Item> = vec![note(&t, tx("즐겨찾기는 패널에서 폴더를 우클릭해 추가합니다. 패널 주소창 오른쪽 ▼ 목록에서 바로 이동할 수 있습니다."))];
                 if s.favorites.is_empty() {
                     favs.push(note(&t, tx("아직 즐겨찾기가 없습니다")));
                 }

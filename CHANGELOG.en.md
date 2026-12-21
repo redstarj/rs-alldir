@@ -2,6 +2,15 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.29 (2026-12-21)
+
+New
+- A first-run welcome dialog shows panels, search, preview and right-click menu editing on one screen. Choose "Do not show again" and it will not appear next time. It does not appear for existing users with a settings file
+
+Changed
+- The system title bar is gone and the menu row is now the window drag handle. A small logo sits on the left; minimize, maximize and close buttons are on the right. Drag the empty menu row or the logo to move the window
+- The settings category "Sidebar & home" is now "Favorites & home" to match what it contains, and the favorites text now points to the ▼ list at the right of a panel address bar. The "Sidebar" situation in right-click menu settings is now "Favorites". No sidebar or extra top bar was added
+
 ## 0.21.28 (2026-12-21)
 
 New

@@ -80,6 +80,224 @@ impl App {
             .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
     }
 
+    /// 메뉴 줄 왼쪽의 작은 로고. 이름 글자는 넣지 않고, 끌면 창이 움직인다.
+    fn app_logo(&self, t: &Theme) -> AnyElement {
+        div()
+            .id("app-logo")
+            .w(px(34.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .w(px(22.))
+                    .h(px(22.))
+                    .rounded(px(6.))
+                    .bg(t.accent)
+                    .text_color(rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(13.))
+                    .child("R"),
+            )
+            .into_any_element()
+    }
+
+    /// 메뉴 줄 오른쪽 창 단추. Windows에서는 히트 테스트 영역으로 지정해
+    /// 스냅 레이아웃 같은 시스템 동작이 그대로 먹고, 다른 OS에서는 클릭으로 처리한다.
+    fn window_button(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        area: WindowControlArea,
+        glyph: &'static str,
+        label: &'static str,
+        close: bool,
+    ) -> AnyElement {
+        let hover = if close { rgb(0xc42b1c) } else { t.hover_bg };
+        let button = div()
+            .id(id)
+            .w(px(46.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .window_control_area(area)
+            .hover(move |style| { let style = style.bg(hover); if close { style.text_color(rgb(0xffffff)) } else { style } })
+            .child(div().font_family(winicons::FONT).text_size(px(10.)).child(glyph));
+        let button = ui_panel::with_tip(button, t, tx(label).into());
+        button
+            .when(!cfg!(windows), |d| {
+                d.on_click(cx.listener(move |_, _, window, _| match area {
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    WindowControlArea::Close => window.remove_window(),
+                    WindowControlArea::Drag => {}
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// 첫 실행 안내. 패널·검색·미리보기·우클릭 메뉴 편집을 한 화면에 보여 준다.
+    fn welcome_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.show_welcome {
+            return None;
+        }
+        let card = |glyph: &'static str, title: &'static str, desc: &'static str| {
+            div()
+                .w(px(320.))
+                .p_3()
+                .rounded(px(10.))
+                .bg(t.button_bg)
+                .border_1()
+                .border_color(t.border)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().font_family(winicons::FONT).text_size(px(18.)).text_color(t.accent).child(glyph))
+                        .child(div().font_weight(FontWeight::BOLD).child(tx(title))),
+                )
+                .child(div().text_color(t.muted).child(tx(desc)))
+        };
+        let checked = self.welcome_dont_show;
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Rgba { a: 0.45, ..rgb(0x000000) })
+                .child(
+                    div()
+                        .w(px(700.))
+                        .max_w(px(700.))
+                        .p_4()
+                        .rounded(px(14.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(40.))
+                                        .h(px(40.))
+                                        .rounded(px(10.))
+                                        .bg(t.accent)
+                                        .text_color(rgb(0xffffff))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(22.))
+                                        .child("R"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(tx("R.S AllDir에 오신 것을 환영합니다")))
+                                        .child(div().text_color(t.muted).child(tx("탐색기, 이미지 뷰어, 검색 프로그램, PDF 뷰어. 이제 따로 쓰지 마세요. R.S AllDir 하나로 끝."))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(card("\u{E7C4}", "패널", "최대 4개 패널과 탭으로 폴더를 나란히 놓고 복사·이동하세요. 경계를 끌면 크기가 바뀝니다."))
+                                .child(card(winicons::SEARCH, "찾기", "이 폴더 찾기와 전체 검색으로 이름은 물론 문서 내용까지 찾을 수 있습니다."))
+                                .child(card(winicons::PICTURES, "미리보기", "그림·PDF·문서를 열지 않고 옆에서 바로 봅니다. Ctrl+ + / - 로 확대·축소하세요."))
+                                .child(card("\u{E700}", "우클릭 메뉴 편집", "설정 → 바로 가기 메뉴에서 항목을 끌어 넣고 빼며 내 메뉴를 만들 수 있습니다.")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .id("welcome-dont-show")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.welcome_dont_show = !this.welcome_dont_show;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .w(px(18.))
+                                                .h(px(18.))
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(if checked { t.accent } else { t.border })
+                                                .when(checked, |d| d.bg(t.accent).text_color(rgb(0xffffff)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(if checked { "✓" } else { "" }),
+                                        )
+                                        .child(tx("다시 보지 않기")),
+                                )
+                                .child(
+                                    div()
+                                        .id("welcome-start")
+                                        .px_4()
+                                        .py_2()
+                                        .rounded(px(8.))
+                                        .bg(t.selected_bg)
+                                        .text_color(t.selected_text)
+                                        .font_weight(FontWeight::BOLD)
+                                        .cursor_pointer()
+                                        .hover(|style| style.opacity(0.85))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_welcome = false;
+                                            if this.welcome_dont_show {
+                                                this.settings.welcome_seen = true;
+                                                this.save_settings();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(tx("시작하기")),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 검색 줄 명령 단추: 아이콘 + 짧은 이름. 선택 상태에 따라 켜지고 꺼지며,
     /// 도움말에 단축키나 못 하는 사유를 보여 준다.
     fn command_button(&self, t: &Theme, cx: &mut Context<Self>, elem_id: &'static str, id: &'static str, glyph: &'static str, label: &'static str) -> AnyElement {
@@ -1219,6 +1437,7 @@ impl Render for App {
         };
 
         let path_popup = ui_panel::path_popup(self, cx);
+        let welcome_overlay = self.welcome_overlay(&t, cx);
 
         div()
             .id("root")
@@ -1318,9 +1537,9 @@ impl Render for App {
                     .items_center()
                     .h(px(MENU_H))
                     .flex_shrink_0()
-                    .px_1()
+                    .child(self.app_logo(&t))
                     .children(menu_bar)
-                    .child(div().flex_1())
+                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
                     .when_some(self.update_badge(), |d, badge| {
                         d.child(
                             div()
@@ -1338,7 +1557,10 @@ impl Render for App {
                                 }))
                                 .child(badge),
                         )
-                    }),
+                    })
+                    .child(self.window_button(&t, cx, "window-minimize", WindowControlArea::Min, "\u{E921}", "최소화", false))
+                    .child(self.window_button(&t, cx, "window-maximize", WindowControlArea::Max, "\u{E922}", "최대화", false))
+                    .child(self.window_button(&t, cx, "window-close", WindowControlArea::Close, "\u{E8BB}", "닫기", true)),
             )
             .child(search_row)
             .child(
@@ -1365,6 +1587,7 @@ impl Render for App {
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
+            .when_some(welcome_overlay, |d, p| d.child(p))
     }
 }
 

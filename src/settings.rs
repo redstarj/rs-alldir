@@ -92,6 +92,8 @@ pub struct Settings {
     pub ext_colors: Vec<String>,
     /// 저장한 작업공간(tools::workspace_encode 한 줄씩).
     pub workspaces: Vec<String>,
+    /// 첫 실행 안내를 봤는지. 기존 설정 파일이 있으면 본 것으로 읽는다.
+    pub welcome_seen: bool,
 }
 
 impl Settings {
@@ -162,6 +164,7 @@ impl Default for Settings {
             folder_views: Vec::new(),
             ext_colors: crate::tools::default_ext_colors(),
             workspaces: Vec::new(),
+            welcome_seen: false,
         }
     }
 }
@@ -222,7 +225,7 @@ pub fn load() -> Settings {
             }
             let dir = settings_path().parent().map(PathBuf::from).unwrap_or_default();
             crate::migrate::from_egui(&dir, crate::lang::Lang::system().code())
-                .map(|s| Settings { autostart: crate::autostart_registered(), ..s })
+                .map(|s| Settings { autostart: crate::autostart_registered(), welcome_seen: true, ..s })
                 .unwrap_or_else(|| Settings {
                 language: crate::lang::Lang::system().code().into(),
                 ..Settings::default()
@@ -486,6 +489,7 @@ impl Settings {
         line("sync_nav", bool_text(self.sync_nav));
         line("folder_size", bool_text(self.folder_size));
         line("remember_folder_view", bool_text(self.remember_folder_view));
+        line("welcome_seen", bool_text(self.welcome_seen));
         for item in &self.folder_views { line("folder_view", item); }
         for path in &self.favorites {
             line("favorite", &path.to_string_lossy());
@@ -524,6 +528,9 @@ impl Settings {
 
     fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
+        // 안내가 생기기 전부터 쓰던 설정 파일이면 이미 익숙한 사용자로 본다.
+        // welcome_seen 줄이 있으면 아래에서 그 값을 따른다.
+        s.welcome_seen = !text.trim().is_empty();
         // 목록은 파일에 적힌 것이 전부다. 첫 항목이 나오면 기본 목록을 버린다.
         let mut seen_favorites = false;
         let mut seen_recent_unc = false;
@@ -696,6 +703,7 @@ impl Settings {
                 "sync_nav" => set_bool(&mut s.sync_nav, value),
                 "folder_size" => set_bool(&mut s.folder_size, value),
                 "remember_folder_view" => set_bool(&mut s.remember_folder_view, value),
+                "welcome_seen" => set_bool(&mut s.welcome_seen, value),
                 "folder_view" => {
                     if !seen_folder_views { s.folder_views.clear(); seen_folder_views = true; }
                     if s.folder_views.len() < 200 && value.matches('\t').count() >= 2 { s.folder_views.push(value.to_string()); }
@@ -772,12 +780,21 @@ mod tests {
             remember_folder_view: false,
             folder_views: vec!["C:\\x\tgrid\tsize_desc".into()],
             ext_colors: vec!["jpg,png=#e5c07b".into()],
+            welcome_seen: true,
             workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
                 name: "작업".into(),
                 panels: vec![(0, vec![PathBuf::from(r"C:\a")])],
             })],
         };
         assert_eq!(Settings::parse(&original.to_text()), original);
+    }
+
+    #[test]
+    fn welcome_shows_only_for_new_settings() {
+        assert!(!Settings::parse("").welcome_seen);
+        assert!(Settings::parse("theme=dark\n").welcome_seen);
+        assert!(!Settings::parse("welcome_seen=false\n").welcome_seen);
+        assert!(Settings::parse("welcome_seen=true\n").welcome_seen);
     }
 
     #[test]
@@ -859,7 +876,8 @@ mod tests {
     fn missing_and_broken_values_fall_back_to_defaults() {
         assert_eq!(Settings::parse(""), Settings::default());
         let parsed = Settings::parse("# 주석\ntheme=\npanel_count=엉뚱\npreview=maybe\n모르는키=값\n깨진줄\n");
-        assert_eq!(parsed, Settings::default());
+        // 내용이 있는 기존 파일이라 첫 실행 안내만 본 것으로 친다.
+        assert_eq!(parsed, Settings { welcome_seen: true, ..Settings::default() });
         let parsed = Settings::parse("panel_count=99\nshow_hidden=on\ntray=0\n");
         assert_eq!(parsed.panel_count, MAX_PANELS);
         // 예전 설정에 남은 5~8개도 4개로 줄여 읽는다.

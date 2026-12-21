@@ -343,7 +343,7 @@ struct App {
     context_group_edit: Option<Option<usize>>,
     /// 설정에서 "넣을 수 있는 항목"의 추가 대상 그룹 자리. None이면 맨 위에 넣는다.
     context_group_target: Option<usize>,
-    /// 우클릭 메뉴 설정 미리보기 상황: 0 파일 1 폴더 2 빈 공간 3 여러 항목 4 압축 파일 5 압축 안 6 서버 7 검색 결과 8 사이드바.
+    /// 우클릭 메뉴 설정 미리보기 상황: 0 파일 1 폴더 2 빈 공간 3 여러 항목 4 압축 파일 5 압축 안 6 서버 7 검색 결과 8 즐겨찾기.
     context_situation: usize,
     folder_view_paths: Vec<PathBuf>,
     /// 압축 추가 옵션 창의 선택값.
@@ -476,6 +476,10 @@ struct App {
     confirm_archive_delete: Option<(PathBuf, Vec<String>)>,
     show_settings: bool,
     settings_page: usize,
+    /// 첫 실행 안내 창을 보여 줄지.
+    show_welcome: bool,
+    /// 안내 창의 "다시 보지 않기" 체크 상태.
+    welcome_dont_show: bool,
     theme_checked: std::time::Instant,
     tray: Option<tray::Tray>,
     quit_requested: bool,
@@ -3232,6 +3236,8 @@ fn main() {
                 window_min_size: Some(winmemory::min_size()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(TITLE.into()),
+                    // 시스템 타이틀바를 숨기고 메뉴 줄이 그 역할을 한다.
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 show: !start_hidden,
@@ -3274,6 +3280,7 @@ fn main() {
                     for p in &mut panels {
                         p.reload(settings.show_hidden, &settings.sort);
                     }
+                    let show_welcome = !settings.welcome_seen;
                     let (dir_size_tx, dir_size_rx) = std::sync::mpsc::channel();
                     let mut app = App {
                         theme: Theme::load(),
@@ -3377,6 +3384,8 @@ fn main() {
                         confirm_archive_delete: None,
                         show_settings: false,
                         settings_page: 0,
+                        show_welcome,
+                        welcome_dont_show: true,
                         theme_checked: std::time::Instant::now(),
                         tray: None,
                         quit_requested: false,
