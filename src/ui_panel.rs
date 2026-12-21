@@ -493,11 +493,71 @@ fn address_row(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement
             }
         }
     }
+    // 주소 자동 완성 목록: 입력 칸 바로 아래에 겹쳐 띄운다. ↓↑ 고르기, Tab 넣기, 누르면 그 폴더로.
+    let suggestions: Option<AnyElement> = (editing && !app.suggest.items.is_empty()).then(|| {
+        let rows: Vec<AnyElement> = app
+            .suggest
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let chosen = app.suggest.sel == Some(i);
+                let target = item.clone();
+                let name = item.rsplit(['\\', '/']).next().unwrap_or(item).to_string();
+                div()
+                    .id(("suggest", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .when(!chosen, |d| d.hover(move |s| s.bg(hover)))
+                    // 주소칸의 바깥 누름 처리(입력 취소)보다 먼저 받아 그 폴더로 간다.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            // 바깥 누름 처리가 먼저 입력을 닫았어도 그 폴더로 가게 모드를 다시 둔다.
+                            this.active = idx;
+                            this.input_mode = InputMode::Path;
+                            this.input.set(target.clone());
+                            this.confirm_input(cx);
+                        }),
+                    )
+                    .child(icon(winicons::Kind::Folder, 16.))
+                    .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .absolute()
+            .top(px(28.))
+            .left(px(0.))
+            .right(px(30.))
+            .max_h(px(320.))
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded(px(8.))
+            .shadow_lg()
+            .bg(t.menu_bg)
+            .border_1()
+            .border_color(t.border)
+            .occlude()
+            .children(rows)
+            .into_any_element()
+    });
     div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
+        .children(suggestions.map(|d| deferred(d).with_priority(1)))
         .child(bar)
         .child(
             small_button(t, ("drop", idx))
@@ -531,7 +591,10 @@ fn panel_crumb_count(panel: &Panel) -> usize {
     crumbs(panel).map_or(0, |c| c.len())
 }
 
-/// ▼ 목록: 즐겨찾기, 그다음 폴더와 드라이브.
+/// ▼ 목록에 보일 최근 폴더 수.
+const RECENT_IN_POPUP: usize = 5;
+
+/// ▼ 목록: 즐겨찾기, 최근 폴더, 네트워크, 그다음 폴더와 드라이브.
 pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement> {
     let (idx, at) = app.path_popup?;
     let t = &app.theme;
@@ -598,6 +661,28 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
                 }))
                 .into_any_element(),
         );
+    }
+    // 최근 연 로컬 폴더(위에서 몇 개만). 전체는 이동 > 최근 폴더에 있다.
+    if !app.settings.recent_dirs.is_empty() {
+        list.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
+        list.push(div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("최근 폴더")).into_any_element());
+        for (i, path) in app.settings.recent_dirs.iter().take(RECENT_IN_POPUP).enumerate() {
+            let gone = path.clone();
+            list.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(small_button(t, ("recentdel", i)).child("×").on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.recent_dirs.retain(|p| p != &gone);
+                        this.save_settings();
+                        cx.notify();
+                    })))
+                    .child(entry(("recent", i), path.display().to_string(), path.clone(), cx))
+                    .into_any_element(),
+            );
+        }
     }
     list.push(div().h(px(1.)).my_1().bg(t.border).into_any_element());
     list.push(div().px_2().text_size(px(12.5)).text_color(t.muted).child(tx("네트워크")).into_any_element());
@@ -1096,8 +1181,9 @@ impl App {
 
     /// 패널의 `ti`번째 탭을 닫는다. 보고 있던 탭은 그대로 보인다.
     fn close_tab(&mut self, idx: usize, ti: usize) {
+        let closed = self.panels[idx].tabs.remove(ti);
+        self.remember_closed_tab(closed);
         let panel = &mut self.panels[idx];
-        panel.tabs.remove(ti);
         let was_current = panel.tab == ti;
         if panel.tab > ti {
             panel.tab -= 1;

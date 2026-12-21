@@ -357,6 +357,7 @@ impl Render for App {
                             let items: Vec<AnyElement> = sub
                                 .iter()
                                 .enumerate()
+                                .filter(|(_, (_, id))| !self.menu_hidden(id))
                                 .map(|(si, (label, id))| {
                                     let id = *id;
                                     if id.is_empty() {
@@ -479,7 +480,16 @@ impl Render for App {
                         Some(menu) => d.child(deferred(menu).with_priority(1)),
                         None => d,
                     })
-                    .child(match menu.title { "파일" => lang::t("menu.file"), "편집" => lang::t("menu.edit"), "보기" => lang::t("menu.view"), "설정" => lang::t("menu.settings"), _ => lang::t("menu.help") })
+                    .child(match menu.title {
+                        "파일" => lang::t("menu.file"),
+                        "편집" => lang::t("menu.edit"),
+                        "보기" => lang::t("menu.view"),
+                        "이동" => lang::t("menu.go"),
+                        "탭" => lang::t("menu.tabs"),
+                        "도구" => lang::t("menu.tools"),
+                        "설정" => lang::t("menu.settings"),
+                        _ => lang::t("menu.help"),
+                    })
                     .into_any_element(),
             );
         }
@@ -1054,7 +1064,17 @@ impl Render for App {
         // (이름 변경은 줄 안에서, 경로는 주소줄에서, 검색은 검색 오버레이에서 받는다.)
         let input_dialog: Option<AnyElement> = matches!(
             self.input_mode,
-            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor | InputMode::ContextGroupName | InputMode::UserCommandName | InputMode::UserCommandCommand
+            InputMode::ZipName
+                | InputMode::NewFolder
+                | InputMode::Password
+                | InputMode::BatchRename
+                | InputMode::WorkspaceName
+                | InputMode::ExtColor
+                | InputMode::ContextGroupName
+                | InputMode::UserCommandName
+                | InputMode::UserCommandCommand
+                | InputMode::Filter
+                | InputMode::SelectPattern
         )
         .then(|| {
             let (title, desc, confirm): (&str, String, &str) = match self.input_mode {
@@ -1100,6 +1120,20 @@ impl Render for App {
                     tx("사용자 명령 이름"),
                     tx("우클릭 메뉴의 사용자 명령 안에 이 이름으로 보입니다").to_string(),
                     tx("다음 (Enter)"),
+                ),
+                InputMode::Filter => {
+                    let p = &self.panels[self.active];
+                    let (shown, total) = (p.entries.len(), p.entries.len() + p.filtered_out.len());
+                    (
+                        tx("목록 필터"),
+                        tf!("이름에 든 글, 또는 *.jpg; *.png · {shown}/{total}개 보임 · Esc 풀기"; shown, total),
+                        tx("적용 (Enter)"),
+                    )
+                }
+                InputMode::SelectPattern => (
+                    tx("패턴으로 고르기"),
+                    tx("맞는 파일을 고른 것에 더합니다 (예: *.jpg; *.png)").to_string(),
+                    tx("고르기 (Enter)"),
                 ),
                 InputMode::UserCommandCommand => (
                     tx("실행할 명령"),

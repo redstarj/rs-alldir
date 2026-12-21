@@ -15,6 +15,17 @@ use std::path::PathBuf;
 /// 패널은 최대 4개까지만 연다. 설정·메뉴·단축키가 모두 이 값을 따른다.
 pub const MAX_PANELS: usize = 4;
 
+/// 최근 폴더 목록에 남길 최대 개수.
+pub const RECENT_DIRS_MAX: usize = 15;
+
+/// 최근 폴더에 넣는다: 맨 앞으로, 같은 경로(대소문자 무시)는 하나로, 최대 [`RECENT_DIRS_MAX`]개.
+pub fn push_recent_dir(list: &mut Vec<PathBuf>, path: &std::path::Path) {
+    let text = path.to_string_lossy();
+    list.retain(|old| !old.to_string_lossy().eq_ignore_ascii_case(&text));
+    list.insert(0, path.to_path_buf());
+    list.truncate(RECENT_DIRS_MAX);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub theme: String,
@@ -56,6 +67,8 @@ pub struct Settings {
     pub favorites: Vec<PathBuf>,
     /// 최근 접속한 네트워크 주소(`\\서버[\공유]`), 최근 것이 앞.
     pub recent_unc: Vec<String>,
+    /// 최근 연 로컬 폴더, 최근 것이 앞. 최대 [`RECENT_DIRS_MAX`]개.
+    pub recent_dirs: Vec<PathBuf>,
     pub context_hidden: Vec<String>,
     pub context_order: Vec<String>,
     /// 우클릭 메뉴 구성: 0 기본, 1~3 커스텀, 4 추천. 커스텀은 항목 번호와 구분선("-"),
@@ -145,6 +158,7 @@ impl Default for Settings {
             update_check: true,
             favorites: Vec::new(),
             recent_unc: Vec::new(),
+            recent_dirs: Vec::new(),
             context_hidden: Vec::new(),
             context_order: Vec::new(),
             context_profile: 0,
@@ -500,6 +514,9 @@ impl Settings {
         for addr in &self.recent_unc {
             line("recent_unc", addr);
         }
+        for path in &self.recent_dirs {
+            line("recent_dir", &path.to_string_lossy());
+        }
         if self.ext_colors.is_empty() {
             // 규칙을 다 지운 상태도 남긴다(없으면 기본 규칙이 되살아난다).
             line("ext_color", "");
@@ -540,6 +557,7 @@ impl Settings {
         // 목록은 파일에 적힌 것이 전부다. 첫 항목이 나오면 기본 목록을 버린다.
         let mut seen_favorites = false;
         let mut seen_recent_unc = false;
+        let mut seen_recent_dirs = false;
         let mut seen_ext_colors = false;
         let mut seen_workspaces = false;
         let mut seen_hidden = false;
@@ -575,6 +593,16 @@ impl Settings {
                     // UNC 꼴만, 최대 개수까지. 잘못 적힌 줄은 버린다.
                     if s.recent_unc.len() < crate::network::RECENT_MAX && crate::network::parse(value).is_some() {
                         s.recent_unc.push(value.to_string());
+                    }
+                    continue;
+                }
+                "recent_dir" => {
+                    if !seen_recent_dirs {
+                        s.recent_dirs.clear();
+                        seen_recent_dirs = true;
+                    }
+                    if s.recent_dirs.len() < RECENT_DIRS_MAX && !value.is_empty() {
+                        s.recent_dirs.push(PathBuf::from(value));
                     }
                     continue;
                 }
@@ -749,6 +777,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recent_dirs_move_to_front_without_duplicates() {
+        let mut list = vec![];
+        for p in [r"C:\a", r"C:\b", r"c:\A"] {
+            push_recent_dir(&mut list, std::path::Path::new(p));
+        }
+        assert_eq!(list, [PathBuf::from(r"c:\A"), PathBuf::from(r"C:\b")]);
+        for n in 0..30 {
+            push_recent_dir(&mut list, std::path::Path::new(&format!(r"D:\{n}")));
+        }
+        assert_eq!(list.len(), RECENT_DIRS_MAX);
+    }
+
+    #[test]
     fn settings_survive_a_round_trip() {
         let original = Settings {
             theme: "light".into(),
@@ -779,6 +820,7 @@ mod tests {
             update_check: false,
             favorites: vec![PathBuf::from(r"C:\Users\a b\문서"), PathBuf::from(r"D:\자료")],
             recent_unc: vec![r"\\nas\docs".into(), r"\\192.168.0.2".into()],
+            recent_dirs: vec![PathBuf::from(r"C:\작업\보고서"), PathBuf::from(r"D:\사진")],
             context_hidden: vec!["open".into(), "zip".into()],
             context_order: vec!["zip".into(), "open".into()],
             context_profile: 2,
