@@ -2,6 +2,60 @@
 //! 진행창, 남은 시간, 일시 중지, 취소, 같은 이름 확인은 Windows가 띄운다.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// 도는 파일 작업의 진행 숫자와 취소 요청. 화면 쪽과 작업 스레드가 함께 본다.
+#[derive(Default, Debug)]
+pub struct Control {
+    cancel: AtomicBool,
+    /// Windows가 알려 주는 전체 일의 양과 끝난 양 (UpdateProgress).
+    work_total: AtomicU64,
+    work_done: AtomicU64,
+    /// 끝난 항목 수 (폴더 안 파일까지 센다).
+    items_done: AtomicU64,
+}
+
+impl Control {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn cancel_requested(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// (끝난 양, 전체 양, 끝난 항목 수). 전체 양이 0이면 아직 모르는 것이다.
+    pub fn progress(&self) -> (u64, u64, u64) {
+        (
+            self.work_done.load(Ordering::SeqCst),
+            self.work_total.load(Ordering::SeqCst),
+            self.items_done.load(Ordering::SeqCst),
+        )
+    }
+
+    /// 진행 퍼센트. 전체를 모르거나 0이면 None, 넘으면 100으로 자른다.
+    pub fn percent(&self) -> Option<u64> {
+        let (done, total, _) = self.progress();
+        (total > 0).then(|| (done.min(total) * 100 / total).min(100))
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn set_work(&self, total: u64, done: u64) {
+        // Windows는 전체 양을 도중에 늘리기도 한다. 줄어든 숫자로 거꾸로 가지 않게 한다.
+        self.work_total.fetch_max(total, Ordering::SeqCst);
+        self.work_done.fetch_max(done, Ordering::SeqCst);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn item_done(&self) {
+        self.items_done.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -41,13 +95,19 @@ pub struct Report {
 }
 
 /// 끝날 때까지 기다린다. 화면 스레드가 아닌 곳에서 부른다. `ui`가 false면 창을 띄우지 않는다.
-#[cfg(windows)]
 pub fn run(kind: Kind, items: &[Item], ui: bool) -> Report {
-    sys::run(kind, items, ui)
+    run_controlled(kind, items, ui, None, None)
+}
+
+/// 진행 숫자를 `control`에 적고, 취소 요청이 오면 다음 항목부터 멈춘다.
+/// `owner`는 Windows 진행창의 주인 창 핸들이다 (진행창이 뒤에 숨지 않게).
+#[cfg(windows)]
+pub fn run_controlled(kind: Kind, items: &[Item], ui: bool, control: Option<Arc<Control>>, owner: Option<isize>) -> Report {
+    sys::run(kind, items, ui, control, owner)
 }
 
 #[cfg(not(windows))]
-pub fn run(_kind: Kind, _items: &[Item], _ui: bool) -> Report {
+pub fn run_controlled(_kind: Kind, _items: &[Item], _ui: bool, _control: Option<Arc<Control>>, _owner: Option<isize>) -> Report {
     Report { error: Some("Windows only".to_string()), ..Default::default() }
 }
 
@@ -78,10 +138,11 @@ pub fn restore(originals: &[PathBuf]) -> Report {
 
 #[cfg(windows)]
 mod sys {
-    use super::{Done, Item, Kind, Report};
+    use super::{Control, Done, Item, Kind, Report};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use windows::core::{Ref, HRESULT, HSTRING, PCWSTR};
+    use windows::core::{Error, Ref, HRESULT, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{E_ABORT, HWND};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::UI::Shell::*;
 
@@ -105,11 +166,30 @@ mod sys {
     }
 
     #[windows_core::implement(IFileOperationProgressSink)]
-    struct Sink(Arc<Mutex<Seen>>);
+    struct Sink {
+        seen: Arc<Mutex<Seen>>,
+        control: Option<Arc<Control>>,
+        kind: Kind,
+    }
 
     impl Sink {
+        /// 취소 요청이 있으면 E_ABORT로 다음 항목부터 멈춘다.
+        /// (Pre*Item에서 오류를 돌려주면 남은 작업이 모두 취소된다.)
+        fn check_cancel(&self) -> windows::core::Result<()> {
+            if self.control.as_ref().is_some_and(|c| c.cancel_requested()) {
+                Err(Error::from_hresult(E_ABORT))
+            } else {
+                Ok(())
+            }
+        }
+
         fn result(&self, hr: HRESULT, from: Ref<'_, IShellItem>, made: Ref<'_, IShellItem>) {
-            let Ok(mut seen) = self.0.lock() else { return };
+            if hr.is_ok() {
+                if let Some(control) = &self.control {
+                    control.item_done();
+                }
+            }
+            let Ok(mut seen) = self.seen.lock() else { return };
             if hr.is_err() {
                 if hr != USER_CANCELLED {
                     let at = path_of(from).map(|p| p.display().to_string()).unwrap_or_default();
@@ -130,26 +210,35 @@ mod sys {
             Ok(())
         }
         fn PreRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
-            Ok(())
+            self.check_cancel()
         }
         fn PostRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<'_, IShellItem>) -> windows::core::Result<()> {
             Ok(())
         }
         fn PreMoveItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
-            Ok(())
+            self.check_cancel()
         }
         fn PostMoveItem(&self, _: u32, item: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR, hr: HRESULT, made: Ref<'_, IShellItem>) -> windows::core::Result<()> {
             self.result(hr, item, made);
             Ok(())
         }
         fn PreCopyItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
-            Ok(())
+            self.check_cancel()
         }
         fn PostCopyItem(&self, _: u32, item: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR, hr: HRESULT, made: Ref<'_, IShellItem>) -> windows::core::Result<()> {
             self.result(hr, item, made);
             Ok(())
         }
-        fn PreDeleteItem(&self, _: u32, _: Ref<'_, IShellItem>) -> windows::core::Result<()> {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<'_, IShellItem>) -> windows::core::Result<()> {
+            self.check_cancel()?;
+            // 영구 삭제를 시켰는데 휴지통으로 가려 하면, 조용히 휴지통에 넣지 말고 멈추고 알린다.
+            // TSF_DELETE_RECYCLE_IF_POSSIBLE이 켜져 있으면 그 항목은 휴지통으로 간다.
+            if self.kind == Kind::Delete && flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0 {
+                if let Ok(mut seen) = self.seen.lock() {
+                    seen.error.get_or_insert_with(|| crate::lang::tx("영구 삭제를 시켰는데 휴지통으로 가려 해서 멈췄습니다").into());
+                }
+                return Err(Error::from_hresult(E_ABORT));
+            }
             Ok(())
         }
         fn PostDeleteItem(&self, _: u32, item: Ref<'_, IShellItem>, hr: HRESULT, made: Ref<'_, IShellItem>) -> windows::core::Result<()> {
@@ -157,13 +246,16 @@ mod sys {
             Ok(())
         }
         fn PreNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
-            Ok(())
+            self.check_cancel()
         }
         fn PostNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<'_, IShellItem>) -> windows::core::Result<()> {
             Ok(())
         }
-        fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {
-            Ok(())
+        fn UpdateProgress(&self, total: u32, done: u32) -> windows::core::Result<()> {
+            if let Some(control) = &self.control {
+                control.set_work(u64::from(total), u64::from(done));
+            }
+            self.check_cancel()
         }
         fn ResetTimer(&self) -> windows::core::Result<()> {
             Ok(())
@@ -194,11 +286,15 @@ mod sys {
         flags
     }
 
-    fn perform(kind: Kind, items: &[Item], ui: bool, seen: &Arc<Mutex<Seen>>) -> windows::core::Result<bool> {
+    fn perform(kind: Kind, items: &[Item], ui: bool, seen: &Arc<Mutex<Seen>>, control: Option<Arc<Control>>, owner: Option<isize>) -> windows::core::Result<bool> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             op.SetOperationFlags(flags(kind, ui))?;
-            let sink: IFileOperationProgressSink = Sink(seen.clone()).into();
+            // 주인 창을 정해야 Windows 진행창(취소 버튼 포함)이 앱 뒤에 숨지 않는다.
+            if let Some(hwnd) = owner.filter(|h| *h != 0) {
+                let _ = op.SetOwnerWindow(HWND(hwnd as *mut core::ffi::c_void));
+            }
+            let sink: IFileOperationProgressSink = Sink { seen: seen.clone(), control, kind }.into();
             let cookie = op.Advise(&sink)?;
             for item in items {
                 let queued = shell_item(&item.from).and_then(|from| {
@@ -226,7 +322,7 @@ mod sys {
         }
     }
 
-    pub fn run(kind: Kind, items: &[Item], ui: bool) -> Report {
+    pub fn run(kind: Kind, items: &[Item], ui: bool, control: Option<Arc<Control>>, owner: Option<isize>) -> Report {
         // 겹치는 자리에 이미 있던 것: 덮어썼는지 알아보려고 미리 본다.
         let existed: Vec<PathBuf> = items
             .iter()
@@ -239,7 +335,7 @@ mod sys {
         let there: Vec<bool> = items.iter().map(|i| i.from.symlink_metadata().is_ok()).collect();
         let seen: Arc<Mutex<Seen>> = Default::default();
         let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        let result = perform(kind, items, ui, &seen);
+        let result = perform(kind, items, ui, &seen, control, owner);
         if started.is_ok() {
             unsafe { CoUninitialize() };
         }
@@ -365,5 +461,31 @@ mod tests {
         let back = restore(&[d.join("src").join("a.txt")]);
         assert_eq!(back.error, None, "{back:?}");
         assert_eq!(fs::read_to_string(d.join("src/a.txt")).unwrap(), "new");
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::Control;
+
+    #[test]
+    fn percent_is_clamped_and_unknown_without_total() {
+        let c = Control::new();
+        assert_eq!(c.percent(), None);
+        c.set_work(200_000, 100_000);
+        assert_eq!(c.percent(), Some(50));
+        // 전체가 늘어도 끝난 양이 거꾸로 가지 않는다.
+        c.set_work(300_000, 90_000);
+        assert_eq!(c.progress(), (100_000, 300_000, 0));
+        c.set_work(300_000, 999_999);
+        assert_eq!(c.percent(), Some(100));
+    }
+
+    #[test]
+    fn cancel_flag_sticks() {
+        let c = Control::new();
+        assert!(!c.cancel_requested());
+        c.request_cancel();
+        assert!(c.cancel_requested());
     }
 }

@@ -29,8 +29,8 @@ fn password() -> Option<String> {
 }
 
 /// Windows 파일 작업을 돌리고, 되돌릴 수 있는 것만 기록한다.
-fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str) -> JobDone {
-    let report = ops::run(kind, items, true);
+fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str, control: Option<std::sync::Arc<ops::Control>>, owner: Option<isize>) -> JobDone {
+    let report = ops::run_controlled(kind, items, true, control, owner);
     let count = report.done.len();
     // 덮어쓰거나 합친 것은 되돌리면 원래 있던 것까지 잃으므로 기록하지 않는다.
     let kept = report.done.iter().filter(|d| !d.replaced);
@@ -83,8 +83,18 @@ fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result
 
 impl App {
     pub(crate) fn run_job(&mut self, label: &str, work: impl FnOnce() -> JobDone + Send + 'static) -> bool {
+        self.run_job_controlled(label, None, work)
+    }
+
+    /// 복사·이동·삭제처럼 진행 숫자와 취소를 화면에 보여 줄 작업.
+    pub(crate) fn run_job_controlled(&mut self, label: &str, control: Option<std::sync::Arc<ops::Control>>, work: impl FnOnce() -> JobDone + Send + 'static) -> bool {
         if BUSY.swap(true, Ordering::SeqCst) {
-            self.status = crate::lang::tx("다른 작업이 끝난 뒤에 다시 하세요").into();
+            // 무엇이 돌고 있는지 같이 알려 준다. 그냥 "다른 작업"만으로는 멈춘 줄 안다.
+            self.status = if self.job_label.is_empty() {
+                crate::lang::tx("다른 작업이 끝난 뒤에 다시 하세요").into()
+            } else {
+                format!("{} ({})", crate::lang::tx("다른 작업이 끝난 뒤에 다시 하세요"), self.job_label)
+            };
             return false;
         }
         let (tx, rx) = mpsc::channel();
@@ -92,8 +102,42 @@ impl App {
             let _ = tx.send(work());
         });
         self.job_rx = Some(rx);
+        self.job_control = control;
+        self.job_label = label.into();
+        self.job_started = Some(std::time::Instant::now());
         self.status = label.into();
         true
+    }
+
+    /// 상태 줄 취소 버튼. 다음 항목부터 멈추고, 이미 끝난 것은 그대로 둔다.
+    pub(crate) fn cancel_job(&mut self) {
+        if let Some(control) = &self.job_control {
+            control.request_cancel();
+            self.status = crate::lang::tx("취소 요청됨 · 멈추는 중…").into();
+        }
+    }
+
+    /// 도는 작업의 진행 글. 숫자가 없으면 지난 시간만이라도 보여 준다.
+    fn job_progress_text(&self) -> Option<String> {
+        let started = self.job_started?;
+        let elapsed = crate::format::fmt_elapsed(started.elapsed().as_secs());
+        let Some(control) = &self.job_control else {
+            return Some(format!("{} · {elapsed}", self.job_label));
+        };
+        if control.cancel_requested() {
+            return Some(format!("{} · {elapsed}", crate::lang::tx("취소 요청됨 · 멈추는 중…")));
+        }
+        let (done, total, items) = control.progress();
+        Some(match control.percent() {
+            Some(percent) => format!(
+                "{} · {} / {} ({percent}%) · {elapsed}",
+                self.job_label,
+                crate::format::fmt_count(done.min(total)),
+                crate::format::fmt_count(total)
+            ),
+            None if items > 0 => format!("{} · {} · {elapsed}", self.job_label, tf!("{}개 처리", crate::format::fmt_count(items))),
+            None => format!("{} · {elapsed}", self.job_label),
+        })
     }
 
     pub(crate) fn poll_job(&mut self) -> bool {
@@ -118,10 +162,22 @@ impl App {
                     }
                 }
             }
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => {
+                // 진행 숫자·지난 시간을 상태 줄에 계속 새로 적는다.
+                if let Some(text) = self.job_progress_text() {
+                    if text != self.status {
+                        self.status = text;
+                        return true;
+                    }
+                }
+                return false;
+            }
             Err(TryRecvError::Disconnected) => self.status = crate::lang::tx("작업이 중단되었습니다").into(),
         }
         self.job_rx = None;
+        self.job_control = None;
+        self.job_label.clear();
+        self.job_started = None;
         BUSY.store(false, Ordering::SeqCst);
         self.refresh_all();
         true
@@ -146,7 +202,10 @@ impl App {
             return false;
         }
         let (kind, verb) = if moving { (ops::Kind::Move, crate::lang::tx("이동")) } else { (ops::Kind::Copy, crate::lang::tx("복사")) };
-        self.run_job(&tf!("{verb}하는 중…"; verb), move || run_ops(kind, &items, verb))
+        let control = ops::Control::new();
+        let owner = tray::main_window();
+        let job_control = control.clone();
+        self.run_job_controlled(&tf!("{verb}하는 중…"; verb), Some(control), move || run_ops(kind, &items, verb, Some(job_control), owner))
     }
 
     pub(crate) fn delete(&mut self, paths: Vec<PathBuf>, permanent: bool) {
@@ -155,7 +214,10 @@ impl App {
             return;
         }
         let (kind, verb) = if permanent { (ops::Kind::Delete, crate::lang::tx("영구 삭제")) } else { (ops::Kind::Trash, crate::lang::tx("휴지통 이동")) };
-        self.run_job(&tf!("{verb} 중…"; verb), move || run_ops(kind, &items, verb));
+        let control = ops::Control::new();
+        let owner = tray::main_window();
+        let job_control = control.clone();
+        self.run_job_controlled(&tf!("{verb} 중…"; verb), Some(control), move || run_ops(kind, &items, verb, Some(job_control), owner));
     }
 
     pub(crate) fn undo_last(&mut self) {

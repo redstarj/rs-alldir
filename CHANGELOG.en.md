@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.24 (2026-12-21)
+
+Fixed
+- Large deletes, copies, and moves now show progress in the status bar (done / total, percent, processed items) and elapsed time. The "Cancel operation" button in the status bar stops at the next item, and the Windows progress dialog is owned by the app window so it no longer hides behind it
+- Pressing Shift+Delete or Delete while a previous file operation is still running no longer vanishes silently. The app says what is running, and the delete confirmation stays open so Enter can continue once the previous operation finishes. This reduces the stuck "moving to Recycle Bin" state that blocked a new delete after cancelling
+- Holding Shift while choosing Delete in a menu now asks for permanent deletion, like Explorer. If Windows tries to recycle something that was asked to be permanently deleted, the operation stops and says so instead of quietly recycling it
+
 ## 0.21.23 (2026-12-20)
 
 New

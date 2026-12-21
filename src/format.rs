@@ -31,6 +31,16 @@ pub(crate) fn fmt_count(n: u64) -> String {
     out
 }
 
+/// 지난 시간: 65 -> "01:05", 3661 -> "1:01:01".
+pub(crate) fn fmt_elapsed(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
 pub(crate) fn fmt_size(size: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = size as f64;
@@ -137,3 +147,16 @@ pub(crate) fn ui_font(language: lang::Lang) -> Option<&'static str> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::{fmt_count, fmt_elapsed};
+
+    #[test]
+    fn counts_and_elapsed() {
+        assert_eq!(fmt_count(200_000), "200,000");
+        assert_eq!(fmt_elapsed(0), "00:00");
+        assert_eq!(fmt_elapsed(65), "01:05");
+        assert_eq!(fmt_elapsed(3661), "1:01:01");
+    }
+}

@@ -44,9 +44,9 @@ impl Render for App {
                                         // 항목이 사라져 동작이 실행되지 않으므로 누를 때 바로 실행한다.
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
-                                                this.action(id, cx);
+                                                this.action_with_shift(id, event.modifiers.shift, cx);
                                             }),
                                         )
                                         .child(self.menu_label(label, id))
@@ -110,7 +110,7 @@ impl Render for App {
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(id, event.modifiers().shift, cx)))
                         .child(self.menu_label(label, id))
                         .into_any_element()
                 })
@@ -321,9 +321,9 @@ impl Render for App {
                                         // (압축 > 추가 옵션이 눌러도 반응이 없던 원인)
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
-                                                this.action(&child_id, cx);
+                                                this.action_with_shift(&child_id, event.modifiers.shift, cx);
                                             }),
                                         )
                                         .child(child_label)
@@ -393,7 +393,7 @@ impl Render for App {
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.action(&id, cx)))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(&id, event.modifiers().shift, cx)))
                         .child(item_label)
                         .into_any_element()
                 })
@@ -967,6 +967,20 @@ impl Render for App {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().child(message))
+                .when(self.job_control.is_some() && jobs::BUSY.load(std::sync::atomic::Ordering::SeqCst), |d| {
+                    d.child(
+                        div()
+                            .id("job-cancel")
+                            .px_2()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(t.border)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| this.action("job_cancel", cx)))
+                            .child(tx("작업 취소")),
+                    )
+                })
                 .when(self.settings.index_on && !self.indexing.is_scanning() && self.indexing.len() >= self.settings.index_limit, |d| {
                     d.child(div().text_color(t.danger).child(tx("(색인 한도에 닿음: 설정 → 검색에서 늘릴 수 있습니다)")))
                 })

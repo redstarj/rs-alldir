@@ -386,6 +386,11 @@ struct App {
     /// 이름 변경·새 폴더 입력이 압축 파일 안에서 시작됐으면 (zip 경로, 내부 폴더).
     input_archive: Option<(PathBuf, String)>,
     job_rx: Option<Receiver<jobs::JobDone>>,
+    /// 도는 파일 작업의 진행·취소 표시 (복사·이동·삭제만).
+    job_control: Option<std::sync::Arc<ops::Control>>,
+    /// 도는 작업 이름. 다른 작업을 막을 때 무엇이 도는지 알려 준다.
+    job_label: String,
+    job_started: Option<std::time::Instant>,
     /// 네트워크 접속을 기다리는 중이면 그 채널(netjobs.rs).
     net: Option<netjobs::NetWait>,
     /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
@@ -1343,6 +1348,15 @@ impl App {
         }
     }
 
+    /// 메뉴에서 Shift를 누른 채 "삭제"를 고르면 탐색기처럼 영구 삭제다.
+    fn action_with_shift(&mut self, id: &str, shift: bool, cx: &mut Context<Self>) {
+        if id == "delete" && shift {
+            self.action("delete_permanent", cx);
+        } else {
+            self.action(id, cx);
+        }
+    }
+
     fn action(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.open_submenu = None;
@@ -1351,7 +1365,7 @@ impl App {
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
-            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview")
+            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel")
             && !id.starts_with("archive_opt_")
             && !id.starts_with("sort_")
             && !id.starts_with("view_")
@@ -1363,6 +1377,7 @@ impl App {
             return;
         }
         match id {
+            "job_cancel" => self.cancel_job(),
             "tools" => self.tools_open = !self.tools_open,
             "toggle_sync" => self.toggle_sync_nav(),
             "toggle_folder_size" => self.toggle_folder_size(),
@@ -1442,8 +1457,12 @@ impl App {
                     self.start_input(InputMode::NewFolder, tx("새 폴더"));
                 }
             }
-            "delete" => {
-                if !self.panels[a].selected_names().is_empty() {
+            "delete" | "delete_permanent" => {
+                if jobs::BUSY.load(Ordering::SeqCst) {
+                    // 앞 작업이 도는 동안 새 삭제가 조용히 사라지면 휴지통으로 간 줄 안다.
+                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
+                } else if !self.panels[a].selected_names().is_empty() {
+                    let permanent = id == "delete_permanent";
                     if let Some(inner) = self.panels[a].archive_inner().map(|x| x.to_string()) {
                         if let Some(why) = archive::edit_blocked(self.panels[a].path()) {
                             self.status = why;
@@ -1456,6 +1475,8 @@ impl App {
                                 .collect();
                             self.confirm_archive_delete = Some((zip, inners));
                         }
+                    } else if permanent {
+                        self.confirm_delete = Some((self.panels[a].selected_paths(), true));
                     } else if self.settings.trash && !self.settings.confirm_trash {
                         self.delete(self.panels[a].selected_paths(), false);
                     } else {
@@ -1464,13 +1485,18 @@ impl App {
                 }
             }
             "delete_confirmed" => {
-                if let Some((paths, permanent)) = self.confirm_delete.take() {
+                if jobs::BUSY.load(Ordering::SeqCst) {
+                    // 확인창을 닫지 않는다. 앞 작업이 끝나면 Enter로 그대로 이어서 지울 수 있다.
+                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
+                } else if let Some((paths, permanent)) = self.confirm_delete.take() {
                     self.delete(paths, permanent);
                 }
             }
             "delete_cancel" => self.confirm_delete = None,
             "archive_delete_confirmed" => {
-                if let Some((zip, inners)) = self.confirm_archive_delete.take() {
+                if jobs::BUSY.load(Ordering::SeqCst) {
+                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
+                } else if let Some((zip, inners)) = self.confirm_archive_delete.take() {
                     self.delete_from_archive(zip, inners);
                 }
             }
@@ -2094,14 +2120,7 @@ impl App {
                 BatchRename => self.action("batch_rename", cx),
                 Delete => self.action("delete", cx),
                 Edit => self.action("edit", cx),
-                DeletePermanent => {
-                    if self.panels[a].archive_inner().is_some() {
-                        self.action("delete", cx);
-                    } else {
-                        let paths = self.panels[a].selected_paths();
-                        if !paths.is_empty() { self.confirm_delete = Some((paths, true)); }
-                    }
-                }
+                DeletePermanent => self.action("delete_permanent", cx),
                 Undo => self.action("undo", cx),
                 Copy => self.action("copy", cx),
                 Cut => self.action("cut", cx),
@@ -2182,11 +2201,8 @@ impl App {
             "backspace" => self.nav(a, netjobs::Nav::Up),
             "tab" => self.active = (a + 1) % self.panels.len(),
             "delete" => {
-                if mods.shift && self.panels[a].archive_inner().is_none() {
-                    let paths = self.panels[a].selected_paths();
-                    if !paths.is_empty() {
-                        self.confirm_delete = Some((paths, true));
-                    }
+                if mods.shift {
+                    self.action("delete_permanent", cx);
                 } else {
                     self.action("delete", cx);
                 }
@@ -3080,6 +3096,9 @@ fn main() {
                         input_targets: vec![],
                         input_archive: None,
                         job_rx: None,
+                        job_control: None,
+                        job_label: String::new(),
+                        job_started: None,
                         net: None,
                         tools_open: false,
                         tools_title: String::new(),
