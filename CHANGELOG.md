@@ -4,6 +4,31 @@
 
 ## 0.21.35 (2026-12-21)
 
+### English
+
+0.21.34 was not released on its own; its fixes are part of this version.
+
+Fixed
+- Windows hidden and system files (such as desktop.ini) stayed visible with Show hidden files turned off. They now follow that setting together with names starting with a dot
+- Folders you can't open, or that no longer exist, looked empty. The list now says why (no permission, not found, could not read) and the status bar reports it too
+- Opening a folder with a very large number of items froze the window until it was read. Slow folders are now read in the background with "Reading folder…" shown, and you can move elsewhere without waiting
+
+New
+- List filter (Ctrl+E, View > Filter list…): narrows the current list by text in the name or a pattern such as `*.jpg; *.png`. It applies as you type; Esc or View > Clear filter removes it, and moving to another folder or switching tabs clears it
+- Select by pattern (Ctrl+M), Invert selection (Ctrl+I) and Select none under Edit > Select. Select by pattern adds matching files to what is already selected
+- Address bar completion: while you type a path, the folders under it are listed below. Use ↑↓ to pick, Tab to fill in and Enter to go. It works on local drive paths, not network paths
+- Recent folders: local folders you open are remembered (up to 15) in the address bar ▼ list and Go > Recent folders. Before, only network addresses were remembered
+- Reopen closed tab (Ctrl+Shift+T, up to 20) and Previous tab (Ctrl+Shift+Tab)
+- A long Find (Ctrl+F) can be stopped with Esc or the Stop search button. Results found so far stay, and a second Esc closes Find
+
+Changed
+- Before installing an update, the downloaded file's SHA-256 is checked against the value listed in the release. If the value can't be fetched or doesn't match, the update is not installed and the reason is shown
+- The menus are reorganized. New Go (Back, Forward, Up, Enter address, Favorites, Recent folders) and Tabs menus; Undo moved to Edit, Properties and Open with to File, and Rebuild the NTFS index to Tools. Duplicate tool entries are merged into one Tools menu, and Help now has Shortcut guide, Check for updates, Changelog and About
+- Shortcuts that were fixed in code and missing from Settings (Ctrl+N new folder, Ctrl+1–4 panel count, Ctrl+= / Ctrl+- / Ctrl+0 preview zoom, Alt+← / Alt+→ / Alt+↑, Alt+Enter properties) are now defaults in Settings > Shortcuts. The default keys work as before and can now be changed or cleared; after a change the old key no longer does that action
+- Ctrl+Shift+T used to open a new tab; it now reopens the last closed tab. Ctrl+T still opens a new tab
+
+### 한국어
+
 0.21.34는 따로 내놓지 않고 이 판에 합쳤습니다.
 
 고친 것
@@ -24,6 +49,52 @@
 - 메뉴를 다시 짰습니다. 이동(뒤로·앞으로·위로·주소 입력·즐겨찾기·최근 폴더)과 탭 메뉴가 생겼고, 되돌리기는 편집으로, 속성·연결 프로그램은 파일로, NTFS 빠른 색인 다시 만들기는 도구로 옮겼습니다. 겹치던 도구 항목은 도구 메뉴 하나로 모았고, 도움말에 단축키 안내·업데이트 확인·변경 기록·버전 정보가 있습니다
 - 코드 안에 고정돼 설정에서 보이지 않던 단축키(Ctrl+N 새 폴더, Ctrl+1~4 패널 수, Ctrl+= / Ctrl+- / Ctrl+0 미리보기 확대·축소·원래대로, Alt+← / Alt+→ / Alt+↑, Alt+Enter 속성)를 설정 > 단축키의 기본값으로 올렸습니다. 기본 키는 전과 같이 동작하고, 이제 설정에서 바꾸거나 끌 수 있습니다. 바꾸면 예전 키는 더는 그 동작을 하지 않습니다
 - Ctrl+Shift+T는 전에는 새 탭을 열었지만 이제 닫은 탭을 다시 엽니다. 새 탭은 Ctrl+T 그대로입니다
+
+### 日本語
+
+0.21.34 は単独では公開せず、その修正をこの版に含めました。
+
+修正
+- Windows の隠し・システム属性ファイル（desktop.ini など）が「隠しファイルを表示」をオフにしても見えていた問題を修正しました。ドットで始まる名前と同じくこの設定に従います
+- 権限のないフォルダーや存在しないフォルダーが空のフォルダーに見えていた問題を修正しました。一覧に理由（権限なし、フォルダーなし、読み込み失敗）を表示し、ステータスバーにも知らせます
+- 項目が非常に多いフォルダーを開くと読み終わるまでウィンドウが固まっていた問題を修正しました。時間がかかるフォルダーはバックグラウンドで読み込み「フォルダーを読み込み中…」を表示し、待たずに別の場所へ移動できます
+
+新機能
+- 一覧フィルター（Ctrl+E、表示 > 一覧フィルター…）: 名前に含まれる文字や `*.jpg; *.png` のようなパターンで今の一覧を絞り込みます。入力するとすぐ反映され、Esc または 表示 > フィルター解除 で解除します。別のフォルダーへ移動したりタブを切り替えたりしても解除されます
+- 編集 > 選択 に「パターンで選択」（Ctrl+M）、「選択の切り替え」（Ctrl+I）、「選択解除」を追加しました。パターンで選択は、一致するファイルを今の選択に加えます
+- アドレスバーの補完: パスを入力している間、その下のフォルダーを一覧で表示します。↑↓で選び、Tab で補完し、Enter で移動します。ローカルドライブのパスでのみ表示され、ネットワークパスでは表示されません
+- 最近のフォルダー: 開いたローカルフォルダーを最大 15 件記憶し、アドレスバーの ▼ 一覧と 移動 > 最近のフォルダー から再び開けます。以前はネットワークアドレスだけを記憶していました
+- 閉じたタブを再び開く（Ctrl+Shift+T、最大 20 件）と前のタブ（Ctrl+Shift+Tab）を追加しました
+- 時間のかかる検索（Ctrl+F）を Esc または「検索を停止」ボタンで止められます。それまでに見つかった結果は残り、もう一度 Esc を押すと検索が閉じます
+
+変更
+- アップデートをインストールする前に、ダウンロードしたファイルの SHA-256 をリリースに記載された値と照合します。値を取得できないか一致しない場合はインストールせず、理由を表示します
+- メニューを再構成しました。移動（戻る・進む・上へ・アドレス入力・お気に入り・最近のフォルダー）とタブのメニューを新設し、元に戻すは編集へ、プロパティ・プログラムから開くはファイルへ、NTFS 高速索引を作り直すはツールへ移しました。重複していたツール項目はツールメニューひとつにまとめ、ヘルプにショートカット案内・アップデートを確認・変更履歴・バージョン情報があります
+- コードに固定され設定に表示されなかったショートカット（Ctrl+N 新しいフォルダー、Ctrl+1〜4 パネル数、Ctrl+= / Ctrl+- / Ctrl+0 プレビューの拡大・縮小・元のサイズ、Alt+← / Alt+→ / Alt+↑、Alt+Enter プロパティ）を 設定 > ショートカット の既定値にしました。既定のキーは今までどおり動作し、変更や解除ができるようになりました。変更すると古いキーではその動作をしなくなります
+- Ctrl+Shift+T は以前は新しいタブを開いていましたが、閉じたタブを再び開くようになりました。新しいタブは Ctrl+T のままです
+
+### 中文
+
+0.21.34 没有单独发布，其修复包含在此版本中。
+
+修复
+- 修复了关闭“显示隐藏文件”后，Windows 隐藏和系统属性文件（如 desktop.ini）仍然可见的问题。现在它们与以点开头的名称一样遵循此设置
+- 修复了无权访问或已不存在的文件夹看起来像空文件夹的问题。列表中会显示原因（无权限、文件夹不存在、读取失败），状态栏也会提示
+- 修复了打开项目极多的文件夹时，窗口在读完之前卡住的问题。耗时较长的文件夹会在后台读取并显示“正在读取文件夹…”，无需等待即可前往其他位置
+
+新功能
+- 列表筛选（Ctrl+E，视图 > 列表筛选…）：按名称中的文字或 `*.jpg; *.png` 之类的模式缩小当前列表。输入时立即生效，按 Esc 或 视图 > 清除筛选 取消；前往其他文件夹或切换标签页时也会清除
+- 编辑 > 选择 中新增“按模式选择”（Ctrl+M）、“反向选择”（Ctrl+I）和“取消选择”。按模式选择会把匹配的文件加入当前选择
+- 地址栏自动补全：输入路径时，在下方列出其中的文件夹。用 ↑↓ 选择，Tab 补全，Enter 前往。仅适用于本地驱动器路径，不适用于网络路径
+- 最近的文件夹：记住最近打开的本地文件夹（最多 15 个），可从地址栏 ▼ 列表和 转到 > 最近的文件夹 再次打开。以前只记住网络地址
+- 新增重新打开已关闭的标签页（Ctrl+Shift+T，最多 20 个）和上一个标签页（Ctrl+Shift+Tab）
+- 耗时较长的查找（Ctrl+F）可用 Esc 或“停止搜索”按钮停止。已找到的结果保留，再按一次 Esc 关闭查找
+
+变更
+- 安装更新前，会将下载文件的 SHA-256 与发布中列出的值核对。无法获取或不一致时不安装，并显示原因
+- 重新整理了菜单。新增 转到（后退、前进、向上、输入地址、收藏夹、最近的文件夹）和 标签页 菜单；撤销移到 编辑，属性和打开方式移到 文件，重建 NTFS 快速索引移到 工具。重复的工具项合并为一个 工具 菜单，帮助中有快捷键说明、检查更新、更新日志和版本信息
+- 原先固定在代码中、设置里看不到的快捷键（Ctrl+N 新建文件夹、Ctrl+1～4 面板数、Ctrl+= / Ctrl+- / Ctrl+0 预览放大·缩小·原始大小、Alt+← / Alt+→ / Alt+↑、Alt+Enter 属性）现为 设置 > 快捷键 中的默认值。默认按键照常工作，现在可以修改或清除；修改后旧按键不再执行该操作
+- Ctrl+Shift+T 以前会打开新标签页，现在改为重新打开刚关闭的标签页。新标签页仍是 Ctrl+T
 
 ## 0.21.33 (2026-12-21)
 
