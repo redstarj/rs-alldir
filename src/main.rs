@@ -373,6 +373,8 @@ struct App {
     context_blank: bool,
     /// 주소창 ▼ 목록: (패널, 누른 자리).
     path_popup: Option<(usize, Point<Pixels>)>,
+    /// 보기 방식 드롭다운: (패널, 누른 자리).
+    view_popup: Option<(usize, Point<Pixels>)>,
     /// 바깥 누름으로 닫은 ▼ 목록: (패널, 누른 자리).
     popup_closed: Option<(usize, Point<Pixels>)>,
     /// 마지막으로 왼쪽 버튼을 누른 항목. 두 번 누르기가 같은 항목인지 본다.
@@ -458,6 +460,9 @@ struct App {
     update: update::Flow,
     /// 마지막으로 업데이트를 확인하기 시작한 때. 주기 확인에 쓴다.
     update_checked_at: Option<std::time::Instant>,
+    /// 설치를 눌렀는데 최신 버전을 다시 확인하는 중이면, 아까 본 새 버전.
+    /// 확인이 실패하면 이 버전으로 설치하고, 성공하면 그때의 최신으로 설치한다.
+    update_install_pending: Option<String>,
     /// 마지막으로 본 창 상태와, 파일에 적은 상태.
     window_now: Option<winstate::WindowState>,
     /// 지금 창에서 패널마다의 폭. 좁으면 목록의 날짜·크기 칸을 감춘다.
@@ -3313,6 +3318,7 @@ fn main() {
                         shell_prepared: None,
                         context_blank: false,
                         path_popup: None,
+                        view_popup: None,
                         popup_closed: None,
                         last_press: None,
                         opened_by_press: false,
@@ -3373,6 +3379,7 @@ fn main() {
                         ),
                         update: update::Flow::Idle,
                         update_checked_at: None,
+                        update_install_pending: None,
                         window_now: None,
                         panel_widths: vec![470.],
                         panel_resize: None,

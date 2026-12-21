@@ -2,6 +2,14 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.31 (2026-12-21)
+
+Fixed
+- Drives in This PC all showed the same local-disk icon. The storage query input was too short and drivers rejected it; SSD, HDD, USB (including external SSDs), virtual and network drives now get their own icons and labels. Devices that refuse the volume query are asked again through the physical disk
+- Updates no longer climb one version at a time. Pressing install re-checks and installs the newest release directly, and the badge refreshes to the newest version while the app stays open
+
+- The view button only toggled between grid and details; it is now a dropdown with small pictures for all five view modes (large, medium and small icons, details, simple list), with a ✓ on the current one
+
 ## 0.21.30 (2026-12-21)
 
 Fixed

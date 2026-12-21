@@ -58,7 +58,8 @@ pub fn classify(bus: Option<u32>, seek: Option<bool>, product: &str, removable: 
     match seek {
         Some(true) => DriveKind::Hdd,
         Some(false) => DriveKind::Ssd,
-        None if bus == Some(17) => DriveKind::Ssd,
+        // NVMe(17)·SCM(18)·UFS(19)는 회전 디스크가 아니다.
+        None if matches!(bus, Some(17 | 18 | 19)) => DriveKind::Ssd,
         None => DriveKind::Unknown,
     }
 }
@@ -315,38 +316,88 @@ fn probe(letter: char) -> (Option<u32>, Option<bool>, String) {
             return (Some(14), None, String::new());
         }
     }
-    let name: Vec<u16> = format!("\\\\.\\{letter}:").encode_utf16().chain([0]).collect();
-    // SAFETY: 접근 권한 0(조회 전용), 공유 읽기/쓰기, 기존 장치만 연다.
-    let h = unsafe { CreateFileW(name.as_ptr(), 0, 3, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()) };
-    if h == -1 {
+    // 볼륨 핸들로 먼저 묻고, 답이 비면 실제 디스크(PhysicalDrive) 핸들로 다시 묻는다.
+    // 외장 SSD처럼 볼륨 쪽 조회가 막히는 장치가 있어 두 길을 모두 본다.
+    let open = |name: &str| -> isize {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: 접근 권한 0(조회 전용), 공유 읽기/쓰기, 기존 장치만 연다.
+        unsafe { CreateFileW(wide.as_ptr(), 0, 3, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()) }
+    };
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2D_1400;
+    // 핸들 하나로 버스 종류·탐색 지연·제품명·이동식 여부를 묻는다.
+    let ask = |h: isize| -> (Option<u32>, Option<bool>, String, bool) {
+        let query = |property: u32, out: &mut [u8]| -> bool {
+            // STORAGE_PROPERTY_QUERY는 AdditionalParameters까지 12바이트다.
+            // 8바이트만 넘기면 드라이버가 입력이 짧다고 거절해 전부 알 수 없음이 된다.
+            let input = [property, 0u32, 0u32]; // PropertyId, QueryType(표준), 여유
+            let mut returned = 0u32;
+            // SAFETY: 입력 12바이트, 출력 버퍼와 길이를 함께 넘긴다.
+            unsafe {
+                DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, input.as_ptr().cast(), 12, out.as_mut_ptr(), out.len() as u32, &mut returned, std::ptr::null_mut()) != 0
+            }
+        };
+        let mut desc = [0u8; 1024];
+        let (mut bus, mut product, mut removable) = (None, String::new(), false);
+        if query(0, &mut desc) {
+            // STORAGE_DEVICE_DESCRIPTOR: RemovableMedia 10, ProductIdOffset 16, BusType 28.
+            let at = |off: usize| u32::from_le_bytes(desc[off..off + 4].try_into().unwrap());
+            removable = desc[10] != 0;
+            bus = Some(at(28));
+            let po = at(16) as usize;
+            if po > 0 && po < desc.len() {
+                let end = desc[po..].iter().position(|&c| c == 0).map_or(desc.len(), |e| po + e);
+                product = String::from_utf8_lossy(&desc[po..end]).into_owned();
+            }
+        }
+        let mut seek_desc = [0u8; 16];
+        // StorageDeviceSeekPenaltyProperty(7): 8바이트 뒤 IncursSeekPenalty.
+        let mut seek = query(7, &mut seek_desc).then(|| seek_desc[8] != 0);
+        if seek.is_none() {
+            // StorageDeviceTrimProperty(8): TRIM이 켜져 있으면 SSD로 본다.
+            let mut trim_desc = [0u8; 16];
+            if query(8, &mut trim_desc) && trim_desc[8] != 0 {
+                seek = Some(false);
+            }
+        }
+        (bus, seek, product, removable)
+    };
+
+    let volume = open(&format!("\\\\.\\{letter}:"));
+    if volume == -1 {
         return (None, None, String::new());
     }
-    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2D_1400;
-    let query = |property: u32, out: &mut [u8]| -> bool {
-        let input = [property, 0u32]; // PropertyId, QueryType(표준)
+    let (mut bus, mut seek, mut product, mut removable) = ask(volume);
+    if bus.is_none() || seek.is_none() {
+        // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS(0x560000): 볼륨이 얹힌 디스크 번호.
+        let mut extents = [0u8; 64];
         let mut returned = 0u32;
-        // SAFETY: 입력 8바이트, 출력 버퍼와 길이를 함께 넘긴다.
-        unsafe {
-            DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, input.as_ptr().cast(), 8, out.as_mut_ptr(), out.len() as u32, &mut returned, std::ptr::null_mut()) != 0
-        }
-    };
-    let mut desc = [0u8; 1024];
-    let (mut bus, mut product) = (None, String::new());
-    if query(0, &mut desc) {
-        // STORAGE_DEVICE_DESCRIPTOR: ProductIdOffset 16, BusType 28.
-        let at = |off: usize| u32::from_le_bytes(desc[off..off + 4].try_into().unwrap());
-        bus = Some(at(28));
-        let po = at(16) as usize;
-        if po > 0 && po < desc.len() {
-            let end = desc[po..].iter().position(|&c| c == 0).map_or(desc.len(), |e| po + e);
-            product = String::from_utf8_lossy(&desc[po..end]).into_owned();
+        // SAFETY: 출력 버퍼와 길이를 함께 넘긴다.
+        let ok = unsafe {
+            DeviceIoControl(volume, 0x56_0000, std::ptr::null(), 0, extents.as_mut_ptr(), extents.len() as u32, &mut returned, std::ptr::null_mut()) != 0
+        };
+        if ok {
+            // VOLUME_DISK_EXTENTS: 개수 0, 첫 DISK_EXTENT의 DiskNumber는 8.
+            let disk = u32::from_le_bytes(extents[8..12].try_into().unwrap());
+            let physical = open(&format!("\\\\.\\PhysicalDrive{disk}"));
+            if physical != -1 {
+                let (b, s, p, r) = ask(physical);
+                bus = bus.or(b);
+                seek = seek.or(s);
+                if product.is_empty() {
+                    product = p;
+                }
+                removable |= r;
+                // SAFETY: 방금 연 핸들이다.
+                unsafe { CloseHandle(physical) };
+            }
         }
     }
-    let mut seek_desc = [0u8; 16];
-    // StorageDeviceSeekPenaltyProperty(7): 8바이트 뒤 IncursSeekPenalty.
-    let seek = query(7, &mut seek_desc).then(|| seek_desc[8] != 0);
     // SAFETY: 방금 연 핸들이다.
-    unsafe { CloseHandle(h) };
+    unsafe { CloseHandle(volume) };
+    // 이동식 매체로 보고되면 버스 종류를 몰라도 USB 쪽으로 본다.
+    if removable && bus.is_none() {
+        bus = Some(7);
+    }
     (bus, seek, product)
 }
 
@@ -394,6 +445,7 @@ mod tests {
     #[test]
     fn classify_picks_ssd_hdd_usb_virtual() {
         assert_eq!(classify(Some(17), None, "", false), DriveKind::Ssd); // NVMe
+        assert_eq!(classify(Some(19), None, "", false), DriveKind::Ssd); // UFS
         assert_eq!(classify(Some(11), Some(false), "", false), DriveKind::Ssd);
         assert_eq!(classify(Some(11), Some(true), "", false), DriveKind::Hdd);
         assert_eq!(classify(Some(7), Some(true), "", false), DriveKind::Usb); // USB HDD도 USB로

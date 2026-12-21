@@ -29,9 +29,10 @@ impl App {
         self.update_checked_at = Some(std::time::Instant::now());
     }
 
-    /// 주기 확인 때가 됐는가. 새 버전이 이미 보이면 다시 묻지 않는다.
+    /// 주기 확인 때가 됐는가. 새 버전이 이미 보여도 간격이 지나면 다시 묻는다.
+    /// 안 그러면 켜 둔 동안 나온 더 새 버전을 못 보고, 설치·재시작을 버전마다 반복하게 된다.
     pub(crate) fn update_due(&self) -> bool {
-        if matches!(self.update, update::Flow::Checking(_) | update::Flow::Installing(_) | update::Flow::Installed(_) | update::Flow::Done(update::Status::Newer(_))) {
+        if matches!(self.update, update::Flow::Checking(_) | update::Flow::Installing(_) | update::Flow::Installed(_)) {
             return false;
         }
         let failed = matches!(self.update, update::Flow::Done(update::Status::Failed));
@@ -39,9 +40,10 @@ impl App {
     }
 
     /// 정보 및 업데이트 화면에 들어왔을 때: 아직 모르거나 오래됐으면 바로 확인한다.
+    /// 새 버전이 보여도 오래됐으면 다시 확인해 가장 최신을 보여 준다.
     pub(crate) fn check_update_on_info(&mut self) {
         let stale = self.update_checked_at.is_none_or(|at| at.elapsed().as_secs() >= UPDATE_RETRY_SECS);
-        if stale && !matches!(self.update, update::Flow::Done(update::Status::Newer(_))) {
+        if stale {
             self.check_update();
         }
     }
@@ -69,12 +71,18 @@ impl App {
         }
     }
 
-    /// 설정의 "업데이트" 줄을 눌렀을 때: 새 버전이 있으면 설치, 아니면 다시 확인.
+    /// 설정의 "업데이트" 줄을 눌렀을 때: 새 버전이 있으면 최신을 다시 확인한 뒤 설치한다.
+    /// 배지에 뜬 버전만 설치하면, 그 사이 나온 더 새 버전을 놓치고 한 버전씩 올라가게 된다.
     pub(crate) fn update_clicked(&mut self) {
         let update::Flow::Done(update::Status::Newer(version)) = &self.update else {
             return self.check_update();
         };
-        let version = version.clone();
+        self.update_install_pending = Some(version.clone());
+        self.check_update();
+    }
+
+    /// 확인된 버전을 받아 설치한다.
+    fn start_install(&mut self, version: String) {
         let Ok(exe) = std::env::current_exe() else {
             self.update = update::Flow::Installed(Err("current_exe".into()));
             return;
@@ -114,6 +122,24 @@ impl App {
             _ => None,
         };
         let Some(next) = next else { return false };
+        // 설치를 눌러 다시 확인한 경우: 그때의 최신으로 바로 설치한다.
+        // 확인이 실패했으면 아까 본 새 버전으로 설치한다.
+        if let Some(pending) = self.update_install_pending.take() {
+            match &next {
+                update::Flow::Done(update::Status::Newer(v)) => {
+                    let version = v.clone();
+                    self.update = next;
+                    self.start_install(version);
+                    return true;
+                }
+                update::Flow::Done(update::Status::Failed) => {
+                    self.update = next;
+                    self.start_install(pending);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match &next {
             update::Flow::Done(update::Status::Newer(v)) => {
                 self.status = tf!("새 버전 {v} — 위쪽 업데이트 단추를 눌러 설치"; v);

@@ -332,7 +332,42 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         // (검색 줄 오른쪽 끝, 미리보기 위에 있으면 미리보기 단추로 오해됐다)
         .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(t.border))
         .child(go("newfolder", winicons::NEW_FOLDER, true, "새 폴더", "", cx))
-        .child(go("view", if app.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }, true, "보기 방식 바꾸기", "", cx))
+        // 보기 방식은 두 가지만 오가지 않고, 지원하는 전체를 드롭다운으로 고른다.
+        .child({
+            let hover = t.hover_bg;
+            let glyph = if app.settings.is_grid() { winicons::PICTURES } else { winicons::LIST };
+            let d = div()
+                .id(("view", idx))
+                .w(px(38.))
+                .h(px(24.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(1.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().font_family(winicons::FONT).text_size(px(crate::settings::font_px())).child(glyph))
+                .child(div().font_family(winicons::FONT).text_size(px(9.)).text_color(t.muted).child(winicons::DOWN))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let at = event.position();
+                    let down = match event {
+                        ClickEvent::Mouse(m) => m.down.position,
+                        _ => at,
+                    };
+                    let closed_now = this.popup_closed.take() == Some((idx, down));
+                    this.active = idx;
+                    this.path_popup = None;
+                    this.view_popup = match this.view_popup {
+                        Some((open, _)) if open == idx => None,
+                        _ if closed_now => None,
+                        _ => Some((idx, at)),
+                    };
+                    cx.notify();
+                }));
+            with_tip(d, t, tx("보기 방식 바꾸기").into())
+        })
         .child(go("refresh", winicons::REFRESH, true, "새로 고침", "", cx))
 }
 
@@ -623,6 +658,116 @@ pub(crate) fn path_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
                     .shadow_lg()
                     .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.path_popup = None;
+                        this.popup_closed = Some((idx, event.position));
+                        cx.notify();
+                    }))
+                    .children(list),
+            ),
+        )
+        .into_any_element(),
+    )
+}
+
+/// 보기 방식 작은 그림. 방식마다 격자·줄 모양이 달라 한눈에 구분된다.
+fn view_picture(t: &Theme, mode: &str) -> AnyElement {
+    let (fill, line) = (t.accent, t.muted);
+    let bx = |x: f32, y: f32, w: f32, h: f32, bg: Rgba| {
+        div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(1.5)).bg(bg).into_any_element()
+    };
+    let mut parts: Vec<AnyElement> = Vec::new();
+    match mode {
+        "grid_l" => {
+            for (x, y) in [(1., 1.), (16., 1.), (1., 12.), (16., 12.)] {
+                parts.push(bx(x, y, 12., 9., fill));
+            }
+        }
+        "grid" => {
+            for row in 0..3 {
+                for col in 0..3 {
+                    parts.push(bx(1. + col as f32 * 10., 1. + row as f32 * 7.5, 8., 6., fill));
+                }
+            }
+        }
+        "grid_s" => {
+            for row in 0..4 {
+                for col in 0..5 {
+                    parts.push(bx(1. + col as f32 * 5.8, 1. + row as f32 * 5.5, 4.2, 4., fill));
+                }
+            }
+        }
+        "list" => {
+            for row in 0..4 {
+                let y = 2. + row as f32 * 5.5;
+                parts.push(bx(1., y, 4., 3.5, fill));
+                parts.push(bx(7., y + 0.5, 11., 2.5, line));
+                parts.push(bx(20., y + 0.5, 8., 2.5, line));
+            }
+        }
+        _ => {
+            // 간단히: 이름만 한 줄씩.
+            for row in 0..4 {
+                let y = 2. + row as f32 * 5.5;
+                parts.push(bx(1., y, 4., 3.5, fill));
+                parts.push(bx(7., y + 0.5, 17., 2.5, line));
+            }
+        }
+    }
+    div().relative().flex_none().w(px(30.)).h(px(23.)).children(parts).into_any_element()
+}
+
+/// 보기 방식 드롭다운: 지원하는 전체 방식을 작은 그림과 함께 고른다.
+pub(crate) fn view_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement> {
+    let (idx, at) = app.view_popup?;
+    let t = &app.theme;
+    let hover = t.hover_bg;
+    let modes = [("grid_l", "큰 아이콘"), ("grid", "보통 아이콘"), ("grid_s", "작은 아이콘"), ("list", "자세히"), ("simple", "간단히")];
+    let mut list: Vec<AnyElement> = Vec::new();
+    for (i, (mode, label)) in modes.iter().enumerate() {
+        let selected = app.settings.view == *mode;
+        let action = format!("view_{mode}");
+        list.push(
+            div()
+                .id(("viewmode", i))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.view_popup = None;
+                    this.active = idx;
+                    this.action(&action, cx);
+                    cx.notify();
+                }))
+                .child(view_picture(t, mode))
+                .child(div().flex_1().child(tx(label)))
+                .child(div().w(px(16.)).text_color(t.accent).child(if selected { "✓" } else { "" }))
+                .into_any_element(),
+        );
+    }
+    Some(
+        deferred(
+            anchored().position(point(at.x - px(60.), at.y + px(14.))).snap_to_window().child(
+                div()
+                    .id("viewpopup")
+                    .occlude()
+                    .w(px(210.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p_2()
+                    .bg(t.menu_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .rounded(px(10.))
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.view_popup = None;
                         this.popup_closed = Some((idx, event.position));
                         cx.notify();
                     }))

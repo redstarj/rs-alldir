@@ -1433,6 +1433,7 @@ impl Render for App {
         };
 
         let path_popup = ui_panel::path_popup(self, cx);
+        let view_popup = ui_panel::view_popup(self, cx);
         let welcome_overlay = self.welcome_overlay(&t, cx);
 
         div()
@@ -1577,6 +1578,7 @@ impl Render for App {
             .when_some(self.band_overlay(), |d, p| d.child(p))
             .when_some(context, |d, p| d.child(p))
             .when_some(path_popup, |d, p| d.child(p))
+            .when_some(view_popup, |d, p| d.child(p))
             .when_some(settings_overlay, |d, p| d.child(p))
             .when_some(search_overlay, |d, p| d.child(p))
             .when_some(tools_overlay, |d, p| d.child(p))
