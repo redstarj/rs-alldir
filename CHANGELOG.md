@@ -2,6 +2,26 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.38 (2026-12-21)
+
+### English
+
+Fixed
+- Zooming a PDF or image preview pushed the page down and there was no way to move around it. The preview now stays anchored to the top-left, and when zoomed you can scroll with the wheel or drag the page itself to move around
+
+Added
+- Rotate button (⟳) in the preview header turns images and PDFs 90 degrees at a time
+- Flip button (⇋) mirrors images left-right, handy when comparing
+
+### 한국어
+
+고친 것
+- PDF·그림 미리보기를 확대하면 페이지가 아래로 치우치고, 커진 내용을 움직여 볼 방법이 없었습니다. 이제 왼쪽 위에 붙어 보이고, 확대한 상태에서는 휠로 굴리거나 페이지를 직접 끌어서 옮겨 볼 수 있습니다
+
+새로 생긴 것
+- 미리보기 머리줄 회전 단추(⟳)로 그림·PDF를 90도씩 돌릴 수 있습니다
+- 좌우 반전 단추(⇋)로 그림을 거울처럼 뒤집어 비교할 수 있습니다
+
 ## 0.21.37 (2026-12-21)
 
 ### English

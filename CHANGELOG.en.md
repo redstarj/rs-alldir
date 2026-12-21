@@ -2,6 +2,17 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.38 (2026-12-21)
+
+### English
+
+Fixed
+- Zooming a PDF or image preview pushed the page down and there was no way to move around it. The preview now stays anchored to the top-left, and when zoomed you can scroll with the wheel or drag the page itself to move around
+
+Added
+- Rotate button (⟳) in the preview header turns images and PDFs 90 degrees at a time
+- Flip button (⇋) mirrors images left-right, handy when comparing
+
 ## 0.21.37 (2026-12-21)
 
 ### English

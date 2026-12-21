@@ -28,14 +28,19 @@ pub fn ext_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub fn load_page(path: &Path, page: usize) -> Preview {
+/// `rotate`는 시계 방향 90도 단위(0~3), `flip`은 좌우 반전(이미지만 쓴다).
+pub fn load_page(path: &Path, page: usize, rotate: u8, flip: bool) -> Preview {
     let ext = ext_of(path);
     if IMAGE_EXTS.contains(&ext.as_str()) {
-        return Preview::Image(scaled_image(path));
+        return Preview::Image(transformed_image(path, rotate, flip, false));
     }
     if ext == "pdf" {
         return match render_pdf(path, page) {
-            Ok((png, total)) => Preview::Pdf(png, page.min(total.saturating_sub(1)), total),
+            Ok((png, total)) => Preview::Pdf(
+                transformed_image(&png, rotate, false, true),
+                page.min(total.saturating_sub(1)),
+                total,
+            ),
             Err(e) => Preview::None(e),
         };
     }
@@ -70,7 +75,7 @@ pub fn load_page(path: &Path, page: usize) -> Preview {
 }
 
 /// 압축 안 파일 등 바이트로 받은 내용 미리보기.
-pub fn from_bytes(name: &str, bytes: &[u8]) -> Preview {
+pub fn from_bytes(name: &str, bytes: &[u8], rotate: u8, flip: bool) -> Preview {
     let ext = Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -78,8 +83,8 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Preview {
     if IMAGE_EXTS.contains(&ext.as_str()) {
         // 원본 바이트를 그대로 쓰지 않고 축소본으로 만든다 (자산 누적 방지).
         if let Ok(img) = image::load_from_memory(bytes) {
-            let tmp = temp_path(&format!("img-{:x}.png", bytes_hash(bytes)));
-            if img.thumbnail(PREVIEW_PX, PREVIEW_PX).save(&tmp).is_ok() {
+            let tmp = temp_path(&format!("img-{:x}-r{}f{}.png", bytes_hash(bytes), rotate % 4, flip as u8));
+            if transform(img.thumbnail(PREVIEW_PX, PREVIEW_PX), rotate, flip).save(&tmp).is_ok() {
                 return Preview::Image(tmp);
             }
         }
@@ -267,6 +272,84 @@ fn bytes_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// 좌우 반전 뒤 시계 방향으로 돌린다.
+fn transform(img: image::DynamicImage, rotate: u8, flip: bool) -> image::DynamicImage {
+    let img = if flip { img.fliph() } else { img };
+    match rotate % 4 {
+        1 => img.rotate90(),
+        2 => img.rotate180(),
+        3 => img.rotate270(),
+        _ => img,
+    }
+}
+
+/// 회전·반전이 없으면 축소본 그대로, 있으면 돌린 임시 파일을 만든다.
+/// PDF 렌더링 PNG도 이 길을 탄다.
+fn transformed_image(path: &Path, rotate: u8, flip: bool, already_scaled: bool) -> PathBuf {
+    if rotate % 4 == 0 && !flip {
+        return if already_scaled { path.to_path_buf() } else { scaled_image(path) };
+    }
+    let base = if already_scaled { path.to_path_buf() } else { scaled_image(path) };
+    let out = std::env::temp_dir()
+        .join("rs-alldir-gpui-preview")
+        .join(format!(
+            "t{:x}-r{}f{}.png",
+            bytes_hash(base.to_string_lossy().as_bytes()),
+            rotate % 4,
+            flip as u8
+        ));
+    if out.exists() {
+        return out;
+    }
+    let Ok(img) = image::open(&base) else {
+        return base;
+    };
+    if std::fs::create_dir_all(out.parent().unwrap()).is_err() {
+        return base;
+    }
+    match transform(img, rotate, flip).save(&out) {
+        Ok(()) => out,
+        Err(_) => base,
+    }
+}
+
+/// 그림 크기를 읽어 둔 것. 그릴 때마다 파일 머리를 다시 읽지 않게 한다.
+fn image_dims(path: &Path) -> Option<(u32, u32)> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u32, u32)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(dims) = cache.lock().ok().and_then(|c| c.get(path).copied()) {
+        return Some(dims);
+    }
+    let dims = image::image_dimensions(path).ok()?;
+    if let Ok(mut c) = cache.lock() {
+        if c.len() > 128 {
+            c.clear();
+        }
+        c.insert(path.to_path_buf(), dims);
+    }
+    Some(dims)
+}
+
+/// 미리보기 칸(max_w×max_h)에 맞춘 표시 크기. 배율을 곱하되
+/// 원래 그림보다 크게는 배율만큼만 키운다(작은 그림이 칸을 꽉 채우지 않게).
+/// 크기를 모르면 칸 크기를 그대로 돌려준다.
+pub fn display_size(path: &Path, max_w: f32, max_h: f32, zoom: f32) -> (f32, f32) {
+    let Some((w, h)) = image_dims(path) else {
+        return (max_w * zoom, max_h * zoom);
+    };
+    let (w, h) = (w as f32, h as f32);
+    let scale = (max_w / w).min(max_h / h).min(1.0) * zoom;
+    ((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// 끌어서 옮긴 스크롤 위치를 허용 범위(0 ~ 최대)로 가둔다.
+/// 스크롤 오프셋은 아래·오른쪽으로 갈수록 음수다.
+pub fn clamp_pan(offset: f32, max_offset: f32) -> f32 {
+    offset.clamp(max_offset.min(0.0), 0.0)
+}
+
 /// 원본 그림을 축소본 임시 파일로 만든다. 이미 만든 것이 있으면 디코딩 없이 쓴다.
 /// 축소할 수 없으면 원본 경로를 돌려준다. 백그라운드에서 부른다.
 fn scaled_image(path: &Path) -> PathBuf {
@@ -329,7 +412,7 @@ impl Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::zoom_step;
+    use super::{clamp_pan, transform, zoom_step};
 
     #[test]
     fn zoom_steps_clamp_and_reset() {
@@ -338,5 +421,21 @@ mod tests {
         assert!((zoom_step(1.25, -1) - 1.0).abs() < 0.001);
         assert_eq!(zoom_step(4.0, 1), 4.0);
         assert_eq!(zoom_step(0.25, -1), 0.25);
+    }
+
+    #[test]
+    fn pan_clamps_to_scroll_range() {
+        assert_eq!(clamp_pan(10.0, -500.0), 0.0);
+        assert_eq!(clamp_pan(-600.0, -500.0), -500.0);
+        assert_eq!(clamp_pan(-200.0, -500.0), -200.0);
+        assert_eq!(clamp_pan(-10.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn rotate_swaps_dimensions_flip_keeps() {
+        let img = image::DynamicImage::new_rgb8(4, 2);
+        assert_eq!((transform(img.clone(), 1, false).width(), transform(img.clone(), 1, false).height()), (2, 4));
+        assert_eq!((transform(img.clone(), 2, false).width(), transform(img.clone(), 2, false).height()), (4, 2));
+        assert_eq!((transform(img, 0, true).width(), transform(image::DynamicImage::new_rgb8(4, 2), 0, true).height()), (4, 2));
     }
 }

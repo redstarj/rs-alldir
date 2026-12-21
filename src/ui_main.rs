@@ -3,6 +3,48 @@
 use super::*;
 
 impl App {
+    /// 그림·PDF 미리보기 스크롤 칸. 내용은 왼쪽 위에 붙이고(확대해도 아래로
+    /// 치우치지 않게), 휠로 굴리고 끌어서 옮길 수 있다.
+    fn preview_scroller(&self, id: &'static str, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(id)
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .justify_start()
+            .overflow_x_scroll()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .when(self.preview_zoom > 1.0, |d| d.cursor_grab())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.preview_drag = Some((event.position, this.preview_scroll.offset()));
+                cx.stop_propagation();
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((start, offset)) = this.preview_drag {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let max = this.preview_scroll.max_offset();
+                        this.preview_scroll.set_offset(point(
+                            px(preview::clamp_pan(f32::from(offset.x) + f32::from(event.position.x - start.x), f32::from(max.x))),
+                            px(preview::clamp_pan(f32::from(offset.y) + f32::from(event.position.y - start.y), f32::from(max.y))),
+                        ));
+                        cx.notify();
+                    } else {
+                        this.preview_drag = None;
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
+                this.preview_drag = None;
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
+                this.preview_drag = None;
+            }))
+            .child(body)
+            .into_any_element()
+    }
+
     /// 메뉴 항목 한 줄: 체크 자리(✓ 고정 폭) · 이름 · 현재 단축키.
     /// 토글·현재 값은 체크와 굵은 글씨로, 못 하는 동작은 흐리게 보이고
     /// 사유를 도움말로 단다. 돌려주는 bool은 눌러도 되는지다.
@@ -756,17 +798,17 @@ impl Render for App {
                 .and_then(|i| self.panels[a].entries.get(i).cloned());
             let preview_name = entry.as_ref().filter(|e| !e.is_dir).map(|e| e.name.clone());
             let zoom = self.preview_zoom;
-            let (pdf_page, pdf_total, zoomable) = match self.preview_cache.as_ref().map(|(_, p)| p) {
-                Some(preview::Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true),
-                Some(preview::Preview::Image(_)) => (None, None, true),
-                _ => (None, None, false),
+            let (pdf_page, pdf_total, zoomable, is_image) = match self.preview_cache.as_ref().map(|(_, p)| p) {
+                Some(preview::Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true, false),
+                Some(preview::Preview::Image(_)) => (None, None, true, true),
+                _ => (None, None, false, false),
             };
             let body: AnyElement = match entry {
                 Some(e) if !e.is_dir => {
                     let key = if let Some(inner) = self.panels[a].archive_inner() {
-                        format!("zip:{}:{inner}/{}:{}", self.panels[a].path().display(), e.name, self.preview_page)
+                        format!("zip:{}:{inner}/{}:{}:r{}f{}", self.panels[a].path().display(), e.name, self.preview_page, self.preview_rotate, self.preview_flip as u8)
                     } else {
-                        format!("{}:{}", self.panels[a].path().join(&e.name).display(), self.preview_page)
+                        format!("{}:{}:r{}f{}", self.panels[a].path().join(&e.name).display(), self.preview_page, self.preview_rotate, self.preview_flip as u8)
                     };
                     // 렌더 중에는 읽지 않는다. 백그라운드에서 읽고 티켓으로 낡은 결과를 버린다.
                     let ready = self.preview_cache.as_ref().is_some_and(|(k, _)| k == &key);
@@ -777,6 +819,7 @@ impl Render for App {
                         let inner = self.panels[a].archive_inner().map(|x| x.to_string());
                         let base = self.panels[a].path().clone();
                         let (name, page) = (e.name.clone(), self.preview_page);
+                        let (rotate, flip) = (self.preview_rotate, self.preview_flip);
                         cx.spawn(async move |this, cx| {
                             let loaded = cx
                                 .background_executor()
@@ -784,11 +827,11 @@ impl Render for App {
                                     if let Some(inner) = inner {
                                         let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
                                         match archive::read_pw(&base, &inner_path, 8 * 1024 * 1024, crate::archive_password(&base).as_deref()) {
-                                            Ok(bytes) => preview::from_bytes(&name, &bytes),
+                                            Ok(bytes) => preview::from_bytes(&name, &bytes, rotate, flip),
                                             Err(err) => preview::Preview::None(err),
                                         }
                                     } else {
-                                        preview::load_page(&base.join(&name), page)
+                                        preview::load_page(&base.join(&name), page, rotate, flip)
                                     }
                                 })
                                 .await;
@@ -831,22 +874,24 @@ impl Render for App {
                             } else {
                                 None
                             };
-                            let body = match second {
-                                Some(other) => div().flex().flex_row().gap_1()
-                                    .child(img(path).max_w(px(160. * zoom)).max_h(px(480. * zoom)))
-                                    .child(img(other).max_w(px(160. * zoom)).max_h(px(480. * zoom)))
-                                    .into_any_element(),
-                                None => img(path).max_w(px(320. * zoom)).max_h(px(480. * zoom)).into_any_element(),
+                            let sized = |p: &std::path::Path, max_w: f32| {
+                                let (w, h) = preview::display_size(p, max_w, 480., zoom);
+                                div().flex_none().w(px(w)).h(px(h)).child(img(p.to_path_buf()).size_full())
                             };
-                            div().id("previewimg").size_full().overflow_x_scroll().overflow_y_scroll().child(body).into_any_element()
+                            let body = match second {
+                                Some(other) => div().flex().flex_row().items_start().gap_1().flex_none()
+                                    .child(sized(&path, 160.))
+                                    .child(sized(&other, 160.))
+                                    .into_any_element(),
+                                None => sized(&path, 320.).into_any_element(),
+                            };
+                            self.preview_scroller("previewimg", body, cx)
                         }
-                        preview::Preview::Pdf(png, _, _) => div()
-                            .id("previewpdf")
-                            .size_full()
-                            .overflow_x_scroll()
-                            .overflow_y_scroll()
-                            .child(img(png.clone()).max_w(px(320. * zoom)).max_h(px(520. * zoom)))
-                            .into_any_element(),
+                        preview::Preview::Pdf(png, _, _) => {
+                            let (w, h) = preview::display_size(png, 320., 520., zoom);
+                            let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
+                            self.preview_scroller("previewpdf", body, cx)
+                        }
                         preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
                         preview::Preview::Text(text) => div()
                             .id("previewtext")
@@ -925,8 +970,10 @@ impl Render for App {
                             .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
                             .when(zoomable, |d| {
                                 d.child(small("pvzoomout", "−".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(-1); cx.notify(); })))
-                                    .child(small("pvzoom", format!("{}%", (zoom * 100.).round() as i32)).on_click(cx.listener(|this, _, _, cx| { this.preview_zoom = 1.0; cx.notify(); })))
+                                    .child(small("pvzoom", format!("{}%", (zoom * 100.).round() as i32)).on_click(cx.listener(|this, _, _, cx| { this.reset_preview_view(); cx.notify(); })))
                                     .child(small("pvzoomin", "+".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(1); cx.notify(); })))
+                                    .child(ui_panel::with_tip(small("pvrotate", "⟳".into()), &t, tx("회전").into()).on_click(cx.listener(|this, _, _, cx| { this.preview_rotate = (this.preview_rotate + 1) % 4; this.preview_scroll.set_offset(point(px(0.), px(0.))); cx.notify(); })))
+                                    .when(is_image, |d| d.child(ui_panel::with_tip(small("pvflip", "⇋".into()), &t, tx("좌우 반전").into()).on_click(cx.listener(|this, _, _, cx| { this.preview_flip = !this.preview_flip; cx.notify(); }))))
                             })
                             .when(pdf_total.is_some_and(|total| total > 1), |d| {
                                 let (page, total) = (pdf_page.unwrap_or(0), pdf_total.unwrap_or(1));

@@ -603,6 +603,14 @@ struct App {
     preview_page: usize,
     /// 그림·PDF 미리보기 확대 배율 (Ctrl+ +/- , Ctrl+0은 원래 크기).
     preview_zoom: f32,
+    /// 미리보기 회전 (시계 방향 90도 단위 0~3). 그림·PDF 모두.
+    preview_rotate: u8,
+    /// 미리보기 좌우 반전 (그림만).
+    preview_flip: bool,
+    /// 확대한 미리보기의 스크롤 위치. 끌어서 옮길 때도 쓴다.
+    preview_scroll: gpui::ScrollHandle,
+    /// 미리보기 끌기 중: (누른 자리, 그때의 스크롤 위치).
+    preview_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     input_mode: InputMode,
     input: input::TextInput,
     /// 입력을 시작할 때 고른 대상. 도중에 선택이 바뀌어도 이것만 바꾼다.
@@ -982,7 +990,7 @@ impl App {
         self.open_menu = None;
         self.open_submenu = None;
         self.preview_page = 0;
-        self.preview_zoom = 1.0;
+        self.reset_preview_view();
         // 다른 곳을 누르면 입력을 그만둔다. 이름을 고치는 그 줄은 그대로 둔다.
         if self.input_mode != InputMode::None {
             let clicked = self.panels[panel].entries.get(index).map(|e| self.panels[panel].path().join(&e.name));
@@ -1549,7 +1557,7 @@ impl App {
         let ticket = self.hit_ticket;
         cx.spawn(async move |this, cx| {
             let target = path.clone();
-            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, 0) }).await;
+            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, 0, 0, false) }).await;
             let _ = this.update(cx, |this: &mut App, cx| {
                 if this.hit_ticket == ticket {
                     this.clear_hit_preview();
@@ -2545,7 +2553,19 @@ impl App {
     /// 그림·PDF 미리보기 확대·축소. 배율을 돌려준다.
     pub(crate) fn zoom_preview(&mut self, step: i32) -> f32 {
         self.preview_zoom = preview::zoom_step(self.preview_zoom, step);
+        if self.preview_zoom <= 1.0 {
+            self.preview_scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.preview_zoom
+    }
+
+    /// 다른 파일을 고르면 미리보기 배율·회전·반전·스크롤을 처음으로 되돌린다.
+    pub(crate) fn reset_preview_view(&mut self) {
+        self.preview_zoom = 1.0;
+        self.preview_rotate = 0;
+        self.preview_flip = false;
+        self.preview_drag = None;
+        self.preview_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -2863,7 +2883,7 @@ impl App {
             ZoomOut => {
                 self.zoom_preview(-1);
             }
-            ZoomReset => self.preview_zoom = 1.0,
+            ZoomReset => self.reset_preview_view(),
         }
     }
 
@@ -2905,7 +2925,7 @@ impl App {
         p.cursor = Some(next);
         p.reveal(next);
         self.preview_page = 0;
-        self.preview_zoom = 1.0;
+        self.reset_preview_view();
     }
 
     /// 메뉴 키·Shift+F10: 커서가 있는 줄 옆에 바로 가기 메뉴를 연다.
@@ -3982,6 +4002,10 @@ fn main() {
                         preview_cache: None,
                         preview_page: 0,
                         preview_zoom: 1.0,
+                        preview_rotate: 0,
+                        preview_flip: false,
+                        preview_scroll: gpui::ScrollHandle::new(),
+                        preview_drag: None,
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
                         input_targets: vec![],

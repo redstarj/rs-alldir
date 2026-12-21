@@ -103,6 +103,10 @@ struct SearchView {
     preview_ticket: u64,
     preview_page: usize,
     preview_zoom: f32,
+    preview_rotate: u8,
+    preview_flip: bool,
+    preview_scroll: ScrollHandle,
+    preview_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
     search_ticket: u64,
     searching: bool,
@@ -148,6 +152,10 @@ impl SearchView {
             preview_ticket: 0,
             preview_page: 0,
             preview_zoom: 1.0,
+            preview_rotate: 0,
+            preview_flip: false,
+            preview_scroll: ScrollHandle::new(),
+            preview_drag: None,
             search_ticket: 0,
             searching: false,
             progress: None,
@@ -332,7 +340,7 @@ impl SearchView {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
         self.preview_page = 0;
-        self.preview_zoom = 1.0;
+        self.reset_preview_view();
         self.load_preview(cx);
         cx.notify();
     }
@@ -357,10 +365,11 @@ impl SearchView {
         };
         self.preview = Slot::Loading;
         let page = self.preview_page;
+        let (rotate, flip) = (self.preview_rotate, self.preview_flip);
         let path = found.path;
         cx.spawn(async move |this, cx| {
             let target = path.clone();
-            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, page) }).await;
+            let loaded = cx.background_executor().spawn(async move { preview::load_page(&target, page, rotate, flip) }).await;
             let _ = this.update(cx, |this: &mut Self, cx| {
                 if this.preview_ticket == ticket {
                     this.clear_preview(cx);
@@ -372,6 +381,75 @@ impl SearchView {
             });
         })
         .detach();
+    }
+
+    fn reset_preview_view(&mut self) {
+        self.preview_zoom = 1.0;
+        self.preview_rotate = 0;
+        self.preview_flip = false;
+        self.preview_drag = None;
+        self.preview_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn zoom_preview(&mut self, step: i32) {
+        self.preview_zoom = preview::zoom_step(self.preview_zoom, step);
+        if self.preview_zoom <= 1.0 {
+            self.preview_scroll.set_offset(point(px(0.), px(0.)));
+        }
+    }
+
+    /// 그림·PDF 미리보기 스크롤 칸. 왼쪽 위에 붙이고 끌어서 옮길 수 있다.
+    fn preview_scroller(&self, id: &'static str, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(id)
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .justify_start()
+            .overflow_x_scroll()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .when(self.preview_zoom > 1.0, |d| d.cursor_grab())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.preview_drag = Some((event.position, this.preview_scroll.offset()));
+                cx.stop_propagation();
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((start, offset)) = this.preview_drag {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let max = this.preview_scroll.max_offset();
+                        this.preview_scroll.set_offset(point(
+                            px(preview::clamp_pan(f32::from(offset.x) + f32::from(event.position.x - start.x), f32::from(max.x))),
+                            px(preview::clamp_pan(f32::from(offset.y) + f32::from(event.position.y - start.y), f32::from(max.y))),
+                        ));
+                        cx.notify();
+                    } else {
+                        this.preview_drag = None;
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
+                this.preview_drag = None;
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
+                this.preview_drag = None;
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if event.modifiers.control {
+                    let dy = match event.delta {
+                        ScrollDelta::Pixels(p) => f32::from(p.y),
+                        ScrollDelta::Lines(l) => l.y,
+                    };
+                    if dy != 0. {
+                        this.zoom_preview(if dy > 0. { 1 } else { -1 });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(body)
+            .into_any_element()
     }
 
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -386,28 +464,24 @@ impl SearchView {
         let body: AnyElement = match &self.preview {
             Slot::Empty => div().text_color(t.muted).child(tx("파일을 고르면 여기에 미리보기가 보입니다")).into_any_element(),
             Slot::Loading => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
-            Slot::Ready(Preview::Image(path)) => div()
-                .id("pv_img")
-                .size_full()
-                .overflow_x_scroll()
-                .overflow_y_scroll()
-                .child(img(path.clone()).max_w(px(380. * self.preview_zoom)).max_h(px(560. * self.preview_zoom)))
-                .into_any_element(),
-            Slot::Ready(Preview::Pdf(png, _, _)) => div()
-                .id("pv_pdf")
-                .size_full()
-                .overflow_x_scroll()
-                .overflow_y_scroll()
-                .child(img(png.clone()).max_w(px(380. * self.preview_zoom)).max_h(px(560. * self.preview_zoom)))
-                .into_any_element(),
+            Slot::Ready(Preview::Image(path)) => {
+                let (w, h) = preview::display_size(path, 380., 560., self.preview_zoom);
+                let body = div().flex_none().w(px(w)).h(px(h)).child(img(path.clone()).size_full()).into_any_element();
+                self.preview_scroller("pv_img", body, cx)
+            }
+            Slot::Ready(Preview::Pdf(png, _, _)) => {
+                let (w, h) = preview::display_size(png, 380., 560., self.preview_zoom);
+                let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
+                self.preview_scroller("pv_pdf", body, cx)
+            }
             Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
             Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
             Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
         };
-        let (pdf_page, pdf_total, zoomable) = match &self.preview {
-            Slot::Ready(Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true),
-            Slot::Ready(Preview::Image(_)) => (None, None, true),
-            _ => (None, None, false),
+        let (pdf_page, pdf_total, zoomable, is_image) = match &self.preview {
+            Slot::Ready(Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true, false),
+            Slot::Ready(Preview::Image(_)) => (None, None, true, true),
+            _ => (None, None, false, false),
         };
         let zoom = self.preview_zoom;
         let info = self.selected_found().map(|f| {
@@ -427,9 +501,11 @@ impl SearchView {
                         .gap_1()
                         .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(tf!("미리보기 ({})", name)))
                         .when(zoomable, |d| {
-                            d.child(small("pv_zoom_out", "−".into()).on_click(cx.listener(|this, _, _, cx| { this.preview_zoom = preview::zoom_step(this.preview_zoom, -1); cx.notify(); })))
-                                .child(small("pv_zoom", format!("{}%", (zoom * 100.).round() as i32)).on_click(cx.listener(|this, _, _, cx| { this.preview_zoom = 1.0; cx.notify(); })))
-                                .child(small("pv_zoom_in", "+".into()).on_click(cx.listener(|this, _, _, cx| { this.preview_zoom = preview::zoom_step(this.preview_zoom, 1); cx.notify(); })))
+                            d.child(small("pv_zoom_out", "−".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(-1); cx.notify(); })))
+                                .child(small("pv_zoom", format!("{}%", (zoom * 100.).round() as i32)).on_click(cx.listener(|this, _, _, cx| { this.reset_preview_view(); this.load_preview(cx); cx.notify(); })))
+                                .child(small("pv_zoom_in", "+".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(1); cx.notify(); })))
+                                .child(crate::ui_panel::with_tip(small("pv_rotate", "⟳".into()), &t, tx("회전").into()).on_click(cx.listener(|this, _, _, cx| { this.preview_rotate = (this.preview_rotate + 1) % 4; this.preview_scroll.set_offset(point(px(0.), px(0.))); this.load_preview(cx); cx.notify(); })))
+                                .when(is_image, |d| d.child(crate::ui_panel::with_tip(small("pv_flip", "⇋".into()), &t, tx("좌우 반전").into()).on_click(cx.listener(|this, _, _, cx| { this.preview_flip = !this.preview_flip; this.load_preview(cx); cx.notify(); }))))
                         })
                         .when(pdf_total.is_some_and(|total| total > 1), |d| {
                             let (page, total) = (pdf_page.unwrap_or(0), pdf_total.unwrap_or(1));
@@ -671,9 +747,9 @@ impl Render for SearchView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control {
                     match event.keystroke.key.as_str() {
-                        "=" | "+" | "equal" | "equals" | "plus" => this.preview_zoom = preview::zoom_step(this.preview_zoom, 1),
-                        "-" | "minus" | "underscore" => this.preview_zoom = preview::zoom_step(this.preview_zoom, -1),
-                        "0" => this.preview_zoom = 1.0,
+                        "=" | "+" | "equal" | "equals" | "plus" => this.zoom_preview(1),
+                        "-" | "minus" | "underscore" => this.zoom_preview(-1),
+                        "0" => { this.reset_preview_view(); this.load_preview(cx); }
                         _ => {}
                     }
                     if matches!(event.keystroke.key.as_str(), "=" | "+" | "-" | "0" | "equal" | "equals" | "plus" | "minus" | "underscore") {
