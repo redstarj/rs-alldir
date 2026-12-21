@@ -91,25 +91,31 @@ pub(crate) fn release_image(cx: &mut gpui::App, path: &std::path::Path) {
 pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str) -> AnyElement {
     fn table(rows: &[Vec<String>], t: &Theme, header: bool) -> AnyElement {
         let shown = rows.len().min(200);
-        let mut out = div().flex().flex_col().border_1().border_color(t.border).rounded(px(4.)).overflow_hidden();
+        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0).min(12);
+        let mut out = div().flex().flex_col().border_1().border_color(t.border).rounded(px(6.)).overflow_hidden();
         for (r, row) in rows.iter().take(shown).enumerate() {
             let mut line = div().flex().flex_row();
             if header && r == 0 {
-                line = line.bg(t.header_bg).font_weight(FontWeight::SEMIBOLD);
+                line = line.bg(t.header_active_bg).font_weight(FontWeight::SEMIBOLD);
             } else if r % 2 == 1 {
                 line = line.bg(t.hover_bg);
             }
-            for cell in row.iter().take(12) {
+            for c in 0..cols {
+                let cell = row.get(c).cloned().unwrap_or_default();
+                // 숫자 칸은 오른쪽으로 맞춰 자리수가 눈에 들어오게 한다.
+                let numeric = !cell.is_empty()
+                    && cell.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '-' | '%' | ' '));
                 line = line.child(
                     div()
                         .flex_1()
                         .min_w(px(48.))
-                        .px_1()
-                        .py(px(2.))
+                        .px_2()
+                        .py(px(3.))
                         .border_r_1()
+                        .border_b_1()
                         .border_color(t.border)
-                        .overflow_hidden()
-                        .child(cell.clone()),
+                        .when(numeric, |d| d.flex().justify_end())
+                        .child(cell),
                 );
             }
             out = out.child(line);
@@ -119,12 +125,15 @@ pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str
         }
         out.into_any_element()
     }
-    let mut out = div().id(id).size_full().overflow_y_scroll().flex().flex_col().gap_1().text_sm();
+    let mut out = div().id(id).size_full().overflow_y_scroll().flex().flex_col().gap_1().text_sm().line_height(px(20.));
     for block in blocks.iter().take(500) {
         out = match block {
             docview::Block::Heading(level, text) => out.child(
                 div()
-                    .pt_2()
+                    .pt_3()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(t.border)
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(match level {
                         1 => 20.,
@@ -134,19 +143,19 @@ pub(crate) fn doc_element(blocks: &[docview::Block], t: &Theme, id: &'static str
                     }))
                     .child(text.clone()),
             ),
-            docview::Block::Para(text) => out.child(div().child(text.clone())),
+            docview::Block::Para(text) => out.child(div().py(px(1.)).child(text.clone())),
             docview::Block::Item(level, text) => out.child(
                 div()
                     .flex()
                     .flex_row()
                     .gap_1()
                     .pl(px(8. + *level as f32 * 14.))
-                    .child(div().text_color(t.muted).child("•"))
+                    .child(div().text_color(t.accent).child("•"))
                     .child(div().flex_1().min_w(px(0.)).child(text.clone())),
             ),
             docview::Block::Table(rows) => out.child(table(rows, t, true)),
             docview::Block::Sheet(name, rows) => out
-                .child(div().pt_2().font_weight(FontWeight::BOLD).text_size(px(12.5)).child(name.clone()))
+                .child(div().pt_3().pb_1().font_weight(FontWeight::BOLD).text_size(px(13.)).text_color(t.accent).child(name.clone()))
                 .child(table(rows, t, true)),
         };
     }
@@ -379,6 +388,8 @@ struct App {
     /// 선택 용량 캐시: (패널, 목록 세대, 고른 수, 지문, 용량)
     sel_bytes_cache: Option<(usize, u64, usize, u64, u64)>,
     preview_page: usize,
+    /// 그림·PDF 미리보기 확대 배율 (Ctrl+ +/- , Ctrl+0은 원래 크기).
+    preview_zoom: f32,
     input_mode: InputMode,
     input: input::TextInput,
     /// 입력을 시작할 때 고른 대상. 도중에 선택이 바뀌어도 이것만 바꾼다.
@@ -715,6 +726,7 @@ impl App {
         self.open_menu = None;
         self.open_submenu = None;
         self.preview_page = 0;
+        self.preview_zoom = 1.0;
         // 다른 곳을 누르면 입력을 그만둔다. 이름을 고치는 그 줄은 그대로 둔다.
         if self.input_mode != InputMode::None {
             let clicked = self.panels[panel].entries.get(index).map(|e| self.panels[panel].path().join(&e.name));
@@ -1999,6 +2011,12 @@ impl App {
         true
     }
 
+    /// 그림·PDF 미리보기 확대·축소. 배율을 돌려준다.
+    pub(crate) fn zoom_preview(&mut self, step: i32) -> f32 {
+        self.preview_zoom = preview::zoom_step(self.preview_zoom, step);
+        self.preview_zoom
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
@@ -2178,6 +2196,10 @@ impl App {
                         self.set_panel_count(n);
                     }
                 }
+                // 그림·PDF 미리보기 확대·축소 (Ctrl+0은 원래 크기).
+                "=" | "+" | "equal" | "equals" | "plus" => { self.zoom_preview(1); }
+                "-" | "minus" | "underscore" => { self.zoom_preview(-1); }
+                "0" => { self.preview_zoom = 1.0; }
                 _ => {}
             }
             cx.notify();
@@ -2289,6 +2311,7 @@ impl App {
         p.cursor = Some(next);
         p.reveal(next);
         self.preview_page = 0;
+        self.preview_zoom = 1.0;
     }
 
     /// 메뉴 키·Shift+F10: 커서가 있는 줄 옆에 바로 가기 메뉴를 연다.
@@ -3091,6 +3114,7 @@ fn main() {
                         sel_bytes_cache: None,
                         preview_cache: None,
                         preview_page: 0,
+                        preview_zoom: 1.0,
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
                         input_targets: vec![],

@@ -457,6 +457,7 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("격자", "Grid", "グリッド", "网格"),
     ("목록", "List", "一覧", "列表"),
     ("미리보기", "Preview", "プレビュー", "预览"),
+    ("미리보기 ({})", "Preview ({})", "プレビュー ({})", "预览 ({})"),
     ("색상은 실행 파일 옆 theme.txt로 바꿀 수 있습니다.", "Colors can be changed in theme.txt next to the program.", "色は実行ファイルの横の theme.txt で変更できます。", "可通过程序旁的 theme.txt 更改颜色。"),
     ("숨김 파일 보기", "Show hidden files", "隠しファイルを表示", "显示隐藏文件"),
     ("기본 정렬", "Default sort", "既定の並べ替え", "默认排序"),

@@ -221,10 +221,7 @@ impl Render for App {
                     .child(tx("미리보기"))
                     .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
             )
-            .child(div().flex_1())
-            .child(ui_panel::global_tool(&t, "newfolder", winicons::NEW_FOLDER, "새 폴더").on_click(cx.listener(|this, _, _, cx| this.action("new_folder", cx))))
-            .child(ui_panel::global_tool(&t, "view", if self.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }, "보기 방식 바꾸기").on_click(cx.listener(|this, _, _, cx| this.action("toggle_view", cx))))
-            .child(ui_panel::global_tool(&t, "refresh", winicons::REFRESH, "새로 고침").on_click(cx.listener(|this, _, _, cx| this.action("refresh", cx))));
+            .child(div().flex_1());
 
 
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
@@ -436,6 +433,13 @@ impl Render for App {
             let entry = self.panels[a]
                 .cursor
                 .and_then(|i| self.panels[a].entries.get(i).cloned());
+            let preview_name = entry.as_ref().filter(|e| !e.is_dir).map(|e| e.name.clone());
+            let zoom = self.preview_zoom;
+            let (pdf_page, pdf_total, zoomable) = match self.preview_cache.as_ref().map(|(_, p)| p) {
+                Some(preview::Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true),
+                Some(preview::Preview::Image(_)) => (None, None, true),
+                _ => (None, None, false),
+            };
             let body: AnyElement = match entry {
                 Some(e) if !e.is_dir => {
                     let key = if let Some(inner) = self.panels[a].archive_inner() {
@@ -506,53 +510,21 @@ impl Render for App {
                             } else {
                                 None
                             };
-                            match second {
+                            let body = match second {
                                 Some(other) => div().flex().flex_row().gap_1()
-                                    .child(img(path).max_w(px(160.)).max_h(px(480.)))
-                                    .child(img(other).max_w(px(160.)).max_h(px(480.)))
+                                    .child(img(path).max_w(px(160. * zoom)).max_h(px(480. * zoom)))
+                                    .child(img(other).max_w(px(160. * zoom)).max_h(px(480. * zoom)))
                                     .into_any_element(),
-                                None => img(path).max_w(px(320.)).max_h(px(480.)).into_any_element(),
-                            }
+                                None => img(path).max_w(px(320. * zoom)).max_h(px(480. * zoom)).into_any_element(),
+                            };
+                            div().id("previewimg").size_full().overflow_x_scroll().overflow_y_scroll().child(body).into_any_element()
                         }
-                        preview::Preview::Pdf(png, page, total) => div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(img(png.clone()).max_w(px(320.)).max_h(px(440.)).into_any_element())
-                            .when(*total > 1, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .id("pdfprev")
-                                                .px_2()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(t.hover_bg))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.preview_page = this.preview_page.saturating_sub(1);
-                                                    cx.notify();
-                                                }))
-                                                .child(tx("◀ 이전")),
-                                        )
-                                        .child(tf!("{} / {}쪽", page + 1, total))
-                                        .child(
-                                            div()
-                                                .id("pdfnext")
-                                                .px_2()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(t.hover_bg))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.preview_page += 1;
-                                                    cx.notify();
-                                                }))
-                                                .child(tx("다음 ▶")),
-                                        ),
-                                )
-                            })
+                        preview::Preview::Pdf(png, _, _) => div()
+                            .id("previewpdf")
+                            .size_full()
+                            .overflow_x_scroll()
+                            .overflow_y_scroll()
+                            .child(img(png.clone()).max_w(px(320. * zoom)).max_h(px(520. * zoom)))
                             .into_any_element(),
                         preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
                         preview::Preview::Text(text) => div()
@@ -589,8 +561,66 @@ impl Render for App {
                     .overflow_hidden()
                     .bg(t.panel_bg)
                     .border_color(t.border)
-                    .child(div().px_3().py_2().bg(t.header_bg).text_color(t.muted).child(if self.settings.compare_preview { tx("미리보기 (비교: 2개 선택 시 나란히)") } else { tx("미리보기") }))
-                    .child(div().flex_1().p_2().overflow_hidden().child(body))
+                    // 미리보기 위에서 Ctrl+휠은 보기 방식이 아니라 그림·PDF 확대다.
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        if event.modifiers.control {
+                            let dy = match event.delta {
+                                ScrollDelta::Pixels(p) => f32::from(p.y),
+                                ScrollDelta::Lines(l) => l.y,
+                            };
+                            if dy != 0. {
+                                this.zoom_preview(if dy > 0. { 1 } else { -1 });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child({
+                        let hover = t.hover_bg;
+                        let small = |id: &'static str, label: String| {
+                            div()
+                                .id(id)
+                                .px_1()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .child(label)
+                        };
+                        let title = match &preview_name {
+                            Some(name) => tf!("미리보기 ({})", name),
+                            None => tx("미리보기").to_string(),
+                        };
+                        div()
+                            .px_3()
+                            .py_2()
+                            .bg(t.header_bg)
+                            .text_color(t.muted)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+                            .when(zoomable, |d| {
+                                d.child(small("pvzoomout", "−".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(-1); cx.notify(); })))
+                                    .child(small("pvzoom", format!("{}%", (zoom * 100.).round() as i32)).on_click(cx.listener(|this, _, _, cx| { this.preview_zoom = 1.0; cx.notify(); })))
+                                    .child(small("pvzoomin", "+".into()).on_click(cx.listener(|this, _, _, cx| { this.zoom_preview(1); cx.notify(); })))
+                            })
+                            .when(pdf_total.is_some_and(|total| total > 1), |d| {
+                                let (page, total) = (pdf_page.unwrap_or(0), pdf_total.unwrap_or(1));
+                                d.child(small("pdfprev", tx("◀ 이전").to_string()).on_click(cx.listener(|this, _, _, cx| {
+                                    this.preview_page = this.preview_page.saturating_sub(1);
+                                    cx.notify();
+                                })))
+                                .child(div().flex_none().whitespace_nowrap().child(tf!("{} / {}쪽", page + 1, total)))
+                                .child(small("pdfnext", tx("다음 ▶").to_string()).on_click(cx.listener(|this, _, _, cx| {
+                                    this.preview_page += 1;
+                                    cx.notify();
+                                })))
+                            })
+                    })
+                    .child(div().flex_1().min_h(px(0.)).p_2().overflow_hidden().child(body))
                     .into_any_element(),
             )
         } else {

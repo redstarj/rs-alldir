@@ -211,11 +211,6 @@ fn tab_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     })))
 }
 
-/// 위 도구줄(새 폴더·보기 방식·새로 고침)의 아이콘 단추. 지금 활성 패널에 적용된다.
-pub(crate) fn global_tool(t: &Theme, id: &'static str, glyph: &'static str, tip_text: &'static str) -> Stateful<Div> {
-    tool(t, (id, 99), glyph, true, tx(tip_text).into())
-}
-
 fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let panel = &app.panels[idx];
@@ -245,6 +240,12 @@ fn tool_bar(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
         .child(go("back", winicons::BACK, !tab.back.is_empty(), "뒤로", "이전 항목이 없습니다", cx))
         .child(go("fwd", winicons::FORWARD, !tab.fwd.is_empty(), "앞으로", "다음 항목이 없습니다", cx))
         .child(go("up", winicons::UP, panel.has_parent(), "상위 폴더", "이미 맨 위입니다", cx))
+        // 새 폴더·보기 방식·새로 고침은 이 패널에 적용되므로 패널 도구줄에 둔다.
+        // (검색 줄 오른쪽 끝, 미리보기 위에 있으면 미리보기 단추로 오해됐다)
+        .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(t.border))
+        .child(go("newfolder", winicons::NEW_FOLDER, true, "새 폴더", "", cx))
+        .child(go("view", if app.settings.is_grid() { winicons::LIST } else { winicons::PICTURES }, true, "보기 방식 바꾸기", "", cx))
+        .child(go("refresh", winicons::REFRESH, true, "새로 고침", "", cx))
 }
 
 /// 한 줄: 폴더 아이콘, 주소창, ▼(즐겨찾기·폴더·드라이브).

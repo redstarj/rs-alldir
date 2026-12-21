@@ -2,6 +2,16 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.25 (2026-12-21)
+
+New
+- Zoom for image and PDF previews: Ctrl+ + / Ctrl+ - from 25% to 400%, Ctrl+0 resets. Ctrl+wheel over the preview and the − / % / + buttons in the preview title bar also work. Zoomed previews scroll, and picking another file resets the zoom. The full-search window preview works the same way
+
+Changed
+- The preview title bar now reads "Preview (filename.ext)" and PDF page navigation (◀ Previous 1 / 7 Next ▶) moved from the bottom into the title bar, so it is never cut off in a small window
+- Document previews (Word, Excel, PowerPoint, Hangul, and similar) are easier to read: stronger table headers, empty cells kept in the grid, numeric cells right-aligned, a rule under headings, and adjusted line spacing. Still text-and-structure based, so it stays light
+- New folder, view mode, and refresh buttons moved from the right end of the search row (above the preview) into each panel's toolbar next to Back/Forward/Up, and apply to the panel you click
+
 ## 0.21.24 (2026-12-21)
 
 Fixed

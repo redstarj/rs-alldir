@@ -248,8 +248,16 @@ fn render_pdf_winrt_here(path: &Path, page_index: usize) -> Result<(PathBuf, usi
     result
 }
 
-/// 미리보기 그림의 한 변 최대 크기. 표시 칸(최대 380×560)보다 조금 크게 둔다.
-const PREVIEW_PX: u32 = 640;
+/// 미리보기 그림의 한 변 최대 크기. 표시 칸보다 크게 둬서 Ctrl+ 확대 때도 덜 뭉갠다.
+const PREVIEW_PX: u32 = 1024;
+
+/// 미리보기 확대 배율 한 단계. 0.25~4배 사이에서 1.25배씩 오간다.
+pub fn zoom_step(current: f32, step: i32) -> f32 {
+    if step == 0 {
+        return 1.0;
+    }
+    (current * 1.25f32.powi(step)).clamp(0.25, 4.0)
+}
 
 fn bytes_hash(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -277,7 +285,7 @@ fn scaled_image(path: &Path) -> PathBuf {
     len.hash(&mut hasher);
     let out = std::env::temp_dir()
         .join("rs-alldir-gpui-preview")
-        .join(format!("{:x}.png", hasher.finish()));
+        .join(format!("{:x}-{PREVIEW_PX}.png", hasher.finish()));
     if out.exists() {
         return out;
     }
@@ -316,5 +324,19 @@ impl Preview {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_step;
+
+    #[test]
+    fn zoom_steps_clamp_and_reset() {
+        assert_eq!(zoom_step(1.0, 0), 1.0);
+        assert!((zoom_step(1.0, 1) - 1.25).abs() < 0.001);
+        assert!((zoom_step(1.25, -1) - 1.0).abs() < 0.001);
+        assert_eq!(zoom_step(4.0, 1), 4.0);
+        assert_eq!(zoom_step(0.25, -1), 0.25);
     }
 }
