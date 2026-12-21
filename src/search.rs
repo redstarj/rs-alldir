@@ -197,24 +197,26 @@ pub fn search_contents_in_progress(
     if terms.is_empty() {
         return Vec::new();
     }
-    let mut hits = Vec::new();
-    for path in candidates.into_iter().take(5_000) {
-        if hits.len() >= limit || progress.is_some_and(|p| p.is_cancelled()) {
-            break;
+    let candidates: Vec<PathBuf> = candidates.into_iter().take(5_000).collect();
+    // 병렬처리 옵션이 켜졌으면 후보를 코어에 나눠 읽는다. 결과 순서는 후보 순서 그대로다.
+    // 이미 limit만큼 찾았으면 남은 파일은 읽지 않는다(순차 때와 같은 조기 종료).
+    let found = std::sync::atomic::AtomicUsize::new(0);
+    let results = crate::parallel::map_ordered(&candidates, |path| {
+        if found.load(std::sync::atomic::Ordering::Relaxed) >= limit || progress.is_some_and(|p| p.is_cancelled()) {
+            return None;
         }
-        let text = content_text(&path);
+        let text = content_text(path);
         if let Some(p) = progress {
             p.tick();
         }
-        let Some(text) = text else { continue };
-        if let Some(snippet) = snippet_of(&text, &terms) {
-            let (size, secs) = std::fs::metadata(&path)
-                .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
-                .unwrap_or((0, 0));
-            hits.push(SearchHit { path, is_dir: false, size, secs, snippet });
-        }
-    }
-    hits
+        let snippet = snippet_of(&text?, &terms)?;
+        found.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (size, secs) = std::fs::metadata(path)
+            .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+            .unwrap_or((0, 0));
+        Some(SearchHit { path: path.clone(), is_dir: false, size, secs, snippet })
+    });
+    results.into_iter().flatten().take(limit).collect()
 }
 
 /// 폴더 아래 문서·글 파일 내용에서 찾는다 (백그라운드에서 부른다).

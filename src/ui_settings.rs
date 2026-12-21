@@ -1090,6 +1090,7 @@ impl App {
                         vec![
                             row(&t, tx("동기 탐색"), tx("한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다"), switch(&t, "sync_nav", s.sync_nav, cx)),
                             row(&t, tx("폴더 크기 표시"), tx("기본 꺼짐. 켜면 보이는 폴더만 뒤에서 계산합니다. 끄면 돌던 계산도 멈춥니다"), switch(&t, "folder_size", s.folder_size, cx)),
+                            row(&t, tx("병렬처리 (고사양 PC 추천)"), tx("기본 꺼짐. 켜면 압축 풀기와 문서 내용 검색을 여러 코어에 나눠 돌립니다. 코어가 많고 SSD인 PC에서 체감이 크고, 오래된 PC나 HDD에서는 오히려 느려지거나 다른 작업이 버벅일 수 있습니다"), switch(&t, "parallel", s.parallel, cx)),
                             row(&t, tx("작업공간·확장자 색상"), tx("저장·복원과 색상 규칙은 도구 창에서"), button(&t, tx("도구 열기"), "tools_open", cx)),
                         ],
                     ),
@@ -1755,6 +1756,10 @@ impl App {
                 "single_click" => self.settings.single_click = !self.settings.single_click,
                 "sync_nav" => self.toggle_sync_nav(),
                 "folder_size" => self.toggle_folder_size(),
+                "parallel" => {
+                    self.settings.parallel = !self.settings.parallel;
+                    crate::parallel::set_enabled(self.settings.parallel);
+                }
                 "remember_folder_view" => self.settings.remember_folder_view = !self.settings.remember_folder_view,
                 "folder_views_clear" => self.settings.folder_views.clear(),
                 "ctx_help_open" => {

@@ -103,6 +103,8 @@ pub struct Settings {
     pub folder_size: bool,
     /// 폴더마다 보기 방식·정렬을 기억한다.
     pub remember_folder_view: bool,
+    /// 병렬처리: 압축 풀기·문서 내용 검색을 여러 코어에 나눠 돌린다. 기본 꺼짐.
+    pub parallel: bool,
     /// 폴더별 보기: "경로\t보기\t정렬" 한 줄씩, 최근 것이 앞, 최대 200개.
     pub folder_views: Vec<String>,
     /// 확장자 색상 규칙 `jpg,png=#e5c07b` 목록. 앞 규칙이 이긴다.
@@ -210,6 +212,7 @@ impl Default for Settings {
             sync_nav: false,
             folder_size: false,
             remember_folder_view: true,
+            parallel: false,
             folder_views: Vec::new(),
             ext_colors: crate::tools::default_ext_colors(),
             workspaces: Vec::new(),
@@ -539,6 +542,7 @@ impl Settings {
         line("sync_nav", bool_text(self.sync_nav));
         line("folder_size", bool_text(self.folder_size));
         line("remember_folder_view", bool_text(self.remember_folder_view));
+        line("parallel", bool_text(self.parallel));
         line("welcome_seen", bool_text(self.welcome_seen));
         for item in &self.folder_views { line("folder_view", item); }
         line("fav_sort", &self.fav_sort);
@@ -787,6 +791,7 @@ impl Settings {
                 "sync_nav" => set_bool(&mut s.sync_nav, value),
                 "folder_size" => set_bool(&mut s.folder_size, value),
                 "remember_folder_view" => set_bool(&mut s.remember_folder_view, value),
+                "parallel" => set_bool(&mut s.parallel, value),
                 "welcome_seen" => set_bool(&mut s.welcome_seen, value),
                 "folder_view" => {
                     if !seen_folder_views { s.folder_views.clear(); seen_folder_views = true; }
@@ -891,6 +896,7 @@ mod tests {
             sync_nav: true,
             folder_size: true,
             remember_folder_view: false,
+            parallel: true,
             folder_views: vec!["C:\\x\tgrid\tsize_desc".into()],
             ext_colors: vec!["jpg,png=#e5c07b".into()],
             welcome_seen: true,

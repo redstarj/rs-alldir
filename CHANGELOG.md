@@ -2,6 +2,18 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.41 (2026-12-21)
+
+### English
+
+Added
+- Parallel processing option (Settings > Explore > Tools, "Parallel processing (recommended for powerful PCs)", off by default). When on, archive extraction (zip entries, several archives, several selected entries) and document content search are split across up to 8 CPU cores. Measured on a shared 4-core VM: extracting a 24-entry zip 839ms to 649ms, content search over 300 documents 1.19s to 0.80s. Thumbnails already ran in parallel in the background (24 photos 1.50s sequential vs 1.11s parallel in the same test), so they are unchanged. 7z extraction stays sequential because of its solid blocks. On older PCs or HDDs the option can be slower or make other work stutter, which is why it is off by default
+
+### 한국어
+
+새 기능
+- 병렬처리 옵션 추가 (설정 > 탐색 > 도구, "병렬처리 (고사양 PC 추천)", 기본 꺼짐). 켜면 압축 풀기(zip 안 항목, 압축 파일 여러 개, 고른 항목 여러 개)와 문서 내용 검색을 최대 8개 코어에 나눠 돌립니다. 공유 4코어 가상 PC 실측: 항목 24개 zip 풀기 839ms에서 649ms, 문서 300개 내용 검색 1.19초에서 0.80초. 썸네일은 원래 백그라운드에서 병렬로 돌고 있어(같은 시험에서 사진 24장 순차 1.50초, 병렬 1.11초) 바꾸지 않았습니다. 7z 풀기는 솔리드 블록 때문에 순차 그대로입니다. 오래된 PC나 HDD에서는 오히려 느려지거나 다른 작업이 버벅일 수 있어 기본은 꺼짐입니다
+
 ## 0.21.40 (2026-12-21)
 
 ### English

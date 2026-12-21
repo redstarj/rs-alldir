@@ -283,10 +283,18 @@ impl App {
             return;
         }
         self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
+            // 병렬처리: 폴더 없이 풀기(flat)는 이름 겹침을 윈도우가 물어 차례로 하고,
+            // 압축 파일마다 자기 폴더에 푸는 경우만 나눠 돌린다. 폴더 이름이 겹치면 차례로.
+            let stems: std::collections::HashSet<String> = archives.iter().map(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()).collect();
+            let results = if !flat && stems.len() == archives.len() {
+                crate::parallel::map_ordered(&archives, |path| extract_one(path, &dest, flat, password(path).as_deref()))
+            } else {
+                archives.iter().map(|path| extract_one(path, &dest, flat, password(path).as_deref())).collect()
+            };
             let mut done = 0;
             let mut error = None;
-            for path in &archives {
-                match extract_one(path, &dest, flat, password(path).as_deref()) {
+            for result in results {
+                match result {
                     Ok(()) => done += 1,
                     Err(e) => error = error.or(Some(e)),
                 }
@@ -310,12 +318,16 @@ impl App {
         let names = self.panels[a].selected_names();
         let pw = password(&zip);
         self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
+            // 고른 항목 이름은 서로 달라 풀릴 자리가 겹치지 않는다.
+            let results = crate::parallel::map_ordered(&names, |name| {
+                let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
+                archive::extract_to_pw(&zip, &inner_path, &dest, pw.as_deref()).map(|_| ())
+            });
             let mut done = 0;
             let mut error = None;
-            for name in names {
-                let inner_path = if inner.is_empty() { name } else { format!("{inner}/{name}") };
-                match archive::extract_to_pw(&zip, &inner_path, &dest, pw.as_deref()) {
-                    Ok(_) => done += 1,
+            for result in results {
+                match result {
+                    Ok(()) => done += 1,
                     Err(e) => error = error.or(Some(e)),
                 }
             }

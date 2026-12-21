@@ -531,6 +531,67 @@ fn resolve_conflict(dest_dir: &Path, file_name: &str) -> PathBuf {
     }
 }
 
+/// zip 안 항목들을 여러 코어에 나눠 푼다 (병렬처리 옵션). 항목마다 zip을 따로 열어
+/// 각자 위치에서 읽으므로 서로 막지 않는다. 7z는 솔리드 블록이라 차례로만 풀 수 있어
+/// 이 길을 타지 않는다. 이름 겹침은 풀기 전에 차례로 정해 둔다.
+fn extract_zip_parallel(path: &Path, wanted: &[&Raw], prefix: &str, dest: &Path, pw: Option<&str>) -> Result<(), String> {
+    const MAX_EXTRACT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    if pw.is_none() && wanted.iter().any(|r| r.encrypted) {
+        return Err(crate::lang::tx(PW_REQUIRED).to_string());
+    }
+    let mut written_names: HashSet<String> = HashSet::new();
+    let mut jobs: Vec<(usize, bool, PathBuf)> = Vec::with_capacity(wanted.len());
+    for r in wanted {
+        let rel = &r.path[prefix.len()..];
+        let target = rel.split('/').fold(dest.to_path_buf(), |p, c| p.join(c));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
+        }
+        let target = if written_names.insert(rel.to_lowercase()) {
+            target
+        } else {
+            let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.to_path_buf());
+            let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            resolve_conflict(&parent, &name)
+        };
+        jobs.push((r.idx, r.encrypted, target));
+    }
+    let written_total = std::sync::atomic::AtomicU64::new(0);
+    let results = crate::parallel::map_ordered(&jobs, |(idx, encrypted, target)| -> Result<(), String> {
+        let mut ar = open_zip(path)?;
+        let opened = if *encrypted {
+            ar.by_index_decrypt(*idx, pw.unwrap_or("").as_bytes())
+        } else {
+            ar.by_index(*idx)
+        };
+        let mut f = match opened {
+            Ok(f) => f,
+            Err(zip::result::ZipError::InvalidPassword) => return Err(crate::lang::tx(PW_WRONG).to_string()),
+            Err(e) => return Err(tf!("읽기 실패: {e}"; e)),
+        };
+        let mut out = File::create(target).map_err(|e| tf!("파일 만들기 실패: {e}"; e))?;
+        let mut buf = [0u8; 65_536];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| {
+                if *encrypted {
+                    crate::lang::tx(PW_WRONG).to_string()
+                } else {
+                    tf!("압축 해제 실패: {e}"; e)
+                }
+            })?;
+            if n == 0 {
+                break;
+            }
+            if written_total.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed) + n as u64 > MAX_EXTRACT_BYTES {
+                return Err(crate::lang::tx("압축을 풀면 너무 커집니다 (64GB 넘음)").into());
+            }
+            out.write_all(&buf[..n]).map_err(|e| tf!("파일 쓰기 실패: {e}"; e))?;
+        }
+        Ok(())
+    });
+    results.into_iter().collect()
+}
+
 /// 압축 파일 안의 파일/폴더를 `dest_dir`에 푼다 (이름이 겹치면 자동으로 새 이름).
 /// `inner`가 비면 전체를 압축 파일 이름의 폴더로 푼다. 풀린 최종 경로를 돌려준다.
 /// 실패하면 만들다 만 파일·폴더는 지운다. 위험한 이름의 항목은 건너뛴다.
@@ -577,6 +638,10 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
                     std::fs::create_dir_all(t).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
                 }
             }
+        }
+        // 병렬처리: zip이고 항목이 여럿이면 코어에 나눠 푼다.
+        if !is_file && kind_of(path) == Some(Kind::Zip) && wanted.len() >= 8 && crate::parallel::workers() > 1 {
+            return extract_zip_parallel(path, &wanted, &prefix, &dest, pw);
         }
         let mut written_total: u64 = 0;
         let mut written_names: HashSet<String> = HashSet::new();

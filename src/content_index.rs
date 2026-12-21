@@ -367,7 +367,7 @@ fn search_in_with(
     query: &str,
     limit: usize,
     cache: &Mutex<ContentCache>,
-    extract: impl Fn(&Path) -> Option<String>,
+    extract: impl Fn(&Path) -> Option<String> + Sync,
     progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
@@ -378,23 +378,26 @@ fn search_in_with(
         return Vec::new();
     }
     let epoch = lock(cache).epoch;
-    let mut hits = Vec::new();
-    for path in candidates.into_iter().take(MAX_CANDIDATES) {
-        if hits.len() >= limit || progress.is_some_and(|p| p.is_cancelled()) {
-            break;
+    let candidates: Vec<PathBuf> = candidates.into_iter().take(MAX_CANDIDATES).collect();
+    // 병렬처리 옵션이 켜졌으면 추출을 코어에 나눈다. 캐시 잠금은 짧게만 잡는다.
+    let found = std::sync::atomic::AtomicUsize::new(0);
+    let results = crate::parallel::map_ordered(&candidates, |path| {
+        if found.load(std::sync::atomic::Ordering::Relaxed) >= limit || progress.is_some_and(|p| p.is_cancelled()) {
+            return None;
         }
-        let metadata = std::fs::metadata(&path).ok();
+        let metadata = std::fs::metadata(path).ok();
         if metadata.as_ref().is_some_and(|m| !m.is_file()) {
-            continue;
+            if let Some(p) = progress { p.tick(); }
+            return None;
         }
         let stamp = metadata.as_ref().and_then(crate::index_cache::meta_from);
         let (size, secs) = stamp.map_or((0, 0), |(size, secs, _)| (size, secs));
-        let text: Arc<str> = match stamp.and_then(|stamp| lock(cache).get(&path, stamp)) {
+        let text: Arc<str> = match stamp.and_then(|stamp| lock(cache).get(path, stamp)) {
             Some(cached) => cached,
             None => {
                 // 추출은 잠금을 놓고 한다. 겹친 검색이 같은 파일을 두 번
                 // 읽을 수는 있지만, 한 검색이 다른 검색을 막지는 않는다.
-                let extracted = extract(&path).unwrap_or_default();
+                let extracted = extract(path).unwrap_or_default();
                 match stamp {
                     Some(stamp) => {
                         let mut guard = lock(cache);
@@ -410,14 +413,14 @@ fn search_in_with(
                 }
             }
         };
-        if let Some(snippet) = snippet_of(&text, &terms) {
-            hits.push(SearchHit { path, is_dir: false, size, secs, snippet });
-        }
         if let Some(p) = progress {
             p.tick();
         }
-    }
-    hits
+        let snippet = snippet_of(&text, &terms)?;
+        found.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(SearchHit { path: path.clone(), is_dir: false, size, secs, snippet })
+    });
+    results.into_iter().flatten().take(limit).collect()
 }
 
 /// 폴더 아래 문서·글 파일 후보를 모은다. `search.rs`의 순회 상한과 같다.

@@ -805,6 +805,8 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("폴더 비교 (반대 패널과)", "Compare folders (with other panel)", "フォルダー比較 (相手パネルと)", "比较文件夹 (与另一面板)"),
     ("폴더 비교", "Compare folders", "フォルダー比較", "比较文件夹"),
     ("동기 탐색", "Synchronized navigation", "同期ナビゲーション", "同步导航"),
+    ("병렬처리 (고사양 PC 추천)", "Parallel processing (recommended for powerful PCs)", "並列処理（高性能PC推奨）", "并行处理（推荐高性能电脑）"),
+    ("기본 꺼짐. 켜면 압축 풀기와 문서 내용 검색을 여러 코어에 나눠 돌립니다. 코어가 많고 SSD인 PC에서 체감이 크고, 오래된 PC나 HDD에서는 오히려 느려지거나 다른 작업이 버벅일 수 있습니다", "Off by default. When on, archive extraction and document content search are split across CPU cores. It helps most on many-core PCs with an SSD; on older PCs or HDDs it can be slower or make other work stutter", "既定はオフ。オンにすると圧縮の展開と文書内容検索を複数コアに分けて実行します。コアが多くSSDのPCで効果が大きく、古いPCやHDDではかえって遅くなったり他の作業が重くなったりすることがあります", "默认关闭。开启后，解压和文档内容搜索会分到多个核心运行。多核心加 SSD 的电脑效果明显；旧电脑或机械硬盘上可能反而更慢或影响其他工作"),
     ("폴더 크기 표시", "Show folder sizes", "フォルダー サイズを表示", "显示文件夹大小"),
     ("도구", "Tools", "ツール", "工具"),
     ("한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다", "When one panel moves, the others follow to the same relative place", "1つのパネルが移動すると、他のパネルも同じ相対位置へ追従します", "一个面板移动时,其他面板跟随到相同的相对位置"),

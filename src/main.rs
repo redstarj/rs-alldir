@@ -8,6 +8,7 @@ mod hotkey;
 mod keymap;
 mod shell;
 mod thumbs;
+mod parallel;
 mod undo;
 // 볼륨 전체 대신 watch.rs가 열린 폴더만 본다.
 #[allow(dead_code)]
@@ -3971,6 +3972,7 @@ fn main() {
                     let settings = settings::load();
                     lang::set_current(lang::Lang::parse(&settings.language));
                     settings::FONT_SIZE.store(settings.font_size, Ordering::Relaxed);
+                    parallel::set_enabled(settings.parallel);
                     let shortcuts0 = settings.shortcuts.clone();
                     let home = std::env::var("USERPROFILE")
                         .map(PathBuf::from)
