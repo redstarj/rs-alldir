@@ -15,6 +15,94 @@ pub(crate) fn glyph(glyph: &'static str, color: Rgba) -> AnyElement {
     div().flex_none().font_family(winicons::FONT).text_color(color).child(glyph).into_any_element()
 }
 
+
+/// 드라이브 종류별 벡터 아이콘. 그림 파일 없이 도형으로 그려 테마를 따라간다.
+pub(crate) fn drive_icon(t: &Theme, kind: crate::mypc::DriveKind) -> AnyElement {
+    use crate::mypc::DriveKind as K;
+    let (body, edge, muted) = (t.button_bg, t.border, t.muted);
+    let accent = match kind {
+        K::Ssd => rgb(0x1f9d8a),
+        K::Hdd => rgb(0xd9912f),
+        K::Usb => rgb(0x3a7bd5),
+        K::Virtual => rgb(0x8a5fd6),
+        K::Network => rgb(0x1b9bc4),
+        K::Ram => rgb(0x3fa34d),
+        _ => muted,
+    };
+    let bx = |x: f32, y: f32, w: f32, h: f32, bg: Rgba, bd: Rgba, r: f32| {
+        div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(r)).bg(bg).border_1().border_color(bd)
+    };
+    let dot = |x: f32, y: f32, d: f32, bg: Rgba| bx(x, y, d, d, bg, bg, d / 2.);
+    let label = |text: &'static str, x: f32, y: f32| {
+        div().absolute().left(px(x)).top(px(y)).text_size(px(8.)).font_weight(FontWeight::BOLD).text_color(accent).child(text)
+    };
+    // 기본 몸통: 드라이브 상자 + 앞면 슬롯 + 표시등.
+    let slab = |x: f32, y: f32| {
+        vec![
+            bx(x, y, 44., 24., body, edge, 5.).into_any_element(),
+            bx(x + 5., y + 17., 22., 2., muted, muted, 1.).into_any_element(),
+            dot(x + 37., y + 16., 4., accent).into_any_element(),
+        ]
+    };
+    let parts: Vec<AnyElement> = match kind {
+        K::Ssd => {
+            let mut v = slab(4., 8.);
+            v.push(bx(10., 12., 15., 10., body, accent, 2.).into_any_element());
+            v.push(bx(13., 15., 9., 1.5, accent, accent, 1.).into_any_element());
+            v.push(bx(13., 18., 9., 1.5, accent, accent, 1.).into_any_element());
+            v.push(label("SSD", 29., 11.).into_any_element());
+            v
+        }
+        K::Hdd => {
+            let mut v = slab(4., 8.);
+            v.push(bx(9., 11., 17., 17., body, accent, 8.5).into_any_element());
+            v.push(dot(16., 18., 3., accent).into_any_element());
+            v.push(bx(24., 13., 12., 2.5, accent, accent, 1.).into_any_element());
+            v.push(label("HDD", 32., 20.).into_any_element());
+            v
+        }
+        K::Usb => vec![
+            bx(2., 14., 13., 11., body, muted, 2.).into_any_element(),
+            dot(5., 17., 3., muted).into_any_element(),
+            dot(9., 17., 3., muted).into_any_element(),
+            bx(15., 11., 33., 17., body, accent, 5.).into_any_element(),
+            dot(41., 17., 4., accent).into_any_element(),
+            label("USB", 20., 15.).into_any_element(),
+        ],
+        K::Virtual => {
+            let mut v = vec![bx(10., 3., 40., 22., body, accent, 5.).into_any_element()];
+            v.extend(slab(2., 12.));
+            v.push(label("VM", 30., 15.).into_any_element());
+            v
+        }
+        K::Network => vec![
+            // 지구본 + 연결선 + 작은 드라이브: 딱 봐도 네트워크.
+            bx(3., 4., 26., 26., body, accent, 13.).into_any_element(),
+            bx(3., 16., 26., 1.5, accent, accent, 1.).into_any_element(),
+            bx(15., 4., 1.5, 26., accent, accent, 1.).into_any_element(),
+            bx(8., 7., 16., 20., rgba(0), accent, 8.).into_any_element(),
+            bx(27., 24., 14., 1.5, accent, accent, 1.).into_any_element(),
+            bx(34., 25., 16., 11., body, edge, 3.).into_any_element(),
+            dot(45., 28., 3., accent).into_any_element(),
+            dot(28., 22., 4., accent).into_any_element(),
+        ],
+        K::Optical => vec![
+            bx(8., 3., 34., 34., body, muted, 17.).into_any_element(),
+            bx(20., 15., 10., 10., body, accent, 5.).into_any_element(),
+            dot(23.5, 18.5, 3., accent).into_any_element(),
+        ],
+        K::Ram => {
+            let mut v = vec![bx(4., 10., 44., 16., body, accent, 3.).into_any_element(), label("RAM", 18., 14.).into_any_element()];
+            for i in 0..6 {
+                v.push(bx(8. + i as f32 * 7., 26., 4., 5., accent, accent, 1.).into_any_element());
+            }
+            v
+        }
+        _ => slab(4., 8.),
+    };
+    div().relative().flex_none().w(px(52.)).h(px(40.)).children(parts).into_any_element()
+}
+
 /// 단추에 도움말을 단다.
 pub(crate) fn with_tip(d: Stateful<Div>, t: &Theme, text: SharedString) -> Stateful<Div> {
     let (bg, fg, border) = (t.menu_bg, t.text, t.border);
@@ -594,10 +682,7 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
             .h(px(20.))
             .px(px(7.))
             .text_size(px(12.5))
-            .child(div().flex_1().flex().child(plain(tx("이름"))))
-            .when(shown.date, |d| d.child(div().w(px(w.date)).child(plain(tx("사용 가능")))))
-            .when(shown.kind, |d| d.child(div().w(px(w.kind)).child(plain(tx("종류")))))
-            .when(shown.size, |d| d.child(div().w(px(w.size)).flex().justify_end().child(plain(tx("전체 크기")))));
+            .child(div().flex_1().flex().child(plain(tx("이름"))));
     }
     div()
         .flex()
@@ -1120,12 +1205,53 @@ impl App {
                     })
                     .into_any_element()
             };
+            // 드라이브·네트워크 줄은 탐색기처럼 크게: 벡터 아이콘 + 용량 막대.
+            let drive_item = pc.as_ref().filter(|item| item.group > 0).cloned();
+            let drive_mid: Option<AnyElement> = drive_item.as_ref().map(|item| {
+                let ratio = if item.total > 0 { 1.0 - item.free as f32 / item.total as f32 } else { 0. };
+                let bar_w = (panel_width - 130.).clamp(80., 420.);
+                let bar_color = if ratio >= 0.9 { t.danger } else { rgb(0x3a7bd5) };
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.label.clone()))
+                            .child(div().flex_none().text_size(px(12.5)).text_color(faded).child(item.kind.clone())),
+                    )
+                    .when(item.total > 0, |d| {
+                        d.child(
+                            div()
+                                .w(px(bar_w))
+                                .h(px(7.))
+                                .rounded(px(3.5))
+                                .bg(t.border)
+                                .child(div().w(px((bar_w * ratio.clamp(0., 1.)).max(2.))).h(px(7.)).rounded(px(3.5)).bg(bar_color)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(faded)
+                                .child(tf!("{total} 중 {free} 사용 가능"; total = fmt_size(item.total), free = fmt_size(item.free))),
+                        )
+                    })
+                    .into_any_element()
+            });
             let has_thumb = thumb.is_some();
             let row = div()
                 .id(("entry", idx * 10_000_000 + i))
                 .flex()
                 .when(grid, |d| d.flex_col().w(px(tile_w)).h(px(thumb_h + 44.)).items_center().p_2().gap_1())
-                .when(!grid, |d| d.flex_row().items_center().gap_2().w_full().h(px(ROW_H)).px(px(6.)))
+                .when(!grid, |d| d.flex_row().items_center().gap_2().w_full().h(px(if drive_item.is_some() { 60. } else { ROW_H })).px(px(6.)))
                 .rounded(px(4.))
                 .border_1()
                 .border_color(if cursor && !selected { t.selected_bg } else { rgba(0) })
@@ -1237,11 +1363,17 @@ impl App {
                         div()
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
-                            .child(icon(icon_kind.clone(), if grid { tile_icon } else { 18. })),
+                            .child(match &drive_item {
+                                Some(item) => drive_icon(&t, item.drive),
+                                None => icon(icon_kind.clone(), if grid { tile_icon } else { 18. }),
+                            }),
                     )
                 })
-                .child(name)
-                .when(!grid, |d| {
+                .child(match drive_mid {
+                    Some(mid) => mid,
+                    None => name,
+                })
+                .when(!grid && drive_item.is_none(), |d| {
                     let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
                     d.when(shown.date, |d| d.child(cell(w.date).child(date_text)))
                         .when(shown.kind, |d| d.child(cell(w.kind).child(kind_text)))

@@ -14,6 +14,21 @@ pub fn is(path: &Path) -> bool {
     path.as_os_str() == SENTINEL
 }
 
+/// 드라이브 종류. 내 PC에서 종류별 벡터 아이콘으로 그린다.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    Folder,
+    Ssd,
+    Hdd,
+    Usb,
+    Virtual,
+    Network,
+    Optical,
+    Ram,
+    Unknown,
+}
+
 /// 목록 한 줄의 표시 정보. 드라이브가 아니거나 알 수 없는 값은 0이다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -23,6 +38,29 @@ pub struct Item {
     pub free: u64,
     /// 묶음: 0 알려진 폴더, 1 장치 및 드라이브, 2 네트워크 위치.
     pub group: u8,
+    pub drive: DriveKind,
+}
+
+/// 버스 종류·탐색 지연·제품명으로 드라이브 종류를 정한다.
+/// bus: STORAGE_BUS_TYPE (7 USB, 12 SD, 13 MMC, 14/15 가상, 17 NVMe).
+/// seek: 탐색 지연이 있으면 회전 디스크(HDD), 없으면 SSD. 모르면 None.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn classify(bus: Option<u32>, seek: Option<bool>, product: &str, removable: bool) -> DriveKind {
+    let name = product.to_ascii_lowercase();
+    if matches!(bus, Some(14 | 15))
+        || ["virtual", "vhd", "vmware", "vbox", "qemu", "hyper-v"].iter().any(|k| name.contains(k))
+    {
+        return DriveKind::Virtual;
+    }
+    if matches!(bus, Some(7 | 12 | 13)) || removable {
+        return DriveKind::Usb;
+    }
+    match seek {
+        Some(true) => DriveKind::Hdd,
+        Some(false) => DriveKind::Ssd,
+        None if bus == Some(17) => DriveKind::Ssd,
+        None => DriveKind::Unknown,
+    }
 }
 
 /// 줄 하나가 드라이브(`C:\` 같은 뿌리)인지. (시험에서만 쓴다.)
@@ -68,7 +106,7 @@ pub fn items() -> Vec<(PathBuf, Item)> {
     for (label, dir) in KNOWN_FOLDERS {
         let path = home.join(dir);
         if path.is_dir() {
-            out.push((path, Item { label: tx(label).into(), kind: tx("시스템 폴더").into(), total: 0, free: 0, group: 0 }));
+            out.push((path, Item { label: tx(label).into(), kind: tx("시스템 폴더").into(), total: 0, free: 0, group: 0, drive: DriveKind::Folder }));
         }
     }
     out.extend(drives());
@@ -202,12 +240,27 @@ fn drives() -> Vec<(PathBuf, Item)> {
         let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
         // SAFETY: 0으로 끝나는 문자열이다.
         let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-        let (kind_text, name) = match kind {
-            DRIVE_FIXED => (tx("로컬 디스크"), tx("로컬 디스크")),
-            DRIVE_REMOVABLE => (tx("이동식 디스크"), tx("이동식 디스크")),
-            DRIVE_REMOTE => (tx("네트워크 드라이브"), tx("네트워크 드라이브")),
-            DRIVE_CDROM => (tx("CD/DVD 드라이브"), tx("CD/DVD 드라이브")),
-            _ => (tx("드라이브"), tx("드라이브")),
+        // 종류를 먼저 가려 아이콘과 종류 글자를 정한다. 네트워크·광학은 묻지 않는다.
+        let drive = match kind {
+            DRIVE_REMOTE => DriveKind::Network,
+            DRIVE_CDROM => DriveKind::Optical,
+            6 => DriveKind::Ram,
+            DRIVE_FIXED | DRIVE_REMOVABLE => {
+                let (bus, seek, product) = probe(letter);
+                classify(bus, seek, &product, kind == DRIVE_REMOVABLE)
+            }
+            _ => DriveKind::Unknown,
+        };
+        let (kind_text, name) = match drive {
+            DriveKind::Ssd => (tx("SSD"), tx("로컬 디스크")),
+            DriveKind::Hdd => (tx("HDD"), tx("로컬 디스크")),
+            DriveKind::Usb => (tx("USB 드라이브"), tx("이동식 디스크")),
+            DriveKind::Virtual => (tx("가상 드라이브"), tx("로컬 디스크")),
+            DriveKind::Network => (tx("네트워크 드라이브"), tx("네트워크 드라이브")),
+            DriveKind::Optical => (tx("CD/DVD 드라이브"), tx("CD/DVD 드라이브")),
+            DriveKind::Ram => (tx("RAM 드라이브"), tx("로컬 디스크")),
+            _ if kind == DRIVE_REMOVABLE => (tx("이동식 디스크"), tx("이동식 디스크")),
+            _ => (tx("로컬 디스크"), tx("로컬 디스크")),
         };
         let (mut label, mut total, mut free) = (String::new(), 0u64, 0u64);
         // 끊어진 네트워크 드라이브와 광학 드라이브는 묻다가 오래 멈출 수 있어 묻지 않는다.
@@ -231,7 +284,7 @@ fn drives() -> Vec<(PathBuf, Item)> {
         let shown = if label.is_empty() { name.to_string() } else { label };
         let item = (
             PathBuf::from(format!("{letter}:\\")),
-            Item { label: format!("{shown} ({letter}:)"), kind: kind_text.into(), total, free, group: if kind == DRIVE_REMOTE { 2 } else { 1 } },
+            Item { label: format!("{shown} ({letter}:)"), kind: kind_text.into(), total, free, group: if kind == DRIVE_REMOTE { 2 } else { 1 }, drive },
         );
         if kind == DRIVE_REMOTE { network.push(item) } else { local.push(item) }
     }
@@ -239,9 +292,67 @@ fn drives() -> Vec<(PathBuf, Item)> {
     local
 }
 
+
+/// 로컬 드라이브의 버스 종류·탐색 지연·제품명을 묻는다. 못 물으면 전부 None/빈 값.
+/// 네트워크·광학 드라이브에는 부르지 않는다(묻다가 멈출 수 있다).
+#[cfg(windows)]
+fn probe(letter: char) -> (Option<u32>, Option<bool>, String) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(name: *const u16, access: u32, share: u32, sec: *mut std::ffi::c_void, disp: u32, flags: u32, template: *mut std::ffi::c_void) -> isize;
+        fn DeviceIoControl(h: isize, code: u32, input: *const u8, in_len: u32, output: *mut u8, out_len: u32, returned: *mut u32, overlapped: *mut std::ffi::c_void) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+        fn QueryDosDeviceW(name: *const u16, target: *mut u16, len: u32) -> u32;
+    }
+    // subst·가상 드라이브: DOS 장치 대상이 실제 장치가 아니면 가상이다.
+    let dos: Vec<u16> = format!("{letter}:").encode_utf16().chain([0]).collect();
+    let mut target = [0u16; 512];
+    // SAFETY: 버퍼 길이를 함께 넘긴다.
+    let n = unsafe { QueryDosDeviceW(dos.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+    if n > 0 {
+        let text = String::from_utf16_lossy(&target[..n as usize]).to_lowercase();
+        if text.starts_with("\\??\\") || text.contains("vhd") || text.contains("virtual") {
+            return (Some(14), None, String::new());
+        }
+    }
+    let name: Vec<u16> = format!("\\\\.\\{letter}:").encode_utf16().chain([0]).collect();
+    // SAFETY: 접근 권한 0(조회 전용), 공유 읽기/쓰기, 기존 장치만 연다.
+    let h = unsafe { CreateFileW(name.as_ptr(), 0, 3, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()) };
+    if h == -1 {
+        return (None, None, String::new());
+    }
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2D_1400;
+    let query = |property: u32, out: &mut [u8]| -> bool {
+        let input = [property, 0u32]; // PropertyId, QueryType(표준)
+        let mut returned = 0u32;
+        // SAFETY: 입력 8바이트, 출력 버퍼와 길이를 함께 넘긴다.
+        unsafe {
+            DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, input.as_ptr().cast(), 8, out.as_mut_ptr(), out.len() as u32, &mut returned, std::ptr::null_mut()) != 0
+        }
+    };
+    let mut desc = [0u8; 1024];
+    let (mut bus, mut product) = (None, String::new());
+    if query(0, &mut desc) {
+        // STORAGE_DEVICE_DESCRIPTOR: ProductIdOffset 16, BusType 28.
+        let at = |off: usize| u32::from_le_bytes(desc[off..off + 4].try_into().unwrap());
+        bus = Some(at(28));
+        let po = at(16) as usize;
+        if po > 0 && po < desc.len() {
+            let end = desc[po..].iter().position(|&c| c == 0).map_or(desc.len(), |e| po + e);
+            product = String::from_utf8_lossy(&desc[po..end]).into_owned();
+        }
+    }
+    let mut seek_desc = [0u8; 16];
+    // StorageDeviceSeekPenaltyProperty(7): 8바이트 뒤 IncursSeekPenalty.
+    let seek = query(7, &mut seek_desc).then(|| seek_desc[8] != 0);
+    // SAFETY: 방금 연 핸들이다.
+    unsafe { CloseHandle(h) };
+    (bus, seek, product)
+}
+
 #[cfg(not(windows))]
 fn drives() -> Vec<(PathBuf, Item)> {
-    vec![(PathBuf::from("/"), Item { label: "/".into(), kind: "drive".into(), total: 0, free: 0, group: 1 })]
+    vec![(PathBuf::from("/"), Item { label: "/".into(), kind: "drive".into(), total: 0, free: 0, group: 1, drive: DriveKind::Unknown })]
 }
 
 #[cfg(test)]
@@ -278,6 +389,18 @@ mod tests {
         assert!(!is_known_folder_in(&home.join("AppData"), &home));
         // 계정 폴더를 모르면 상대 경로를 알려진 폴더로 보지 않는다.
         assert!(!is_known_folder_in(Path::new("Documents"), Path::new("")));
+    }
+
+    #[test]
+    fn classify_picks_ssd_hdd_usb_virtual() {
+        assert_eq!(classify(Some(17), None, "", false), DriveKind::Ssd); // NVMe
+        assert_eq!(classify(Some(11), Some(false), "", false), DriveKind::Ssd);
+        assert_eq!(classify(Some(11), Some(true), "", false), DriveKind::Hdd);
+        assert_eq!(classify(Some(7), Some(true), "", false), DriveKind::Usb); // USB HDD도 USB로
+        assert_eq!(classify(None, None, "", true), DriveKind::Usb);
+        assert_eq!(classify(Some(15), None, "", false), DriveKind::Virtual);
+        assert_eq!(classify(Some(11), Some(false), "VMware Virtual disk", false), DriveKind::Virtual);
+        assert_eq!(classify(None, None, "", false), DriveKind::Unknown);
     }
 
     #[cfg(windows)]

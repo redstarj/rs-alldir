@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.26 (2026-12-21)
+
+New
+- This PC drive visualization: SSD, HDD, USB, virtual, network, CD/DVD and RAM drives are detected and shown with per-kind vector icons drawn in code (no image files). Network drives get a globe icon so they read as network at a glance, and the kind text now says SSD/HDD/USB drive and so on
+- Drive rows are larger, Explorer-style, with a capacity bar and "4.47GB free of 208GB" text. The bar turns red past 90% full. Both dark and light themes are followed
+
 ## 0.21.25 (2026-12-21)
 
 New

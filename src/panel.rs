@@ -298,6 +298,7 @@ impl Panel {
                         total: 0,
                         free: 0,
                         group: 2,
+                        drive: mypc::DriveKind::Network,
                     }),
                 })
                 .collect();
