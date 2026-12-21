@@ -596,7 +596,11 @@ impl Render for App {
                 }
                 list.push(("정렬", "ctx_sort"));
                 if self.panels[self.active].archive_inner().is_none() {
-                    list.extend([("도구", "ctx_tools"), ("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
+                    list.extend([("도구", "ctx_tools"), ("", "")]);
+                    if !self.settings.user_commands.is_empty() {
+                        list.push(("사용자 명령", "ctx_user_commands"));
+                    }
+                    list.extend([("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]);
                 }
                 owned(list)
             } else {
@@ -622,7 +626,7 @@ impl Render for App {
                         Some(owned(list))
                     } else if matches!(id.as_str(), "ctx_sort" | "ctx_tools") {
                         theme::context_submenu(&id).map(|items| owned(items.to_vec()))
-                    } else if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) {
+                    } else if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) || id == "ctx_user_commands" {
                         Some(self.context_children(&id, has_file, has_archive, has_zip, in_archive))
                     } else {
                         None
@@ -1050,7 +1054,7 @@ impl Render for App {
         // (이름 변경은 줄 안에서, 경로는 주소줄에서, 검색은 검색 오버레이에서 받는다.)
         let input_dialog: Option<AnyElement> = matches!(
             self.input_mode,
-            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor | InputMode::ContextGroupName
+            InputMode::ZipName | InputMode::NewFolder | InputMode::Password | InputMode::BatchRename | InputMode::WorkspaceName | InputMode::ExtColor | InputMode::ContextGroupName | InputMode::UserCommandName | InputMode::UserCommandCommand
         )
         .then(|| {
             let (title, desc, confirm): (&str, String, &str) = match self.input_mode {
@@ -1090,6 +1094,16 @@ impl Render for App {
                 InputMode::ContextGroupName => (
                     tx("하위메뉴 그룹 이름"),
                     tx("우클릭 메뉴에서 이 이름으로 접혀 보입니다").to_string(),
+                    tx("저장 (Enter)"),
+                ),
+                InputMode::UserCommandName => (
+                    tx("사용자 명령 이름"),
+                    tx("우클릭 메뉴의 사용자 명령 안에 이 이름으로 보입니다").to_string(),
+                    tx("다음 (Enter)"),
+                ),
+                InputMode::UserCommandCommand => (
+                    tx("실행할 명령"),
+                    tx("{files} 고른 파일 전체 · {file} 첫 파일 · {dir} 지금 폴더 · {name} 파일 이름").to_string(),
                     tx("저장 (Enter)"),
                 ),
                 _ => (

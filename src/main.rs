@@ -63,6 +63,7 @@ mod tooljobs;
 mod panel;
 mod format;
 mod status_line;
+mod user_commands;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -184,6 +185,10 @@ enum InputMode {
     ExtColor,
     /// 우클릭 메뉴 하위메뉴 그룹 이름 입력.
     ContextGroupName,
+    /// 사용자 명령 이름 입력.
+    UserCommandName,
+    /// 사용자 명령 실행 글 입력.
+    UserCommandCommand,
 }
 
 /// 압축 추가 옵션 창의 상태. 이름 칸은 `input`이 들고 있고, 칸을 옮길 때 여기에 옮겨 적는다.
@@ -345,6 +350,14 @@ struct App {
     context_group_target: Option<usize>,
     /// 우클릭 메뉴 설정 미리보기 상황: 0 파일 1 폴더 2 빈 공간 3 여러 항목 4 압축 파일 5 압축 안 6 서버 7 검색 결과 8 즐겨찾기.
     context_situation: usize,
+    /// 바로 가기 메뉴 설정 도움말 창이 열려 있는지.
+    context_help_open: bool,
+    /// 사용자 명령 관리 창이 열려 있는지.
+    user_commands_open: bool,
+    /// 고치는 중인 사용자 명령 자리. None이면 새로 추가한다.
+    user_command_edit: Option<usize>,
+    /// 이름 입력을 마치고 명령 글을 기다리는 이름.
+    user_command_pending_name: String,
     folder_view_paths: Vec<PathBuf>,
     /// 압축 추가 옵션 창의 선택값.
     compress: CompressState,
@@ -1041,6 +1054,11 @@ impl App {
     }
 
     fn cancel_input(&mut self) {
+        if matches!(self.input_mode, InputMode::UserCommandName | InputMode::UserCommandCommand) {
+            self.user_commands_open = true;
+            self.user_command_edit = None;
+            self.user_command_pending_name.clear();
+        }
         self.compress.password.clear();
         self.input_mode = InputMode::None;
         self.input.clear();
@@ -1750,6 +1768,23 @@ impl App {
                     self.refresh_all();
                 }
             }
+            _ if id.starts_with("user_cmd:") => {
+                if self.panels[a].archive_inner().is_some() {
+                    self.status = tx("압축 파일 안에서는 사용자 명령을 실행할 수 없습니다. 풀어서 실행하세요").into();
+                } else if let Some(command) = id
+                    .strip_prefix("user_cmd:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|i| self.settings.user_commands.get(i))
+                    .cloned()
+                {
+                    let selected = self.panels[a].selected_paths();
+                    let dir = self.panels[a].path().clone();
+                    self.status = match user_commands::run(&command, &selected, &dir) {
+                        Ok(_) => tf!("사용자 명령 실행: {}", command.name),
+                        Err(e) => tf!("사용자 명령 실행 실패: {e}"; e),
+                    };
+                }
+            }
             _ if id.starts_with("new_ext_") => {
                 if let (Some(kind), None) = (shellnew::kinds().iter().find(|k| k.id == id), self.panels[a].archive_inner()) {
                     let dest = fs_ops::unique_dest(self.panels[a].path(), &format!("{}.{}", tx(kind.name), kind.ext));
@@ -1989,6 +2024,39 @@ impl App {
             InputMode::WorkspaceName => self.save_workspace(&text),
             InputMode::ExtColor => self.add_ext_rule(&text),
             InputMode::ContextGroupName => self.confirm_context_group_name(&text),
+            InputMode::UserCommandName => {
+                if text.is_empty() {
+                    self.status = tx("사용자 명령 이름을 입력하세요").into();
+                    self.input_targets = targets;
+                    cx.notify();
+                    return;
+                }
+                self.user_command_pending_name = text;
+                let existing = self
+                    .user_command_edit
+                    .and_then(|i| self.settings.user_commands.get(i))
+                    .map(|c| c.command.clone())
+                    .unwrap_or_else(|| "notepad {file}".to_string());
+                self.start_input(InputMode::UserCommandCommand, existing);
+                cx.notify();
+                return;
+            }
+            InputMode::UserCommandCommand => {
+                match user_commands::UserCommand::new(&self.user_command_pending_name, &text) {
+                    Some(command) => {
+                        match self.user_command_edit {
+                            Some(i) if i < self.settings.user_commands.len() => self.settings.user_commands[i] = command,
+                            _ => self.settings.user_commands.push(command),
+                        }
+                        self.save_settings();
+                        self.status = tx("사용자 명령을 저장했습니다. 우클릭 메뉴의 사용자 명령에서 실행합니다").into();
+                    }
+                    None => self.status = tx("실행할 명령을 입력하세요").into(),
+                }
+                self.user_command_edit = None;
+                self.user_command_pending_name.clear();
+                self.user_commands_open = true;
+            }
             InputMode::None | InputMode::SettingsFind => {}
         }
         self.cancel_input();
@@ -2729,8 +2797,8 @@ impl App {
                 };
             }
         }
-        // 사용자가 지은 그룹 이름은 번역하지 않는다.
-        if id.starts_with(context_groups::GROUP_ID_PREFIX) {
+        // 사용자가 지은 그룹·명령 이름은 번역하지 않는다.
+        if id.starts_with(context_groups::GROUP_ID_PREFIX) || id.starts_with("user_cmd:") {
             return label.to_string();
         }
         self.menu_base_label(label, id)
@@ -3303,6 +3371,10 @@ fn main() {
                         context_group_edit: None,
                         context_group_target: None,
                         context_situation: 0,
+                        context_help_open: false,
+                        user_commands_open: false,
+                        user_command_edit: None,
+                        user_command_pending_name: String::new(),
                         folder_view_paths: Vec::new(),
                         compress: CompressState::default(),
                         typeahead: (String::new(), std::time::Instant::now()),

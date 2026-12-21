@@ -94,6 +94,8 @@ pub struct Settings {
     pub workspaces: Vec<String>,
     /// 첫 실행 안내를 봤는지. 기존 설정 파일이 있으면 본 것으로 읽는다.
     pub welcome_seen: bool,
+    /// 우클릭 메뉴 사용자 명령(스크립트 자동화). 이름과 명령 글 쌍.
+    pub user_commands: Vec<crate::user_commands::UserCommand>,
 }
 
 impl Settings {
@@ -165,6 +167,7 @@ impl Default for Settings {
             ext_colors: crate::tools::default_ext_colors(),
             workspaces: Vec::new(),
             welcome_seen: false,
+            user_commands: Vec::new(),
         }
     }
 }
@@ -519,6 +522,9 @@ impl Settings {
                 line(&format!("context_custom{}", n + 1), item);
             }
         }
+        for command in &self.user_commands {
+            line("user_command", &command.encode());
+        }
         for (action, key) in &self.shortcuts {
             // 명령 이름과 단축키는 탭으로 나눈다 (둘 다 '='를 품을 수 있다).
             line("shortcut", &format!("{}\t{}", one_line(action), one_line(key)));
@@ -541,6 +547,7 @@ impl Settings {
         let mut seen_custom = [false; 3];
         let mut seen_shortcuts = false;
         let mut seen_folder_views = false;
+        let mut seen_user_commands = false;
         for raw in text.lines() {
             let line = raw.trim_start();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -625,6 +632,18 @@ impl Settings {
                     }
                     if !value.is_empty() {
                         s.context_order.push(value.to_string());
+                    }
+                    continue;
+                }
+                "user_command" => {
+                    if !seen_user_commands {
+                        s.user_commands.clear();
+                        seen_user_commands = true;
+                    }
+                    if s.user_commands.len() < 64 {
+                        if let Some(command) = crate::user_commands::UserCommand::decode(value) {
+                            s.user_commands.push(command);
+                        }
                     }
                     continue;
                 }
@@ -781,6 +800,7 @@ mod tests {
             folder_views: vec!["C:\\x\tgrid\tsize_desc".into()],
             ext_colors: vec!["jpg,png=#e5c07b".into()],
             welcome_seen: true,
+            user_commands: vec![crate::user_commands::UserCommand::new("사진 줄이기", "magick {files} -resize 50%").unwrap()],
             workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
                 name: "작업".into(),
                 panels: vec![(0, vec![PathBuf::from(r"C:\a")])],

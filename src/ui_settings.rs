@@ -256,6 +256,10 @@ impl App {
         let finding = self.input_mode == InputMode::SettingsFind;
         let query = if finding { self.input.text.trim().to_lowercase() } else { String::new() };
         let searching = !query.is_empty();
+        let dialog_w = (width - 32.).clamp(420., 1100.);
+        let dialog_h = (height - 32.).clamp(320., 820.);
+        let nav_w = if dialog_w < 760. { 150. } else { 210. };
+        let page_w = (dialog_w - nav_w - 56.).max(240.);
 
         let find_box = div()
             .id("setfind")
@@ -285,7 +289,7 @@ impl App {
             });
 
         let mut nav = div()
-            .w(px(210.))
+            .w(px(nav_w))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -341,19 +345,20 @@ impl App {
             }
             self.settings_scroll(found)
         } else {
-            let cards: Vec<AnyElement> = self.settings_cards(self.settings_page, cx).into_iter().map(|c| render_card(&t, c, None)).collect();
             if self.settings_page == MENU_PAGE {
+                // 설명 카드를 위에 쌓지 않는다. 한 줄 도구막대 아래 설정 영역이 남은 높이를 모두 쓴다.
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .min_w(px(0.))
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .children(cards)
-                    .child(self.context_preview(cx))
+                    .gap_2()
+                    .child(self.context_menu_toolbar(cx))
+                    .child(self.context_preview(page_w, cx))
                     .into_any_element()
             } else {
+                let cards: Vec<AnyElement> = self.settings_cards(self.settings_page, cx).into_iter().map(|c| render_card(&t, c, None)).collect();
                 self.settings_scroll(cards)
             }
         };
@@ -400,9 +405,10 @@ impl App {
             .bg(rgba(0x00000060))
             .child(
                 div()
-                    .w(px((width - 48.).clamp(560., 1100.)))
+                    .w(px(dialog_w))
                     .max_w_full()
-                    .h(px((height - 48.).clamp(360., 780.)))
+                    .h(px(dialog_h))
+                    .max_h_full()
                     .flex()
                     .flex_row()
                     .p_4()
@@ -414,6 +420,8 @@ impl App {
                     .child(nav)
                     .child(page),
             )
+            .when(self.context_help_open && self.settings_page == MENU_PAGE, |d| d.child(self.context_help_overlay(dialog_w, dialog_h, cx)))
+            .when(self.user_commands_open && self.settings_page == MENU_PAGE, |d| d.child(self.user_commands_overlay(dialog_w, dialog_h, cx)))
             .into_any_element()
     }
 
@@ -437,9 +445,9 @@ impl App {
     /// 상황별 미리보기 항목. 고정 메뉴(빈 공간·서버·검색·즐겨찾기)는 실제 메뉴와 같은 목록을 보여 준다.
     fn situation_entries(&self) -> Vec<(String, String)> {
         let owned = |items: Vec<(&str, &str)>| items.into_iter().map(|(l, i)| (l.to_string(), i.to_string())).collect::<Vec<(String, String)>>();
-        match self.context_situation {
+        let mut entries = match self.context_situation {
             1 => self.context_entries(false, false, false, false),
-            2 => owned(vec![("새로 만들기", "ctx_new"), ("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", ""), ("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", ""), ("정렬", "ctx_sort"), ("도구", "ctx_tools"), ("", ""), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]),
+            2 => owned(vec![("새로 만들기", "ctx_new"), ("", ""), ("붙여넣기 (Ctrl+V)", "paste"), ("", ""), ("새로 고침", "refresh"), ("모두 선택 (Ctrl+A)", "select_all"), ("", ""), ("정렬", "ctx_sort"), ("도구", "ctx_tools"), ("", ""), ("사용자 명령", "ctx_user_commands"), ("터미널 열기", "terminal"), ("속성", "folder_properties"), ("Windows 메뉴 더 보기", "folder_shell_menu")]),
             3 => self.context_entries(true, false, false, false),
             4 => self.context_entries(true, true, true, false),
             5 => self.context_entries(true, true, false, true),
@@ -447,7 +455,11 @@ impl App {
             7 => owned(vec![("열기 (Enter)", "open"), ("파일 위치 열기", "open_location"), ("", ""), ("복사 (Ctrl+C)", "copy"), ("경로 복사", "copy_path"), ("", ""), ("속성", "properties")]),
             8 => owned(vec![("열기 (Enter)", "open"), ("새 탭에서 열기", "open_new_tab"), ("", ""), ("즐겨찾기에서 빼기", "fav_remove"), ("경로 복사", "copy_path")]),
             _ => self.context_entries(true, false, false, false),
+        };
+        if self.settings.user_commands.is_empty() {
+            entries.retain(|(_, id)| id != "ctx_user_commands");
         }
+        entries
     }
 
     /// 숨긴 항목 칸에 보일 항목: 기본 구성은 감춘 것, 커스텀은 안 넣은 것.
@@ -528,7 +540,7 @@ impl App {
         self.save_settings();
     }
 
-    fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn context_preview(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
         let profile = self.settings.context_profile;
         let situations = ["파일", "폴더", "빈 공간", "여러 항목", "압축 파일", "압축 안", "서버", "검색 결과", "즐겨찾기"];
@@ -556,7 +568,7 @@ impl App {
         for (label, id) in self.situation_entries() {
             let is_group = id.starts_with(crate::context_groups::GROUP_ID_PREFIX);
             rows.push((label, id.clone(), false));
-            if is_group || theme::context_submenu(&id).is_some() {
+            if is_group || theme::context_submenu(&id).is_some() || id == "ctx_user_commands" {
                 for (child_label, child_id) in self.context_children(&id, has_file, has_archive, has_zip, in_archive) {
                     rows.push((child_label, child_id, true));
                 }
@@ -587,19 +599,21 @@ impl App {
                 return div().h(px(1.)).my_1().bg(t.border).into_any_element();
             }
             let group_at = id.strip_prefix(crate::context_groups::GROUP_ID_PREFIX).and_then(|n| n.parse::<usize>().ok());
-            let arrow = if theme::context_submenu(&id).is_some() || group_at.is_some() { "  ›" } else { "" };
+            let arrow = if theme::context_submenu(&id).is_some() || group_at.is_some() || id == "ctx_user_commands" { "  ›" } else { "" };
             let indent = if child { "　　" } else { "" };
             let text = format!("{indent}{}{arrow}", self.menu_label_with_shortcut(&label, &id));
             let drag = DragMenuItem { id: id.clone(), label: text.clone() };
             let target = id.clone();
             let mut row = div()
                 .id(("ctxprev", ri))
-                .px_3().py(px(4.)).rounded(px(6.)).cursor_pointer()
+                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer()
                 .flex().flex_row().items_center().gap_2()
                 .hover(|st| st.bg(over_bg))
                 .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
                 .on_drop(cx.listener(move |this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, Some(&target), false); cx.notify(); }))
-                .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
+                .when(id != "ctx_user_commands" && !id.starts_with("user_cmd:"), |d| {
+                    d.on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
+                })
                 .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
             if let Some(at) = group_at {
                 let chosen = self.context_group_target == Some(at);
@@ -617,7 +631,7 @@ impl App {
                         .child(small("─".to_string(), format!("cx_sep:{at}"), cx))
                         .child(small("✕".to_string(), format!("cx_del:{at}"), cx));
                 }
-            } else if profile == 0 && id != "shell_menu" && theme::context_submenu(&id).is_none() {
+            } else if profile == 0 && id != "shell_menu" && id != "ctx_user_commands" && !id.starts_with("user_cmd:") && theme::context_submenu(&id).is_none() {
                 row = row.child(small("✕".to_string(), format!("ctx_hide:{id}"), cx));
             }
             row.into_any_element()
@@ -627,7 +641,7 @@ impl App {
             let drag = DragMenuItem { id: id.to_string(), label: text.clone() };
             let mut row = div()
                 .id(("ctxhidden", hi))
-                .px_3().py(px(4.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
+                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
                 .flex().flex_row().items_center().gap_2()
                 .hover(|st| st.bg(over_bg))
                 .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
@@ -651,24 +665,346 @@ impl App {
             .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
             .on_drop(cx.listener(|this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, None, true); cx.notify(); }))
             .child(div().flex().flex_col().p_1().rounded(px(10.)).border_1().border_color(t.border).children(hidden));
+        // 좁은 화면에서는 숨긴 항목을 오른쪽에 억지로 끼우지 않고 아래로 쌓는다.
+        // 두 칸 모두 남은 높이를 나눠 갖고 각자 굴러, 아래칸이 화면 밖으로 사라지지 않는다.
+        let stacked = width < 680.;
+        let menu_col = div()
+            .flex_1().min_w(px(0.)).min_h(px(90.)).flex().flex_col().gap(px(4.))
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("우클릭 메뉴")))
+            .child(preview_box)
+            .into_any_element();
+        let hidden_col = div()
+            .when(!stacked, |d| d.w(px((width * 0.34).clamp(220., 300.))).flex_shrink_0())
+            .when(stacked, |d| d.flex_1().min_w(px(0.)))
+            .min_h(px(90.)).flex().flex_col().gap(px(4.))
+            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("숨긴 항목")))
+            .child(hidden_box)
+            .into_any_element();
         div()
             .flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().gap(px(6.))
-            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 상황별로 우클릭했을 때")))
-            .child(chips)
             .child(
                 div()
-                    .flex_1().min_h(px(0.)).flex().flex_row().gap_3()
+                    .flex().flex_row().flex_wrap().items_center().gap_2()
+                    .child(div().flex_none().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 상황별로 우클릭했을 때")))
+                    .child(chips),
+            )
+            .child(
+                div()
+                    .flex_1().min_h(px(0.)).flex().gap_3()
+                    .when(stacked, |d| d.flex_col())
+                    .when(!stacked, |d| d.flex_row())
+                    .child(menu_col)
+                    .child(hidden_col),
+            )
+            .into_any_element()
+    }
+
+    /// 바로 가기 메뉴 설정의 한 줄 도구막대. 설명은 도움말 창으로 빼고,
+    /// 그룹·구분선·되돌리기·사용자 명령은 여기서 바로 누른다.
+    fn context_menu_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let profile = self.settings.context_profile;
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(self.context_profile_choices(cx))
+            .child(div().flex_1().min_w(px(4.)));
+        if (1..=3).contains(&profile) {
+            bar = bar
+                .child(button(t, tx("그룹 추가"), "cx_group_new", cx))
+                .child(button(t, tx("구분선 추가"), "cx_add:-", cx))
+                .child(button(t, tx("기본 구성으로 되돌리기"), "cx_reset", cx));
+            if let Some(at) = self.context_group_target.filter(|at| {
+                self.settings.context_custom[profile - 1]
+                    .get(*at)
+                    .is_some_and(|item| crate::context_groups::is_group_start(item))
+            }) {
+                let name = crate::context_groups::group_name(&self.settings.context_custom[profile - 1][at])
+                    .unwrap_or_default()
+                    .to_string();
+                bar = bar.child(button(
+                    t,
+                    tf!("추가 대상: {} ✕", name),
+                    &format!("cx_group_target:{at}"),
+                    cx,
+                ));
+            }
+        }
+        bar.child(button(t, tx("사용자 명령"), "user_commands_open", cx))
+            .child(button(t, tx("도움말"), "ctx_help_open", cx))
+            .into_any_element()
+    }
+
+    /// 도움말 창: 설명 글과 함께 끌어 넣기·그룹·사용자 명령 그림을 보여 준다.
+    fn context_help_overlay(&self, dialog_w: f32, dialog_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let mini = |title: &'static str, rows: Vec<String>| {
+            let mut items = vec![
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(t.muted)
+                    .child(tx(title).to_string())
+                    .into_any_element(),
+            ];
+            for row in rows {
+                items.push(
+                    div()
+                        .mx_1()
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(t.button_bg)
+                        .child(row)
+                        .into_any_element(),
+                );
+            }
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_1()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.menu_bg)
+                .children(items)
+                .into_any_element()
+        };
+        let arrow = |label: &'static str| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_color(t.accent)
+                .child(div().text_size(px(20.)).child("⇄"))
+                .child(div().text_size(px(12.5)).child(tx(label).to_string()))
+                .into_any_element()
+        };
+        let section = |title: &'static str, desc: String, picture: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.header_bg)
+                .child(div().font_weight(FontWeight::BOLD).child(tx(title).to_string()))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(desc))
+                .child(picture)
+                .into_any_element()
+        };
+        let drag_picture = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(mini("우클릭 메뉴", vec![tx("열기 (Enter)").into(), tx("복사 (Ctrl+C)").into(), tx("삭제 (Delete)").into()]))
+            .child(arrow("끌어 넣고 빼기"))
+            .child(mini("숨긴 항목", vec![format!("{}  +", tx("터미널 열기")), format!("{}  +", tx("인쇄"))]))
+            .into_any_element();
+        let group_picture = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(mini("우클릭 메뉴", vec![format!("{}  ›", tx("내 그룹 1")), tx("열기 (Enter)").into()]))
+            .child(arrow("그룹 줄로 끌어다 놓기"))
+            .child(mini("내 그룹 1", vec![tx("복사 (Ctrl+C)").into(), tx("경로 복사").into()]))
+            .into_any_element();
+        let command_picture = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(mini("고른 파일", vec!["photo 1.jpg".into(), "photo 2.jpg".into()]))
+            .child(arrow("사용자 명령"))
+            .child(mini("실행", vec!["magick {files} -resize 50%".into()]))
+            .into_any_element();
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000060))
+            .child(
+                div()
+                    .w(px((dialog_w - 48.).clamp(340., 780.)))
+                    .max_w_full()
+                    .h(px((dialog_h - 48.).clamp(300., 720.)))
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded(px(14.))
+                    .bg(t.menu_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_lg()
                     .child(
                         div()
-                            .flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col().gap(px(4.))
-                            .child(div().px_1().text_size(px(12.5)).text_color(t.muted).child(tx("항목을 끌어서 순서 바꾸기, 숨긴 항목 칸으로 끌면 빼기, 숨긴 항목을 여기로 끌면 넣기")))
-                            .child(preview_box),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("바로 가기 메뉴 도움말")))
+                            .child(button(t, tx("닫기"), "ctx_help_close", cx)),
                     )
                     .child(
                         div()
-                            .w(px(280.)).flex_shrink_0().min_h(px(0.)).flex().flex_col().gap(px(4.))
-                            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("숨긴 항목")))
-                            .child(hidden_box),
+                            .id("ctx-help-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .pr_2()
+                            .child(section(
+                                "항목 넣고 빼기",
+                                tx("아래 메뉴에서 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 뺍니다. 숨긴 항목을 메뉴로 끌거나 +를 누르면 넣습니다.").to_string(),
+                                drag_picture,
+                            ))
+                            .child(section(
+                                "하위메뉴 그룹",
+                                tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹 줄의 \"여기에 추가\"를 고른 뒤 숨긴 항목을 넣으면 그룹 안에 들어갑니다. 그룹 줄로 바로 끌어다 놓아도 됩니다.").to_string(),
+                                group_picture,
+                            ))
+                            .child(section(
+                                "사용자 명령",
+                                tx("선택한 파일을 스크립트나 프로그램에 넘겨 자동화합니다. {files}는 고른 파일 전체, {file}은 첫 파일, {dir}은 지금 폴더, {name}은 파일 이름입니다. 자리표시자가 없으면 고른 파일 경로를 명령 뒤에 붙입니다.").to_string(),
+                                command_picture,
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 사용자 명령 관리 창: 추가·수정·삭제·순서 바꾸기.
+    fn user_commands_overlay(&self, dialog_w: f32, dialog_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if self.settings.user_commands.is_empty() {
+            rows.push(
+                div()
+                    .p_3()
+                    .text_color(t.muted)
+                    .child(tx("아직 사용자 명령이 없습니다. 명령 추가를 눌러 이름과 실행할 명령을 적으세요."))
+                    .into_any_element(),
+            );
+        }
+        for (i, command) in self.settings.user_commands.iter().enumerate() {
+            rows.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().font_weight(FontWeight::BOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(command.name.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(t.muted)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(command.command.clone()),
+                            ),
+                    )
+                    .child(button(t, "▲", &format!("user_command_up:{i}"), cx))
+                    .child(button(t, "▼", &format!("user_command_down:{i}"), cx))
+                    .child(button(t, tx("수정"), &format!("user_command_edit:{i}"), cx))
+                    .child(button(t, tx("삭제"), &format!("user_command_delete:{i}"), cx))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000060))
+            .child(
+                div()
+                    .w(px((dialog_w - 48.).clamp(340., 720.)))
+                    .max_w_full()
+                    .h(px((dialog_h - 48.).clamp(300., 640.)))
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded(px(14.))
+                    .bg(t.menu_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("사용자 명령")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(button(t, tx("명령 추가"), "user_command_add", cx))
+                                    .child(button(t, tx("닫기"), "user_commands_close", cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(t.muted)
+                            .child(tx("우클릭 메뉴의 사용자 명령 안에 보입니다. {files} 고른 파일 전체 · {file} 첫 파일 · {dir} 지금 폴더 · {name} 파일 이름")),
+                    )
+                    .child(
+                        div()
+                            .id("user-commands-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .pr_2()
+                            .children(rows),
                     ),
             )
             .into_any_element()
@@ -894,47 +1230,31 @@ impl App {
                     card(&t, tx("검색에서 뺄 폴더"), excluded),
                 ]
             }
-            MENU_PAGE if s.context_profile == 4 => {
-                let items: Vec<Item> = vec![
-                    plain(self.context_profile_choices(cx)),
-                    note(&t, tx("자주 쓰는 기능만 모은 구성입니다. 복사·붙여넣기·이름 변경·삭제·압축에 Windows 기능(바로 가기 만들기, 인쇄, 관리자 권한으로 실행, 속성)을 함께 넣었습니다. 고쳐 쓰려면 커스텀을 고르세요.")),
-                ];
-                vec![card(&t, tx("우클릭 메뉴"), items)]
-            }
-            MENU_PAGE if (1..=3).contains(&s.context_profile) => {
-                let n = s.context_profile;
-                let list = &s.context_custom[n - 1];
-                let target = self.context_group_target.filter(|at| list.get(*at).is_some_and(|t| crate::context_groups::is_group_start(t)));
+            MENU_PAGE => {
+                // 실제 화면은 도구막대+미리보기로 따로 그리므로, 이 카드는 설정 찾기에서
+                // 도움말·사용자 명령·그룹을 찾을 수 있게 하는 용도다.
                 let mut items: Vec<Item> = vec![
                     plain(self.context_profile_choices(cx)),
-                    note(&t, tx("아래 메뉴에서 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 뺍니다. 숨긴 항목을 메뉴로 끌거나 +를 누르면 넣습니다.")),
-                    note(&t, tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹 줄의 \"여기에 추가\"를 고른 뒤 숨긴 항목을 넣으면 그룹 안에 들어갑니다. 그룹 줄로 바로 끌어다 놓아도 됩니다.")),
-                    row(
+                    row(&t, tx("바로 가기 메뉴 도움말"), tx("항목 넣고 빼기, 하위메뉴 그룹, 사용자 명령을 글과 그림으로 봅니다"), button(&t, tx("도움말"), "ctx_help_open", cx)),
+                    row(&t, tx("사용자 명령"), tx("선택한 파일을 스크립트나 프로그램에 넘겨 자동화합니다"), button(&t, tx("사용자 명령"), "user_commands_open", cx)),
+                ];
+                if (1..=3).contains(&s.context_profile) {
+                    items.push(row(
                         &t,
                         tx("새 하위메뉴 그룹"),
                         tx("이름을 정해 그룹을 만들고 원하는 항목을 넣습니다"),
                         div()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(button(&t, tx("그룹 추가"), "cx_group_new", cx))
                             .child(button(&t, tx("구분선 추가"), "cx_add:-", cx))
                             .child(button(&t, tx("기본 구성으로 되돌리기"), "cx_reset", cx))
                             .into_any_element(),
-                    ),
-                ];
-                if let Some(at) = target {
-                    let name = crate::context_groups::group_name(&list[at]).unwrap_or_default().to_string();
-                    items.push(note(&t, tf!("추가하는 항목은 \"{}\" 그룹에 들어갑니다", name)));
+                    ));
                 }
-                vec![card(&t, tx("우클릭 메뉴"), items)]
-            }
-            MENU_PAGE => {
-                let items: Vec<Item> = vec![
-                    plain(self.context_profile_choices(cx)),
-                    note(&t, tx("아래 메뉴에서 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 감춥니다. 숨긴 항목을 메뉴로 끌거나 +를 누르면 다시 넣습니다.")),
-                ];
                 vec![card(&t, tx("우클릭 메뉴"), items)]
             }
             8 => {
@@ -1120,7 +1440,8 @@ impl App {
             if out.is_empty() {
                 out.push(("Windows 메뉴 더 보기".into(), "shell_menu".into()));
             }
-            return if grouped { Self::clean_separators(out) } else { Self::group_context(out) };
+            let out = if grouped { Self::clean_separators(out) } else { Self::group_context(out) };
+            return self.with_user_commands(out, in_archive);
         }
         let mut last: Option<u8> = None;
         for (label, id) in self.ordered_context_items() {
@@ -1138,6 +1459,21 @@ impl App {
             out.push((label.to_string(), id.to_string()));
         }
         Self::group_context(out)
+    }
+
+    /// 사용자 명령 묶음을 Windows 메뉴 바로 앞에 넣는다. 명령이 없거나 압축 안이면 넣지 않는다.
+    fn with_user_commands(&self, mut entries: Vec<(String, String)>, in_archive: bool) -> Vec<(String, String)> {
+        if in_archive || self.settings.user_commands.is_empty() || entries.iter().any(|(_, id)| id == "ctx_user_commands") {
+            return entries;
+        }
+        let at = entries.iter().position(|(_, id)| id == "shell_menu").unwrap_or(entries.len());
+        let mut insert = Vec::new();
+        if at > 0 && !entries[at - 1].1.is_empty() {
+            insert.push((String::new(), String::new()));
+        }
+        insert.push(("사용자 명령".to_string(), "ctx_user_commands".to_string()));
+        entries.splice(at..at, insert);
+        entries
     }
 
     /// 겹친·맨 앞뒤 구분선을 정리한다.
@@ -1186,6 +1522,18 @@ impl App {
             "terminal" => !in_archive,
             _ => true,
         };
+        if parent == "ctx_user_commands" {
+            if in_archive {
+                return Vec::new();
+            }
+            return self
+                .settings
+                .user_commands
+                .iter()
+                .enumerate()
+                .map(|(i, command)| (command.name.clone(), format!("user_cmd:{i}")))
+                .collect();
+        }
         // 사용자가 만든 그룹: 목록에서 그 그룹의 자식을 그대로 준다.
         if let Some(at) = parent
             .strip_prefix(crate::context_groups::GROUP_ID_PREFIX)
@@ -1398,6 +1746,30 @@ impl App {
                 "folder_size" => self.toggle_folder_size(),
                 "remember_folder_view" => self.settings.remember_folder_view = !self.settings.remember_folder_view,
                 "folder_views_clear" => self.settings.folder_views.clear(),
+                "ctx_help_open" => {
+                    self.settings_page = MENU_PAGE;
+                    if self.input_mode == InputMode::SettingsFind {
+                        self.cancel_input();
+                    }
+                    self.context_help_open = true;
+                    self.user_commands_open = false;
+                }
+                "ctx_help_close" => self.context_help_open = false,
+                "user_commands_open" => {
+                    self.settings_page = MENU_PAGE;
+                    if self.input_mode == InputMode::SettingsFind {
+                        self.cancel_input();
+                    }
+                    self.user_commands_open = true;
+                    self.context_help_open = false;
+                }
+                "user_commands_close" => self.user_commands_open = false,
+                "user_command_add" => {
+                    self.user_commands_open = false;
+                    self.user_command_edit = None;
+                    self.user_command_pending_name.clear();
+                    self.start_input(InputMode::UserCommandName, "");
+                }
                 "tools_open" => {
                     self.show_settings = false;
                     self.tools_open = true;
@@ -1450,7 +1822,36 @@ impl App {
             "col_type" => self.settings.col_type = !self.settings.col_type,
             "col_size" => self.settings.col_size = !self.settings.col_size,
                 _ => {
-                    if let Some(drive) = id.strip_prefix("drive:") {
+                    if let Some((verb, arg)) = id.strip_prefix("user_command_").and_then(|r| r.split_once(':')) {
+                        if let Ok(i) = arg.parse::<usize>() {
+                            match verb {
+                                "edit" => {
+                                    if let Some(command) = self.settings.user_commands.get(i).cloned() {
+                                        self.user_commands_open = false;
+                                        self.user_command_edit = Some(i);
+                                        self.user_command_pending_name.clear();
+                                        self.start_input(InputMode::UserCommandName, command.name);
+                                    }
+                                }
+                                "delete" => {
+                                    if i < self.settings.user_commands.len() {
+                                        self.settings.user_commands.remove(i);
+                                    }
+                                }
+                                "up" => {
+                                    if i > 0 && i < self.settings.user_commands.len() {
+                                        self.settings.user_commands.swap(i, i - 1);
+                                    }
+                                }
+                                "down" => {
+                                    if i + 1 < self.settings.user_commands.len() {
+                                        self.settings.user_commands.swap(i, i + 1);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if let Some(drive) = id.strip_prefix("drive:") {
                         self.indexing.toggle_drive(PathBuf::from(drive));
                     } else if let Some(rule) = id.strip_prefix("unexclude:") {
                         self.indexing.toggle_excluded(rule.to_string());

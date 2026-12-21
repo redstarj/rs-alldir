@@ -2,6 +2,15 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.33 (2026-12-21)
+
+New
+- User commands: in Settings → Shortcut menu → User commands, add a name and a command to run; it appears under User commands in the right-click menu. {files} expands to all selected files, {file} to the first file, {dir} to the current folder and {name} to the file name. Without a placeholder, selected paths are appended to the command, so selected files can be handed to scripts and programs for automation
+
+Changed
+- Shortcut menu settings no longer stack explanation cards on top. Profile choice, Add group, Add separator, Reset, User commands and Help sit in one toolbar row, and the editing area uses all remaining height. Explanations open from the Help button as text with pictures
+- On narrow windows the menu and Hidden items stack vertically and scroll independently instead of squeezing side by side, so the lower pane no longer disappears off-screen
+
 ## 0.21.32 (2026-12-21)
 
 Changed
