@@ -315,6 +315,21 @@ impl App {
         });
     }
 
+    /// 압축 안에서 끌던 항목을 `dest`에 푼다 (다른 패널·폴더에 놓았을 때).
+    pub(crate) fn extract_drag_to(&mut self, drag: ArchiveDrag, dest: PathBuf) {
+        if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
+            self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
+            return;
+        }
+        self.run_job(crate::lang::tx("압축 푸는 중…"), move || match drag.extract_to(&dest) {
+            Ok(made) => {
+                let done = made.len();
+                JobDone::status(tf!("{done}개 압축 풀기 완료"; done))
+            }
+            Err(e) => JobDone::failed(tf!("압축 해제 실패: {e}"; e)),
+        });
+    }
+
     pub(crate) fn archive_create(&mut self, sources: Vec<PathBuf>, dest: PathBuf, options: archive::CreateOptions) {
         self.run_job(crate::lang::tx("압축하는 중…"), move || match archive::create_archive(&sources, &dest, &options) {
             Ok(parts) if parts.len() > 1 => JobDone::status(tf!("압축 완료: {} ({}개로 나눔)", parts[0].display(), parts.len())),

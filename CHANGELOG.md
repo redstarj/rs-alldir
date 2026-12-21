@@ -2,6 +2,18 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.37 (2026-12-21)
+
+### English
+
+Fixed
+- Dragging a file from inside an archive to Explorer or another app showed the copy sign and the file count, but no file was actually handed over. The selected entries are now extracted to a temp folder in the background while you drag, and those real files are handed over as a copy. Dropping them on another panel or folder also extracts them there
+
+### 한국어
+
+고친 것
+- 압축 안 파일을 탐색기나 다른 프로그램으로 끌면 복사 표시와 파일 수량은 나오는데 실제 파일이 전달되지 않았습니다. 이제 끄는 동안 고른 항목을 따로 임시 폴더에 풀어 그 실제 파일을 복사로 넘깁니다. 다른 패널이나 폴더에 놓아도 그곳에 풀어 넣습니다
+
 ## 0.21.36 (2026-12-21)
 
 ### English

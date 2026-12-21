@@ -175,8 +175,7 @@ fn drop_target(d: Stateful<Div>, t: &Theme, dest: PathBuf, cx: &mut Context<App>
         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(over_bg).border_color(over_line))
         .on_drop(cx.listener(move |this, drag: &DragPaths, window, cx| {
             cx.stop_propagation();
-            let paths = drag.paths(this);
-            this.drop_internal(paths, dest.clone(), window.modifiers());
+            this.drop_drag(drag, dest.clone(), window.modifiers());
             cx.notify();
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
@@ -1114,8 +1113,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                 }
             } else {
                 let dest = this.panels[idx].path().clone();
-                let paths = drag.paths(this);
-                this.drop_internal(paths, dest, window.modifiers());
+                this.drop_drag(drag, dest, window.modifiers());
             }
             cx.notify();
         }))
@@ -1195,6 +1193,19 @@ impl App {
     }
 
     /// 앱 안에서 끌어다 놓기. 탐색기처럼 같은 드라이브면 이동, 다른 드라이브면 복사, Ctrl은 복사, Shift는 이동.
+    /// 끌던 것을 실제 폴더에 놓는다. 압축 안에서 끌었으면 그 폴더에 풀어 넣는다.
+    fn drop_drag(&mut self, drag: &DragPaths, dest: PathBuf, mods: Modifiers) {
+        if self.opened_by_press {
+            return;
+        }
+        if let Some(archive_drag) = drag.archive_drag(self) {
+            self.extract_drag_to(archive_drag, dest);
+            return;
+        }
+        let paths = drag.paths(self);
+        self.drop_internal(paths, dest, mods);
+    }
+
     fn drop_internal(&mut self, paths: Vec<PathBuf>, dest: PathBuf, mods: Modifiers) {
         // 두 번 눌러 연 그 누름에서 시작한 끌기는 놓아도 옮기지 않는다.
         if self.opened_by_press || paths.is_empty() {
@@ -1399,7 +1410,7 @@ impl App {
             let pressed = full.clone();
             let drag = DragPaths::new(
                 tf!("{} {}개", entry.name, if selected { panel.selected.len() } else { 1 }),
-                if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
+                if panel.is_mypc() || network::is_server_path(panel.path()) {
                     None
                 } else {
                     Some((idx, i, selected))
@@ -1577,8 +1588,19 @@ impl App {
                             return cx.new(|_| DragPaths::empty());
                         }
                         // 여기서 처음 경로 목록을 만든다 (실제 끌기 시작 시 1회).
-                        let paths = app.upgrade().map(|entity| info.paths(entity.read(cx))).unwrap_or_default();
-                        crate::watch_drag_out(app.clone(), paths, cx);
+                        // 압축 안 항목은 실제 파일이 없어 임시 폴더에 풀어 넘긴다.
+                        let (archive_drag, paths) = app
+                            .upgrade()
+                            .map(|entity| {
+                                let app = entity.read(cx);
+                                (info.archive_drag(app), info.paths(app))
+                            })
+                            .unwrap_or_default();
+                        if let Some(archive_drag) = archive_drag {
+                            crate::watch_drag_out_archive(app.clone(), archive_drag, cx);
+                        } else {
+                            crate::watch_drag_out(app.clone(), paths, cx);
+                        }
                         cx.new(|_| info.clone())
                     }
                 })

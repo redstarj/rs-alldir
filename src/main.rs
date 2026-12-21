@@ -258,11 +258,35 @@ impl Default for CompressState {
     }
 }
 
+/// 끌기가 끝난 뒤 상태 줄과 앱 끌기 마무리를 맡는다.
+fn finish_drag_out(app: &WeakEntity<App>, end: shell::DragEnd, cx: &mut gpui::AsyncApp) {
+    // OS가 마우스 뗌을 가져가서 GPUI는 끌기가 끝난 줄 모른다. 직접 끝낸다.
+    cx.update(|cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, cx| cx.stop_active_drag(window));
+        }
+    });
+    let _ = app.update(cx, |this: &mut App, cx| {
+        match end {
+            shell::DragEnd::Dropped(_) => {
+                this.status = tx("탐색기로 끌어내기 완료").into();
+                this.refresh_all();
+            }
+            shell::DragEnd::Cancelled => this.status = tx("끌어내기 취소").into(),
+            shell::DragEnd::Returned => this.status = tx("창 안으로 돌아옴").into(),
+        }
+        cx.notify();
+    });
+}
+
 /// 앱 안 끌기가 시작되면 지켜본다. 마우스를 누른 채 커서가 창 밖으로 나가면
 /// Windows 끌어 놓기로 바꿔, 탐색기나 다른 프로그램에 파일을 놓을 수 있게 한다.
 /// 끌기는 자체 메시지 반복을 돌리므로 앱 상태를 빌리지 않은 비동기 작업에서 부른다.
 pub(crate) fn watch_drag_out(app: WeakEntity<App>, paths: Vec<PathBuf>, cx: &mut gpui::App) {
     let Some(hwnd) = tray::main_window() else { return };
+    if paths.is_empty() {
+        return;
+    }
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
@@ -275,23 +299,120 @@ pub(crate) fn watch_drag_out(app: WeakEntity<App>, paths: Vec<PathBuf>, cx: &mut
             }
         }
         let end = shell::drag_out(hwnd, &paths, shell::DragEffect::Any);
-        // OS가 마우스 뗌을 가져가서 GPUI는 끌기가 끝난 줄 모른다. 직접 끝낸다.
-        cx.update(|cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| cx.stop_active_drag(window));
+        finish_drag_out(&app, end, cx);
+    })
+    .detach();
+}
+
+/// 압축 안에서 끌 때 실을 것. 실제 파일이 없으므로 임시 폴더에 풀어 그 경로를 넘긴다.
+#[derive(Clone)]
+pub(crate) struct ArchiveDrag {
+    zip: PathBuf,
+    inner: String,
+    names: Vec<String>,
+    pw: Option<String>,
+}
+
+impl ArchiveDrag {
+    /// 고른 항목들을 `dest`에 풀고 풀린 경로들을 돌려준다. 하나라도 실패하면 오류다
+    /// (반만 실은 채로 넘기면 받는 쪽에서 빠진 파일이 조용히 사라진다).
+    pub(crate) fn extract_to(&self, dest: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+        let mut out = Vec::with_capacity(self.names.len());
+        for name in &self.names {
+            let inner_path = if self.inner.is_empty() { name.clone() } else { format!("{}/{name}", self.inner) };
+            out.push(archive::extract_to_pw(&self.zip, &inner_path, dest, self.pw.as_deref())?);
+        }
+        if out.is_empty() {
+            return Err(tx("끌어낼 것이 없습니다").into());
+        }
+        Ok(out)
+    }
+
+    /// 새 임시 폴더에 풀어 그 경로들을 돌려준다. 받는 프로그램이 늦게 읽을 수 있어
+    /// 놓은 뒤 바로 지우지 않고, 하루 지난 옛 임시 폴더만 다음 끌기 때 지운다.
+    fn extract_temp(&self) -> Result<Vec<PathBuf>, String> {
+        sweep_old_temp("rs-alldir-gpui-drag-");
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("rs-alldir-gpui-drag-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&tmp).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
+        self.extract_to(&tmp)
+    }
+}
+
+/// 하루 지난 임시 폴더(`prefix`로 시작하는 것)를 지운다.
+pub(crate) fn sweep_old_temp(prefix: &str) {
+    let base = std::env::temp_dir();
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|d| d.as_secs() > 24 * 3600);
+            if old && n.starts_with(prefix) {
+                let _ = std::fs::remove_dir_all(e.path());
             }
-        });
-        let _ = app.update(cx, |this: &mut App, cx| {
-            match end {
-                shell::DragEnd::Dropped(_) => {
-                    this.status = tx("탐색기로 끌어내기 완료").into();
-                    this.refresh_all();
+        }
+    }
+}
+
+/// 압축 안 항목 끌기. 끌기 시작과 함께 백그라운드에서 임시 폴더에 풀어 두고,
+/// 커서가 창 밖으로 나가면 그 실제 경로들로 Windows 끌어 놓기를 시작한다.
+/// 압축 안 원본은 그대로이므로 복사로만 넘긴다 (이동·바로가기는 임시 파일을 가리킨다).
+pub(crate) fn watch_drag_out_archive(app: WeakEntity<App>, drag: ArchiveDrag, cx: &mut gpui::App) {
+    let Some(hwnd) = tray::main_window() else { return };
+    let (tx_done, rx_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx_done.send(drag.extract_temp());
+    });
+    cx.spawn(async move |cx| {
+        let mut extracted: Option<Result<Vec<PathBuf>, String>> = None;
+        let mut told_waiting = false;
+        let paths = loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+            if extracted.is_none() {
+                if let Ok(done) = rx_done.try_recv() {
+                    extracted = Some(done);
                 }
-                shell::DragEnd::Cancelled => this.status = tx("끌어내기 취소").into(),
-                shell::DragEnd::Returned => this.status = tx("창 안으로 돌아옴").into(),
             }
-            cx.notify();
-        });
+            // 놓았거나 취소돼 끌기가 끝났다. 풀던 임시 폴더는 다음 끌기 때 정리된다.
+            if !shell::left_button_down() || !cx.update(|cx| cx.has_active_drag()) {
+                return;
+            }
+            if shell::cursor_over_window(hwnd) {
+                continue;
+            }
+            match &extracted {
+                // 아직 푸는 중이다. 놓지 말고 기다리라고 알리고 계속 지켜본다.
+                None => {
+                    if !told_waiting {
+                        told_waiting = true;
+                        let _ = app.update(cx, |this: &mut App, cx| {
+                            this.status = tx("압축 푸는 중… 놓지 말고 기다려 주세요").into();
+                            cx.notify();
+                        });
+                    }
+                }
+                Some(Err(e)) => {
+                    let e = e.clone();
+                    cx.update(|cx| {
+                        if let Some(window) = cx.active_window() {
+                            let _ = window.update(cx, |_, window, cx| cx.stop_active_drag(window));
+                        }
+                    });
+                    let _ = app.update(cx, |this: &mut App, cx| {
+                        this.status = tf!("끌어내기 실패: {e}"; e);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Some(Ok(paths)) => break paths.clone(),
+            }
+        };
+        let end = shell::drag_out(hwnd, &paths, shell::DragEffect::Copy);
+        finish_drag_out(&app, end, cx);
     })
     .detach();
 }
@@ -319,7 +440,9 @@ impl DragPaths {
         DragPaths::new(String::new(), None)
     }
 
-    /// 실을 경로. 처음 부를 때 한 번만 만들고 그 뒤로는 같은 것을 돌려준다.
+    /// 실을 실제 경로. 압축 안 항목은 실제 파일이 없어 비어 있고,
+    /// 그때는 [`DragPaths::archive_drag`]로 풀어서 넘긴다.
+    /// 처음 부를 때 한 번만 만들고 그 뒤로는 같은 것을 돌려준다.
     fn paths(&self, app: &App) -> Vec<PathBuf> {
         let mut slot = self.inner.resolved.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(paths) = &*slot {
@@ -327,6 +450,7 @@ impl DragPaths {
         }
         let paths = match self.inner.source {
             Some((panel, i, selected)) => match app.panels.get(panel) {
+                Some(p) if p.archive_inner().is_some() => Vec::new(),
                 Some(p) if selected => p.selected_paths(),
                 Some(p) => p
                     .entries
@@ -339,6 +463,27 @@ impl DragPaths {
         };
         *slot = Some(paths.clone());
         paths
+    }
+
+    /// 압축 안에서 끄는 것이면 풀어야 할 항목 목록. 아니면 None.
+    fn archive_drag(&self, app: &App) -> Option<ArchiveDrag> {
+        let (panel, i, selected) = self.inner.source?;
+        let p = app.panels.get(panel)?;
+        let inner = p.archive_inner()?.to_string();
+        let names: Vec<String> = if selected {
+            p.selected_names()
+        } else {
+            p.entries.get(i).map(|e| vec![e.name.clone()]).unwrap_or_default()
+        }
+        .into_iter()
+        .filter(|n| !n.is_empty() && n != "..")
+        .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let zip = p.path().clone();
+        let pw = archive_password(&zip);
+        Some(ArchiveDrag { zip, inner, names, pw })
     }
 }
 
@@ -4134,5 +4279,44 @@ mod menu_tests {
         // 단축키가 아닌 괄호는 떼지 않는다.
         assert_eq!(strip_shortcut_suffix("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), "드라이브로 연결 (다시 접속 유지)");
         assert_eq!(strip_shortcut_suffix("열기 (Enter)", "open"), "열기");
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::ArchiveDrag;
+
+    #[test]
+    fn archive_drag_extracts_selected_entries_to_one_temp_folder() {
+        let base = std::env::temp_dir().join(format!("rsalldir-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), "one").unwrap();
+        std::fs::write(src.join("b.txt"), "two").unwrap();
+        std::fs::write(src.join("sub").join("c.txt"), "three").unwrap();
+        let zip = base.join("p.zip");
+        crate::archive::create_zip(&[src.join("a.txt"), src.join("b.txt"), src.join("sub")], &zip).unwrap();
+
+        // 맨 위에서 두 개를 고른 끌기: 같은 임시 폴더에 실제 파일로 풀린다.
+        let drag = ArchiveDrag { zip: zip.clone(), inner: String::new(), names: vec!["a.txt".into(), "b.txt".into()], pw: None };
+        let made = drag.extract_temp().unwrap();
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].parent(), made[1].parent());
+        assert_eq!(std::fs::read_to_string(&made[0]).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&made[1]).unwrap(), "two");
+        if let Some(tmp) = made[0].parent() {
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+
+        // 하위 폴더 안에서 고른 끌기도 그 안쪽 경로로 풀린다.
+        let drag = ArchiveDrag { zip, inner: "sub".into(), names: vec!["c.txt".into()], pw: None };
+        let made = drag.extract_temp().unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(std::fs::read_to_string(&made[0]).unwrap(), "three");
+        if let Some(tmp) = made[0].parent() {
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

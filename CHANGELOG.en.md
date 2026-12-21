@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.37 (2026-12-21)
+
+### English
+
+Fixed
+- Dragging a file from inside an archive to Explorer or another app showed the copy sign and the file count, but no file was actually handed over. The selected entries are now extracted to a temp folder in the background while you drag, and those real files are handed over as a copy. Dropping them on another panel or folder also extracts them there
+
 ## 0.21.36 (2026-12-21)
 
 ### English
