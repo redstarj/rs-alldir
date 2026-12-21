@@ -5,6 +5,33 @@ use crate::{archive, mypc, network, ARCHIVE_PW};
 use gpui::{ScrollStrategy, UniformListScrollHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
+
+/// 폴더 읽기를 화면 스레드에서 기다리는 최대 시간. 이 안에 끝나면 예전처럼 바로 보이고,
+/// 넘기면 "읽는 중"으로 두고 백그라운드 결과를 `poll_loading`이 받아 붙인다.
+/// (큰 폴더·느린 디스크·깨어나는 USB 하드에서 창이 멈추지 않게 한다.)
+const SYNC_BUDGET: Duration = Duration::from_millis(120);
+
+/// 폴더(또는 압축 안) 한 곳을 읽은 결과. 실패하면 화면에 보일 까닭.
+type ReadResult = Result<Vec<Entry>, String>;
+
+/// 새로 고침 뒤에도 지킬 것: 고른 이름들, 커서(자리·이름).
+pub(crate) struct Keep {
+    selected: HashSet<String>,
+    cursor: Option<(usize, String)>,
+}
+
+/// 백그라운드로 넘어간 읽기.
+pub(crate) struct Loading {
+    rx: Receiver<ReadResult>,
+    path: PathBuf,
+    inner: Option<String>,
+    sort: String,
+    keep: Option<Keep>,
+    /// 읽는 동안 또 새로 고침이 오면 끝난 뒤 한 번만 더 읽는다(폴더 감시가 몰아쳐도 끝나게).
+    again: Option<(bool, String)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct Entry {
@@ -45,6 +72,80 @@ pub(crate) struct Panel {
     pub(crate) sort: String,
     /// ".." 줄을 그릴지. 설정에서 가져와 그릴 때 맞춘다.
     pub(crate) show_parent: bool,
+    /// 지금 폴더를 읽지 못했으면 그 까닭(권한 없음 등). 빈 폴더 안내 대신 보여 준다.
+    pub(crate) error: Option<String>,
+    /// 새로 생긴 오류라 상태 줄에 아직 안 알렸는지. 앱이 알린 뒤 끈다.
+    pub(crate) error_fresh: bool,
+    /// 오래 걸려 백그라운드로 넘긴 읽기.
+    pub(crate) loading: Option<Loading>,
+    /// 읽기가 끝나면 고를 이름(이동 직후 그 파일을 고르려는데 아직 읽는 중일 때).
+    pending_select: Option<String>,
+}
+
+/// 윈도우 숨김·시스템 속성인지. 탐색기처럼 "숨김 파일 보기"가 꺼져 있으면 감춘다.
+#[cfg(windows)]
+fn hidden_by_attr(md: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    md.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn hidden_by_attr(_md: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// 숨길 항목인지: 점(.)으로 시작하는 이름, 또는 숨김·시스템 속성.
+pub(crate) fn is_hidden(name: &str, md: Option<&std::fs::Metadata>) -> bool {
+    name.starts_with('.') || md.is_some_and(hidden_by_attr)
+}
+
+/// 폴더를 못 읽은 까닭을 화면 문구로. 권한·없는 폴더는 짧게, 나머지는 OS 문구를 붙인다.
+fn describe_read_error(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => tx("이 폴더를 열 권한이 없습니다").to_string(),
+        std::io::ErrorKind::NotFound => tx("폴더를 찾을 수 없습니다").to_string(),
+        _ => {
+            let e = e.to_string();
+            tf!("폴더를 읽지 못했습니다: {e}"; e)
+        }
+    }
+}
+
+/// 실제 폴더 하나를 읽는다 (백그라운드 스레드에서 부른다).
+fn read_folder(path: &std::path::Path, show_hidden: bool) -> ReadResult {
+    let rd = std::fs::read_dir(path).map_err(|e| describe_read_error(&e))?;
+    Ok(rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let md = e.metadata().ok();
+            if !show_hidden && is_hidden(&name, md.as_ref()) {
+                return None;
+            }
+            let modified = md
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some(Entry {
+                name,
+                is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                size: md.map(|m| m.len()).unwrap_or(0),
+                modified,
+                pc: None,
+            })
+        })
+        .collect())
+}
+
+/// 압축 파일 안 한 폴더를 읽는다 (백그라운드 스레드에서 부른다).
+fn read_archive(path: &std::path::Path, inner: &str, pw: Option<&str>) -> ReadResult {
+    archive::list_pw(path, inner, pw)
+        .map(|items| items.into_iter().map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, modified: 0, pc: None }).collect())
+        .map_err(|e| tf!("압축 파일을 읽지 못했습니다: {e}"; e))
 }
 
 /// `sort`는 "name"·"size"·"date"·"ext", 거꾸로면 뒤에 "_desc". 폴더는 늘 앞에 둔다.
@@ -209,7 +310,15 @@ impl Panel {
             generation: 0,
             sort: String::new(),
             show_parent: true,
+            error: None,
+            error_fresh: false,
+            loading: None,
+            pending_select: None,
         }
+    }
+    /// 아직 백그라운드에서 읽는 중인지.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading.is_some()
     }
     pub(crate) fn effective_sort<'a>(&'a self, default: &'a str) -> &'a str {
         if self.sort.is_empty() { default } else { &self.sort }
@@ -270,21 +379,42 @@ impl Panel {
         self.generation += 1;
     }
     pub(crate) fn reload(&mut self, show_hidden: bool, sort: &str) {
+        self.load(show_hidden, sort, None);
+    }
+    /// 같은 폴더를 다시 읽는다. 고른 항목·커서·스크롤 위치를 지킨다.
+    pub(crate) fn refresh(&mut self, show_hidden: bool, sort: &str) {
+        // 같은 곳을 이미 읽는 중이면 새로 시작하지 않고, 끝난 뒤 한 번 더 읽게 적어 둔다.
+        let (path, inner) = (self.path().clone(), self.tabs[self.tab].archive_inner.clone());
+        if let Some(loading) = self.loading.as_mut().filter(|l| l.path == path && l.inner == inner) {
+            loading.again = Some((show_hidden, sort.to_string()));
+            return;
+        }
+        let keep = Keep {
+            selected: self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect(),
+            cursor: self.cursor.and_then(|i| self.entries.get(i).map(|e| (i, e.name.clone()))),
+        };
+        self.load(show_hidden, sort, Some(keep));
+    }
+    /// 읽기의 공통 길. `keep`이 있으면 새로 고침이라 선택·커서·스크롤을 지킨다.
+    fn load(&mut self, show_hidden: bool, sort: &str, keep: Option<Keep>) {
         self.generation += 1;
+        // 읽던 것은 버린다(채널을 놓으면 늦게 온 옛 결과는 무시된다).
+        self.loading = None;
+        if keep.is_none() {
+            // 다른 곳으로 가면 앞서 고르려던 이름은 잊는다.
+            self.pending_select = None;
+        }
         if self.is_mypc() {
-            self.entries = mypc::items()
+            let entries = mypc::items()
                 .into_iter()
                 .map(|(path, item)| Entry { name: path.to_string_lossy().into_owned(), is_dir: true, size: item.total, modified: 0, pc: Some(item) })
                 .collect();
-            self.cursor = if self.entries.is_empty() { None } else { Some(0) };
-            self.selected.clear();
-            self.anchor = self.cursor;
-            self.scroll_to_top();
+            self.apply(Ok(entries), None, keep);
             return;
         }
         // `\\서버`는 실제 폴더가 아니다. 받아 둔 공유 폴더 목록을 그린다(다시 묻지 않는다).
         if let Some(server) = network::server_of(self.path()) {
-            self.entries = network::cached(&server)
+            let entries = network::cached(&server)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|share| Entry {
@@ -302,62 +432,124 @@ impl Panel {
                     }),
                 })
                 .collect();
-            self.cursor = if self.entries.is_empty() { None } else { Some(0) };
-            self.selected.clear();
-            self.anchor = self.cursor;
-            self.scroll_to_top();
+            self.apply(Ok(entries), None, keep);
             return;
         }
-        let mut entries: Vec<Entry> = if let Some(inner) = self.archive_inner().map(|s| s.to_string()) {
-            archive::list_pw(self.path(), &inner, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, modified: 0, pc: None })
-                .collect()
-        } else {
-            std::fs::read_dir(self.path())
-                .map(|r| {
-                    r.filter_map(|e| e.ok())
-                        .filter(|e| show_hidden || !e.file_name().to_string_lossy().starts_with('.'))
-                        .map(|e| {
-                            let md = e.metadata().ok();
-                            let modified = md
-                                .as_ref()
-                                .and_then(|m| m.modified().ok())
-                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            Entry {
-                                name: e.file_name().to_string_lossy().into_owned(),
-                                is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-                                size: md.map(|m| m.len()).unwrap_or(0),
-                                modified,
-                                pc: None,
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        sort_entries(&mut entries, self.effective_sort(sort));
-        self.entries = entries;
-        self.cursor = if self.entries.is_empty() { None } else { Some(0) };
-        self.selected.clear();
-        self.anchor = self.cursor;
-        self.scroll_to_top();
+        let path = self.path().clone();
+        let inner = self.tabs[self.tab].archive_inner.clone();
+        let sort = self.effective_sort(sort).to_string();
+        let pw = if inner.is_some() { ARCHIVE_PW.lock().ok().and_then(|g| g.clone()) } else { None };
+        let (sender, rx) = mpsc::channel();
+        {
+            let (path, inner) = (path.clone(), inner.clone());
+            std::thread::spawn(move || {
+                let result = match &inner {
+                    Some(inner) => read_archive(&path, inner, pw.as_deref()),
+                    None => read_folder(&path, show_hidden),
+                };
+                let _ = sender.send(result);
+            });
+        }
+        match rx.recv_timeout(SYNC_BUDGET) {
+            Ok(result) => self.apply(result, Some(&sort), keep),
+            Err(RecvTimeoutError::Disconnected) => self.apply(Err(tx("폴더 읽기가 중단되었습니다").to_string()), None, keep),
+            Err(RecvTimeoutError::Timeout) => {
+                // 오래 걸린다. 다른 폴더로 왔으면 옛 목록을 지우고 "읽는 중"을 보이고,
+                // 새로 고침이면 지금 목록을 그대로 둔 채 결과를 기다린다.
+                if keep.is_none() {
+                    self.entries.clear();
+                    self.cursor = None;
+                    self.selected.clear();
+                    self.anchor = None;
+                    self.error = None;
+                    self.error_fresh = false;
+                    self.scroll_to_top();
+                }
+                self.loading = Some(Loading { rx, path, inner, sort, keep, again: None });
+            }
+        }
     }
-    /// 같은 폴더를 다시 읽는다. 고른 항목·커서·스크롤 위치를 지킨다.
-    pub(crate) fn refresh(&mut self, show_hidden: bool, sort: &str) {
-        let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
-        let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| (i, e.name.clone())));
-        let scroll = std::mem::replace(&mut self.scroll, UniformListScrollHandle::new());
-        self.reload(show_hidden, sort);
-        self.scroll = scroll;
-        self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
-        if let Some((old, name)) = cursor {
-            let last = self.entries.len().checked_sub(1);
-            self.cursor = self.entries.iter().position(|e| e.name == name).or(last.map(|l| old.min(l)));
-            self.anchor = self.cursor;
+    /// 읽은 결과를 목록에 붙인다. `sort`가 있으면 정렬한다(내 PC·공유 목록은 받은 순서 그대로).
+    fn apply(&mut self, result: ReadResult, sort: Option<&str>, keep: Option<Keep>) {
+        match result {
+            Ok(mut entries) => {
+                if let Some(sort) = sort {
+                    sort_entries(&mut entries, sort);
+                }
+                self.entries = entries;
+                self.error = None;
+                self.error_fresh = false;
+            }
+            Err(reason) => {
+                self.entries.clear();
+                // 같은 오류가 새로 고침마다 상태 줄을 덮지 않게, 바뀌었을 때만 알린다.
+                self.error_fresh = keep.is_none() || self.error.as_deref() != Some(reason.as_str());
+                self.error = Some(reason);
+            }
+        }
+        match keep {
+            Some(keep) => {
+                self.selected = (0..self.entries.len()).filter(|&i| keep.selected.contains(&self.entries[i].name)).collect();
+                if let Some((old, name)) = keep.cursor {
+                    let last = self.entries.len().checked_sub(1);
+                    self.cursor = self.entries.iter().position(|e| e.name == name).or(last.map(|l| old.min(l)));
+                } else if self.cursor.is_some_and(|c| c >= self.entries.len()) {
+                    self.cursor = self.entries.len().checked_sub(1);
+                }
+                self.anchor = self.cursor;
+            }
+            None => {
+                self.cursor = if self.entries.is_empty() { None } else { Some(0) };
+                self.selected.clear();
+                self.anchor = self.cursor;
+                self.scroll_to_top();
+            }
+        }
+        if let Some(name) = self.pending_select.take() {
+            self.select_name(&name);
+        }
+    }
+    /// 백그라운드 읽기가 끝났으면 붙인다. 화면을 다시 그려야 하면 true.
+    pub(crate) fn poll_loading(&mut self) -> bool {
+        let Some(loading) = &self.loading else { return false };
+        let result = match loading.rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err(tx("폴더 읽기가 중단되었습니다").to_string()),
+        };
+        let Some(loading) = self.loading.take() else { return false };
+        // 그사이 다른 곳으로 갔으면(채널을 버렸어야 하지만 혹시 몰라) 버린다.
+        if loading.path != *self.path() || loading.inner != self.tabs[self.tab].archive_inner {
+            return false;
+        }
+        self.generation += 1;
+        self.apply(result, Some(&loading.sort), loading.keep);
+        if let Some((show_hidden, sort)) = loading.again {
+            self.refresh(show_hidden, &sort);
+        }
+        true
+    }
+    /// 시험용: 백그라운드 읽기가 끝날 때까지 기다린다.
+    #[cfg(test)]
+    pub(crate) fn wait_for_load(&mut self) {
+        while self.loading.is_some() {
+            if !self.poll_loading() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    /// 이 이름의 항목을 하나만 고른다. 아직 읽는 중이면 끝난 뒤에 고른다.
+    pub(crate) fn select_name(&mut self, name: &str) {
+        if self.loading.is_some() {
+            self.pending_select = Some(name.to_string());
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|e| e.name == name) {
+            self.selected.clear();
+            self.selected.insert(pos);
+            self.cursor = Some(pos);
+            self.anchor = Some(pos);
+            self.reveal(pos);
         }
     }
     /// 내 PC가 맨 위다. 드라이브의 뿌리에서도 한 단계 위가 있다(내 PC).
@@ -510,6 +702,7 @@ mod tests {
         let mut panel = Panel::new(dir.clone());
         panel.show_parent = false;
         panel.reload(true, "name");
+        panel.wait_for_load();
         let names: Vec<String> = panel.entries.iter().map(|e| e.name.clone()).collect();
         assert_eq!(panel.parent_offset(), 0);
         for want in [".git", ".hidden", ".gitignore", "normal"] {
@@ -519,15 +712,57 @@ mod tests {
         // ".." 줄을 켜도 항목 자체는 같고 자리만 한 칸 밀린다.
         panel.show_parent = true;
         panel.reload(true, "name");
+        panel.wait_for_load();
         assert_eq!(panel.parent_offset(), 1);
         assert_eq!(panel.entries.len(), names.len());
 
         // 숨김 보기를 끄면 점 항목만 빠진다.
         panel.show_parent = false;
         panel.reload(false, "name");
+        panel.wait_for_load();
         let names: Vec<&str> = panel.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["normal"]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 못 읽는 폴더는 빈 폴더로 보이지 않고 까닭이 남아야 한다.
+    #[test]
+    fn unreadable_folder_reports_error_instead_of_empty() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-panel-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut panel = Panel::new(dir.clone());
+        panel.reload(false, "name");
+        panel.wait_for_load();
+        assert!(panel.entries.is_empty());
+        assert!(panel.error.is_some(), "없는 폴더인데 오류가 없음");
+        assert!(panel.error_fresh, "처음 난 오류는 상태 줄에 알려야 함");
+
+        // 폴더가 생기면 새로 고침이 오류를 지운다.
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        panel.refresh(false, "name");
+        panel.wait_for_load();
+        assert!(panel.error.is_none());
+        assert_eq!(panel.entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 이동 직후 고르려는 이름은 읽기가 끝난 뒤에도 골라진다.
+    #[test]
+    fn select_name_after_load() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-panel-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let mut panel = Panel::new(dir.clone());
+        panel.reload(false, "name");
+        panel.select_name("b.txt");
+        panel.wait_for_load();
+        let cursor = panel.cursor.and_then(|i| panel.entries.get(i)).map(|e| e.name.as_str());
+        assert_eq!(cursor, Some("b.txt"));
+        assert_eq!(panel.selected.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

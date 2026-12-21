@@ -20,6 +20,8 @@ pub const DOWN: &str = "\u{E70D}";
 pub const CLOSE: &str = "\u{E711}";
 pub const SEARCH: &str = "\u{E721}";
 pub const FOLDER: &str = "\u{E8B7}";
+pub const WARNING: &str = "\u{E7BA}";
+pub const SYNC: &str = "\u{E895}";
 pub const STAR: &str = "\u{E734}";
 /// 검색 줄 명령 단추 아이콘 (Segoe MDL2 Assets).
 pub const COPY: &str = "\u{E8C8}";

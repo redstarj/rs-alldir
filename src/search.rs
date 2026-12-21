@@ -23,9 +23,15 @@ pub struct Found {
     pub snippet: String,
 }
 
+/// 멈추라는 표시가 섰는지.
+fn stopped(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// roots 아래를 순회하며 이름·종류 조건에 맞는 항목을 모은다 (최대 limit).
 /// 이름 조건이 비어 있어도 종류만으로 찾는다 (둘 다 비면 아무것도 찾지 않는다).
-pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize) -> Vec<SearchHit> {
+/// `cancel`이 서면 그때까지 찾은 것만 돌려준다(새 검색·Esc·닫기).
+pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize, cancel: Option<&std::sync::atomic::AtomicBool>) -> Vec<SearchHit> {
     let q = crate::query::Query::new(query);
     if q.is_empty() && kinds == 0 {
         return Vec::new();
@@ -35,12 +41,16 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
     let mut stack: Vec<PathBuf> = roots.to_vec();
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
-        if hits.len() >= limit || visited > 300_000 {
+        if hits.len() >= limit || visited > 300_000 || stopped(cancel) {
             break;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for entry in rd.filter_map(|e| e.ok()) {
             visited += 1;
+            // 한 폴더에 수십만 개가 있어도 바로 멈추게, 몇백 개마다 살핀다.
+            if visited % 256 == 0 && stopped(cancel) {
+                break;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             let real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
@@ -136,13 +146,21 @@ fn snippet_of(text: &str, terms: &[String]) -> Option<String> {
 }
 
 /// 문서 내용 검색 진행 숫자. 백그라운드가 올리고 화면이 읽는다.
+/// 화면이 `cancel`을 부르면 백그라운드가 다음 파일 전에 멈춘다.
 #[derive(Default)]
 pub struct ContentProgress {
     pub done: std::sync::atomic::AtomicUsize,
     pub total: std::sync::atomic::AtomicUsize,
+    pub cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl ContentProgress {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn set_total(&self, total: usize) {
         self.done.store(0, std::sync::atomic::Ordering::SeqCst);
         self.total.store(total, std::sync::atomic::Ordering::SeqCst);
@@ -181,7 +199,7 @@ pub fn search_contents_in_progress(
     }
     let mut hits = Vec::new();
     for path in candidates.into_iter().take(5_000) {
-        if hits.len() >= limit {
+        if hits.len() >= limit || progress.is_some_and(|p| p.is_cancelled()) {
             break;
         }
         let text = content_text(&path);
@@ -216,7 +234,7 @@ pub fn search_contents_walk_progress(
     let mut stack: Vec<PathBuf> = roots.to_vec();
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
-        if candidates.len() >= 5_000 || visited > 300_000 {
+        if candidates.len() >= 5_000 || visited > 300_000 || progress.is_some_and(|p| p.is_cancelled()) {
             break;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -236,6 +254,24 @@ pub fn search_contents_walk_progress(
 #[cfg(test)]
 mod content_tests {
     use super::*;
+
+    /// 멈춤 표시가 서 있으면 순회를 바로 그만둔다.
+    #[test]
+    fn walk_stops_when_cancelled() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-walk-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("target.txt"), b"x").unwrap();
+        let go = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(search_walk_kinds(&[dir.clone()], "target", 0, 10, Some(&go)).len(), 1);
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(search_walk_kinds(&[dir.clone()], "target", 0, 10, Some(&stop)).is_empty());
+        let progress = ContentProgress::default();
+        progress.cancel();
+        std::fs::write(dir.join("note.txt"), "예산안").unwrap();
+        assert!(search_contents_walk_progress(&[dir.clone()], "예산안", 10, Some(&progress)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn content_search_finds_words_inside_documents_and_text() {
@@ -273,7 +309,7 @@ mod content_tests {
         std::fs::write(dir.join("작은 보고서.bin"), b"x").unwrap();
         std::fs::write(dir.join("계약.bin"), b"x").unwrap();
         let names = |q: &str| {
-            let mut found: Vec<String> = search_walk_kinds(&[dir.clone()], q, 0, 10)
+            let mut found: Vec<String> = search_walk_kinds(&[dir.clone()], q, 0, 10, None)
                 .iter()
                 .map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned())
                 .collect();
