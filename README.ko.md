@@ -77,6 +77,20 @@ cargo +nightly build --release
 
 Rust nightly와 Visual Studio C++ 빌드 도구가 필요합니다(GPUI가 nightly를 요구합니다).
 
+- **릴리스 파일**은 직접 만들 필요가 없습니다. `v0.21.35` 같은 태그를 올리면 GitHub Actions의
+  Windows 러너가 nightly로 빌드해 일반판·포터블판 zip과 SHA-256 값을 릴리스에 올립니다
+  ([`.github/workflows/release.yml`](.github/workflows/release.yml)). 태그 없이 수동 실행하면 zip을 아티팩트로만 남깁니다.
+- **Visual Studio 없이 확인만** 하려면 GNU 툴체인으로 Windows 대상 검사를 돌릴 수 있습니다.
+  리눅스·WSL에서는 MinGW(`gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`)를 설치한 뒤:
+
+  ```sh
+  rustup +nightly target add x86_64-pc-windows-gnu
+  cargo +nightly clippy --target x86_64-pc-windows-gnu --locked
+  cargo +nightly test --locked   # 윈도우 경로·API를 쓰는 테스트는 윈도우에서만 돕니다
+  ```
+
+  이렇게 만든 실행 파일은 배포용이 아닙니다. 배포판은 위 Actions가 만든 MSVC 빌드입니다.
+
 ## 버전 기록
 
 [CHANGELOG.md](CHANGELOG.md)

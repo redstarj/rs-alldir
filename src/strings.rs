@@ -837,6 +837,10 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("패널 수에 맞춰 자동으로 나눕니다", "Panels are arranged automatically for the panel count", "パネル数に合わせて自動で分けます", "根据面板数自动排列"),
     ("패널 크기 초기화", "Reset panel sizes", "パネルサイズをリセット", "重置面板大小"),
     ("패널 경계를 끌어 크기를 바꿉니다", "Drag a panel boundary to resize", "パネルの境界をドラッグしてサイズを変更します", "拖动面板边界可调整大小"),
+    // 0.21.35: 업데이트 파일 SHA-256 대조
+    ("릴리스의 SHA-256 값을 받지 못해 설치하지 않았습니다", "Did not install: could not get the release's SHA-256 values", "リリースの SHA-256 値を取得できなかったためインストールしませんでした", "无法获取发布的 SHA-256 值，未安装"),
+    ("릴리스에 이 파일의 SHA-256 값이 없어 설치하지 않았습니다", "Did not install: the release lists no SHA-256 value for this file", "リリースにこのファイルの SHA-256 値がないためインストールしませんでした", "发布中没有此文件的 SHA-256 值，未安装"),
+    ("내려받은 파일의 SHA-256이 릴리스에 적힌 값과 달라 설치하지 않았습니다", "Did not install: the downloaded file's SHA-256 does not match the release", "ダウンロードしたファイルの SHA-256 がリリースの値と一致しないためインストールしませんでした", "下载文件的 SHA-256 与发布中的值不符，未安装"),
     // 0.21.35: 필터·패턴 선택·이동/탭 메뉴·도움말
     ("{added}개를 더 골랐습니다 ({pattern})", "Added {added} to the selection ({pattern})", "{added} 件を選択に追加しました ({pattern})", "已向选择添加 {added} 项 ({pattern})"),
     ("{}개 선택", "{} selected", "{} 件選択", "已选择 {} 项"),

@@ -773,6 +773,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn a_reread_folder_adds_and_drops_entries_and_reports_new_folders() {
         let p = |t: &str| PathBuf::from(t);
         let listed = |name: &str, is_dir: bool| Listed { name: name.into(), is_dir, meta: (1, 2, 0) };
@@ -795,6 +796,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn the_reread_uses_the_same_rules_as_the_full_scan() {
         let scope = Scope { home: r"C:\Users\Me".into(), drives: vec![r"C:\".into()], rules: vec!["secret".into()], all_readable: false };
         let wants = |t: &str, dir| scope.wants(Path::new(t), dir);
@@ -809,6 +811,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn a_folder_behind_an_unlistable_one_is_out_of_reach() {
         let root = Path::new(r"C:\");
         let listable = |dir: &Path| dir != Path::new(r"C:\apps");

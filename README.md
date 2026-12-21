@@ -81,6 +81,20 @@ cargo +nightly build --release
 
 Rust nightly and the Visual Studio C++ Build Tools are required (GPUI needs nightly).
 
+- **Release files** don't need to be built by hand. Pushing a tag such as `v0.21.35` makes the
+  GitHub Actions Windows runner build with nightly and publish the regular and portable zips with
+  their SHA-256 values ([`.github/workflows/release.yml`](.github/workflows/release.yml)). A manual run without a tag only keeps the zips as artifacts.
+- **To check without Visual Studio**, run the Windows-target checks with the GNU toolchain.
+  On Linux or WSL, install MinGW (`gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`), then:
+
+  ```sh
+  rustup +nightly target add x86_64-pc-windows-gnu
+  cargo +nightly clippy --target x86_64-pc-windows-gnu --locked
+  cargo +nightly test --locked   # tests that use Windows paths or APIs run only on Windows
+  ```
+
+  Binaries built this way are not the release build; releases are the MSVC builds made by Actions.
+
 ## Version history
 
 [CHANGELOG.en.md](CHANGELOG.en.md)

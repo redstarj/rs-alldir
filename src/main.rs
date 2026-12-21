@@ -77,7 +77,7 @@ use theme::Theme;
 use ui_panel::quick_places;
 pub(crate) use panel::{name_key, sort_mark, toggled_sort, NameKey, Panel, Tab};
 #[cfg(test)]
-pub(crate) use panel::{natural_cmp, nearest_in_next_row, sort_entries, zip_stem, Entry};
+pub(crate) use panel::{natural_cmp, nearest_in_next_row, sort_entries, Entry};
 pub(crate) use format::{fmt_date, fmt_size, input_line, side_text, tab_label, ui_font};
 #[cfg(test)]
 pub(crate) use format::fmt_local;
@@ -3979,11 +3979,14 @@ fn set_autostart(on: bool) {
 
 #[cfg(test)]
 mod sort_tests {
-    use super::{nearest_in_next_row, zip_stem};
+    use super::nearest_in_next_row;
+    #[cfg(windows)]
+    use crate::panel::zip_stem;
     // `use super::*`는 gpui의 `test` 매크로까지 들여온다.
     use super::{sort_entries, sort_mark, toggled_sort, Entry};
 
     #[test]
+    #[cfg(windows)] // 윈도우 경로·API를 쓴다
     fn a_new_zip_is_named_after_the_one_item_or_the_folder() {
         let folder = std::path::Path::new(r"C:\work\resale-radar");
         assert_eq!(zip_stem(None, folder), "resale-radar");

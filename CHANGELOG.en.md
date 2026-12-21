@@ -20,6 +20,7 @@ New
 - A long Find (Ctrl+F) can be stopped with Esc or the Stop search button. Results found so far stay, and a second Esc closes Find
 
 Changed
+- Before installing an update, the downloaded file's SHA-256 is checked against the value listed in the release. If the value can't be fetched or doesn't match, the update is not installed and the reason is shown
 - The menus are reorganized. New Go (Back, Forward, Up, Enter address, Favorites, Recent folders) and Tabs menus; Undo moved to Edit, Properties and Open with to File, and Rebuild the NTFS index to Tools. Duplicate tool entries are merged into one Tools menu, and Help now has Shortcut guide, Check for updates, Changelog and About
 - Shortcuts that were fixed in code and missing from Settings (Ctrl+N new folder, Ctrl+1–4 panel count, Ctrl+= / Ctrl+- / Ctrl+0 preview zoom, Alt+← / Alt+→ / Alt+↑, Alt+Enter properties) are now defaults in Settings > Shortcuts. The default keys work as before and can now be changed or cleared; after a change the old key no longer does that action
 - Ctrl+Shift+T used to open a new tab; it now reopens the last closed tab. Ctrl+T still opens a new tab

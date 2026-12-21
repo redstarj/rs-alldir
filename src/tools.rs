@@ -365,7 +365,7 @@ fn walk_files_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> Opt
     Some(out)
 }
 
-fn hash_file(path: &Path) -> Option<[u8; 32]> {
+pub(crate) fn hash_file(path: &Path) -> Option<[u8; 32]> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
