@@ -2,6 +2,20 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.36 (2026-12-21)
+
+### English
+
+Fixed
+- Junction and symbolic-link folders were treated as files and opened in Windows Explorer. They now open as folders inside the app
+- Archive passwords were remembered as one shared password and reused for other archives. Each archive now keeps its own password
+- Opening a file inside an archive extracted it on the UI thread and left temp folders behind forever. It now runs in the background, uses a fresh temp folder each time, and deletes temp folders older than a day
+- Find results stopped at 300 (everywhere) or 500 (this folder) with no sign they were cut off. The result line now says only the first ones are shown
+- Folder watching re-read the whole folder on every change, so a busy download folder was read constantly. Changes are now gathered for 0.4 seconds and read once
+- exe, lnk, ico, msi and url files all showed the same generic icon. They now show their own icon
+- The session file was written directly, so a sudden exit could leave it half-written. It is now written to a temp file and swapped in
+- COM0 and LPT0 were missing from the reserved-name check
+
 ## 0.21.35 (2026-12-21)
 
 ### English

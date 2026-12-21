@@ -169,7 +169,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     }
     // Windows 예약 이름은 확장명이 붙어도 장치가 된다 (CON, CON.txt, COM1 ...).
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9") {
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9") {
         return Err(crate::lang::tx("Windows 예약 이름은 쓸 수 없습니다.").into());
     }
     Ok(())
@@ -382,7 +382,7 @@ mod audit_tests {
 
     #[test]
     fn reserved_windows_names_are_refused() {
-        for bad in ["CON", "con.txt", "COM1", "lpt9.log", "NUL"] {
+        for bad in ["CON", "con.txt", "COM0", "COM1", "LPT0", "lpt9.log", "NUL"] {
             assert!(validate_name(bad).is_err(), "{bad}");
         }
         for good in ["console.txt", "com10.txt", "a.txt"] {

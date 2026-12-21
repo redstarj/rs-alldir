@@ -1,7 +1,7 @@
 //! 패널 데이터(Entry·Tab·Panel)와 정렬. main.rs에서 분리했다.
 
 use crate::lang::tx;
-use crate::{archive, mypc, network, ARCHIVE_PW};
+use crate::{archive, mypc, network};
 use gpui::{ScrollStrategy, UniformListScrollHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -178,10 +178,12 @@ fn read_folder(path: &std::path::Path, show_hidden: bool) -> ReadResult {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            // DirEntry::metadata는 링크를 따라가지 않아 정션·심볼릭 링크 폴더가 파일로 잡힌다.
+            let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false) || e.path().is_dir();
             Some(Entry {
                 name,
-                is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-                size: md.map(|m| m.len()).unwrap_or(0),
+                is_dir,
+                size: if is_dir { 0 } else { md.map(|m| m.len()).unwrap_or(0) },
                 modified,
                 pc: None,
             })
@@ -497,7 +499,7 @@ impl Panel {
         let path = self.path().clone();
         let inner = self.tabs[self.tab].archive_inner.clone();
         let sort = self.effective_sort(sort).to_string();
-        let pw = if inner.is_some() { ARCHIVE_PW.lock().ok().and_then(|g| g.clone()) } else { None };
+        let pw = if inner.is_some() { crate::archive_password(&path) } else { None };
         let (sender, rx) = mpsc::channel();
         {
             let (path, inner) = (path.clone(), inner.clone());

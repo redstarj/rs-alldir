@@ -783,7 +783,7 @@ impl Render for App {
                                 .spawn(async move {
                                     if let Some(inner) = inner {
                                         let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
-                                        match archive::read_pw(&base, &inner_path, 8 * 1024 * 1024, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref()) {
+                                        match archive::read_pw(&base, &inner_path, 8 * 1024 * 1024, crate::archive_password(&base).as_deref()) {
                                             Ok(bytes) => preview::from_bytes(&name, &bytes),
                                             Err(err) => preview::Preview::None(err),
                                         }

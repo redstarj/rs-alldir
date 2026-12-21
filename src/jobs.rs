@@ -15,17 +15,17 @@ pub struct JobDone {
 }
 
 impl JobDone {
-    fn status(status: impl Into<String>) -> Self {
+    pub(crate) fn status(status: impl Into<String>) -> Self {
         JobDone { status: status.into(), undo: None, ok: true }
     }
 
-    fn failed(status: impl Into<String>) -> Self {
+    pub(crate) fn failed(status: impl Into<String>) -> Self {
         JobDone { status: status.into(), undo: None, ok: false }
     }
 }
 
-fn password() -> Option<String> {
-    ARCHIVE_PW.lock().ok().and_then(|g| g.clone())
+fn password(path: &Path) -> Option<String> {
+    crate::archive_password(path)
 }
 
 /// Windows 파일 작업을 돌리고, 되돌릴 수 있는 것만 기록한다.
@@ -264,21 +264,18 @@ impl App {
             self.status = crate::lang::tx("압축 파일을 선택하세요").into();
             return;
         }
-        let pw = password();
-        if pw.is_none() {
-            if let Some(locked) = archives.iter().find(|p| archive::needs_password(p)) {
-                self.pending_archive = Some(locked.clone());
-                self.input.clear();
-                self.input_mode = InputMode::Password;
-                self.status = crate::lang::tx("암호를 넣은 뒤 압축 풀기를 다시 하세요").into();
-                return;
-            }
+        if let Some(locked) = archives.iter().find(|p| password(p).is_none() && archive::needs_password(p)) {
+            self.pending_archive = Some(locked.clone());
+            self.input.clear();
+            self.input_mode = InputMode::Password;
+            self.status = crate::lang::tx("암호를 넣은 뒤 압축 풀기를 다시 하세요").into();
+            return;
         }
         self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
             let mut done = 0;
             let mut error = None;
             for path in &archives {
-                match extract_one(path, &dest, flat, pw.as_deref()) {
+                match extract_one(path, &dest, flat, password(path).as_deref()) {
                     Ok(()) => done += 1,
                     Err(e) => error = error.or(Some(e)),
                 }
@@ -300,7 +297,7 @@ impl App {
         let zip = self.panels[a].path().clone();
         let inner = self.panels[a].archive_inner().unwrap_or("").to_string();
         let names = self.panels[a].selected_names();
-        let pw = password();
+        let pw = password(&zip);
         self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
             let mut done = 0;
             let mut error = None;

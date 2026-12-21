@@ -8,6 +8,9 @@ pub struct Watch {
     watcher: RecommendedWatcher,
     events: Receiver<notify::Result<notify::Event>>,
     watched: HashSet<PathBuf>,
+    /// 모아 둔 변경. 다운로드처럼 계속 바뀌는 폴더를 매번 다시 읽지 않게 잠깐 모은다.
+    pending: HashSet<PathBuf>,
+    last_event: Option<std::time::Instant>,
 }
 
 impl Watch {
@@ -17,7 +20,7 @@ impl Watch {
             let _ = tx.send(event);
         })
         .ok()?;
-        Some(Watch { watcher, events, watched: HashSet::new() })
+        Some(Watch { watcher, events, watched: HashSet::new(), pending: HashSet::new(), last_event: None })
     }
 
     /// 지켜볼 폴더를 맞추고, 지난 호출 뒤로 안의 내용이 바뀐 폴더를 돌려준다.
@@ -30,7 +33,6 @@ impl Watch {
             let _ = self.watcher.watch(new, RecursiveMode::NonRecursive);
         }
         self.watched = wanted;
-        let mut changed = HashSet::new();
         for event in self.events.try_iter().flatten() {
             if event.kind.is_access() {
                 continue;
@@ -38,11 +40,17 @@ impl Watch {
             for path in event.paths {
                 if let Some(parent) = path.parent() {
                     if self.watched.contains(parent) {
-                        changed.insert(parent.to_path_buf());
+                        self.pending.insert(parent.to_path_buf());
+                        self.last_event = Some(std::time::Instant::now());
                     }
                 }
             }
         }
-        changed
+        // 마지막 변경 뒤 0.4초 조용해지면 한 번만 다시 읽는다.
+        if self.last_event.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(400)) {
+            self.last_event = None;
+            return std::mem::take(&mut self.pending);
+        }
+        HashSet::new()
     }
 }

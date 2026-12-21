@@ -82,7 +82,13 @@ pub(crate) use format::{fmt_date, fmt_size, input_line, side_text, tab_label, ui
 #[cfg(test)]
 pub(crate) use format::fmt_local;
 
-static ARCHIVE_PW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// 압축 파일마다 따로 기억하는 암호. 다른 압축 파일에 같은 암호를 쓰지 않는다.
+static ARCHIVE_PW: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn archive_password(path: &std::path::Path) -> Option<String> {
+    ARCHIVE_PW.lock().ok().and_then(|g| g.get(path).cloned())
+}
 
 /// `img(path)`로 넣은 그림을 gpui 자산 캐시에서 뺀다. 안 빼면 본 그림이 계속 쌓인다.
 pub(crate) fn release_image(cx: &mut gpui::App, path: &std::path::Path) {
@@ -552,7 +558,6 @@ struct App {
     shell: Option<shell::Shell>,
     hotkeys: Option<hotkey::Hotkeys>,
     thumbs: thumbs::ThumbCache,
-    archive_pw: Option<String>,
     pending_archive: Option<PathBuf>,
     capture_shortcut: Option<keymap::Action>,
     /// 닫은 탭(최근 것이 뒤). Ctrl+Shift+T로 다시 연다.
@@ -712,7 +717,9 @@ impl App {
         let text = session::encode(&panels);
         if text != self.session_saved {
             let file = settings::settings_path().with_file_name(session::FILE_NAME);
-            if std::fs::write(file, &text).is_ok() {
+            // 임시 파일에 쓰고 바꿔치기해 중간에 꺼져도 반쪽 파일이 남지 않는다.
+            let tmp = file.with_extension("txt.tmp");
+            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &file).is_ok() {
                 self.session_saved = text;
             }
         }
@@ -769,17 +776,33 @@ impl App {
                 } else {
                     format!("{inner}/{}", entry.name)
                 };
-                let tmp = std::env::temp_dir().join("rs-alldir-gpui-open");
-                let _ = std::fs::create_dir_all(&tmp);
-                match archive::extract_to_pw(&zip, &inner_path, &tmp, ARCHIVE_PW.lock().ok().and_then(|g| g.clone()).as_deref()) {
-                    Ok(out) => {
-                        self.status = match fs_ops::open_path(&out) {
-                            Ok(()) => tf!("{} 열기 (임시 폴더)", entry.name),
-                            Err(e) => e,
-                        };
+                // 큰 파일이면 화면이 멈추지 않게 백그라운드에서 풀어 연다.
+                // 임시 폴더는 열 때마다 따로 만들고, 하루 지난 옛 임시 폴더는 지운다.
+                let name = entry.name.clone();
+                let pw = archive_password(&zip);
+                self.run_job(tx("압축 안 파일 여는 중…"), move || {
+                    let base = std::env::temp_dir();
+                    if let Ok(rd) = std::fs::read_dir(&base) {
+                        for e in rd.flatten() {
+                            let n = e.file_name().to_string_lossy().into_owned();
+                            let old = e.metadata().and_then(|m| m.modified()).ok()
+                                .and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 24 * 3600);
+                            if old && (n == "rs-alldir-gpui-open" || n.starts_with("rs-alldir-gpui-open-")) {
+                                let _ = std::fs::remove_dir_all(e.path());
+                            }
+                        }
                     }
-                    Err(e) => self.status = tf!("열기 실패: {e}"; e),
-                }
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                    let tmp = base.join(format!("rs-alldir-gpui-open-{}-{stamp}", std::process::id()));
+                    let _ = std::fs::create_dir_all(&tmp);
+                    match archive::extract_to_pw(&zip, &inner_path, &tmp, pw.as_deref()) {
+                        Ok(out) => match fs_ops::open_path(&out) {
+                            Ok(()) => jobs::JobDone::status(tf!("{} 열기 (임시 폴더)", name)),
+                            Err(e) => jobs::JobDone::failed(e),
+                        },
+                        Err(e) => jobs::JobDone::failed(tf!("열기 실패: {e}"; e)),
+                    }
+                });
             }
             return;
         }
@@ -791,7 +814,7 @@ impl App {
             self.panels[panel].go(path, None, h, &s);
             self.status = tf!("{} 로 이동", self.panels[panel].display_path());
         } else if archive::is_archive(&path) {
-            if archive::needs_password(&path) && self.archive_pw.is_none() {
+            if archive::needs_password(&path) && archive_password(&path).is_none() {
                 self.pending_archive = Some(path);
                 self.input.clear();
                 self.input_mode = InputMode::Password;
@@ -2176,8 +2199,7 @@ impl App {
                 if let Some(path) = self.pending_archive.take() {
                     match archive::list_pw(&path, "", Some(&text)) {
                         Ok(_) => {
-                            self.archive_pw = Some(text.clone());
-                            if let Ok(mut g) = ARCHIVE_PW.lock() { *g = Some(text); }
+                            if let Ok(mut g) = ARCHIVE_PW.lock() { g.insert(path.clone(), text); }
                             let (h, s) = (self.show_hidden(), self.sort());
                             self.panels[a].go(path, Some(String::new()), h, &s);
                             self.status = tx("압축 파일 열기").into();
@@ -3287,7 +3309,7 @@ impl App {
                                 cx.notify();
                             }),
                         )
-                        .child(div().flex_none().w(px(18.)).child(ui_panel::icon(winicons::Kind::of(&name, hit.is_dir), 16.)))
+                        .child(div().flex_none().w(px(18.)).child(ui_panel::icon(winicons::Kind::of_path(&hit.path, hit.is_dir), 16.)))
                         .child(
                             div()
                                 .flex_1()
@@ -3420,6 +3442,8 @@ impl App {
             tf!("검색을 멈췄습니다 · 그때까지 {}개", self.search_hits.len())
         } else if self.search_hits.is_empty() {
             tx("결과 없음").to_string()
+        } else if self.search_hits.len() >= if self.search_all { 300 } else { 500 } {
+            tf!("{}개까지만 표시합니다 · 검색어를 좁혀 보세요", self.search_hits.len())
         } else {
             tf!("{}개", self.search_hits.len())
         };
@@ -3888,7 +3912,6 @@ fn main() {
                         }),
                         hotkeys: None,
                         thumbs: thumbs::ThumbCache::default(),
-                        archive_pw: None,
                         pending_archive: None,
                         capture_shortcut: None,
                         closed_tabs: Vec::new(),

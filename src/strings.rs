@@ -423,6 +423,8 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("압축 파일을 선택하세요", "Select an archive", "書庫を選んでください", "请选择压缩包"),
     ("암호를 넣은 뒤 압축 풀기를 다시 하세요", "Enter the password, then extract again", "パスワードを入力してからもう一度展開してください", "输入密码后请重新解压"),
     ("압축 푸는 중…", "Extracting…", "展開中…", "正在解压…"),
+    ("압축 안 파일 여는 중…", "Opening file in archive…", "圧縮内のファイルを開いています…", "正在打开压缩包内的文件…"),
+    ("{}개까지만 표시합니다 · 검색어를 좁혀 보세요", "Showing only the first {} · narrow your search", "{}件まで表示します・検索語を絞ってください", "仅显示前 {} 项 · 请缩小搜索范围"),
     ("{done}개 압축 풀기 완료 · 오류: {e}", "Extracted {done} · error: {e}", "{done} 件展開 · エラー: {e}", "已解压 {done} 项 · 错误: {e}"),
     ("{done}개 압축 풀기 완료", "Extracted {done}", "{done} 件展開しました", "已解压 {done} 项"),
     ("압축하는 중…", "Compressing…", "圧縮中…", "正在压缩…"),

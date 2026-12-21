@@ -2,6 +2,32 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.36 (2026-12-21)
+
+### English
+
+Fixed
+- Junction and symbolic-link folders were treated as files and opened in Windows Explorer. They now open as folders inside the app
+- Archive passwords were remembered as one shared password and reused for other archives. Each archive now keeps its own password
+- Opening a file inside an archive extracted it on the UI thread and left temp folders behind forever. It now runs in the background, uses a fresh temp folder each time, and deletes temp folders older than a day
+- Find results stopped at 300 (everywhere) or 500 (this folder) with no sign they were cut off. The result line now says only the first ones are shown
+- Folder watching re-read the whole folder on every change, so a busy download folder was read constantly. Changes are now gathered for 0.4 seconds and read once
+- exe, lnk, ico, msi and url files all showed the same generic icon. They now show their own icon
+- The session file was written directly, so a sudden exit could leave it half-written. It is now written to a temp file and swapped in
+- COM0 and LPT0 were missing from the reserved-name check
+
+### 한국어
+
+고친 것
+- 정션·심볼릭 링크 폴더가 파일로 잡혀 윈도우 탐색기가 따로 열렸습니다. 이제 앱 안에서 폴더로 열립니다
+- 압축 암호를 하나만 기억해 다른 압축 파일에도 같은 암호를 썼습니다. 이제 압축 파일마다 따로 기억합니다
+- 압축 안 파일을 열 때 화면이 멈출 수 있었고 임시 폴더가 계속 쌓였습니다. 이제 따로 풀어 열고, 하루 지난 임시 폴더는 지웁니다
+- 찾기 결과가 300개(전체)·500개(이 폴더)에서 잘려도 표시가 없었습니다. 이제 처음 것만 보여 준다고 알립니다
+- 폴더 감시가 바뀔 때마다 폴더 전체를 다시 읽어 다운로드 폴더를 열어 두면 계속 읽었습니다. 이제 0.4초 모아 한 번만 읽습니다
+- exe·lnk·ico·msi·url이 모두 같은 아이콘으로 나왔습니다. 이제 각 파일의 아이콘이 나옵니다
+- 세션 파일을 바로 써서 갑자기 꺼지면 반쪽이 남을 수 있었습니다. 이제 임시 파일에 쓰고 바꿔치기합니다
+- 예약 이름 검사에 COM0·LPT0이 빠져 있었습니다
+
 ## 0.21.35 (2026-12-21)
 
 ### English

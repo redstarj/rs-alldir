@@ -50,6 +50,16 @@ impl Kind {
         }
         Kind::File(name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default())
     }
+
+    /// exe·lnk·ico는 확장자 공통 아이콘이 아니라 그 파일 자체의 아이콘을 쓴다.
+    pub fn of_path(path: &std::path::Path, is_dir: bool) -> Kind {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+        if !is_dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "msi" | "url") {
+            return Kind::Path(path.to_string_lossy().into_owned());
+        }
+        Kind::of(&name, is_dir)
+    }
 }
 
 thread_local! {

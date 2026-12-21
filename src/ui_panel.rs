@@ -1370,6 +1370,8 @@ impl App {
             let icon_kind = if let Some(item) = &pc {
                 // 알려진 폴더와 드라이브는 탐색기와 같은 그 자리의 아이콘. 네트워크는 묻다가 멈출 수 있어 기본 아이콘.
                 if item.group == 2 { winicons::Kind::Stock(9) } else { winicons::Kind::Path(entry.name.clone()) }
+            } else if self.panels[idx].archive_inner().is_none() {
+                winicons::Kind::of_path(&full, entry.is_dir)
             } else {
                 winicons::Kind::of(&entry.name, entry.is_dir)
             };

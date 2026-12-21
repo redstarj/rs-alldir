@@ -570,7 +570,7 @@ impl SearchView {
                             this.open_selected(cx);
                         }
                     }))
-                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(crate::ui_panel::icon(crate::winicons::Kind::of(&name, found.is_dir), 16.)).child(name))
+                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(crate::ui_panel::icon(crate::winicons::Kind::of_path(&found.path, found.is_dir), 16.)).child(name))
                     .child(cell(None).child(parent))
                     .child(cell(Some(90.)).flex().justify_end().child(size))
                     .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
