@@ -27,6 +27,18 @@ pub fn read() -> Result<Option<Files>, String> {
     real::read()
 }
 
+/// 시스템 클립보드에 파일이 들어 있는지. 열지 않고 형식만 보므로
+/// 메뉴·단추를 그릴 때마다 불러도 가볍다.
+#[cfg(windows)]
+pub fn has_files() -> bool {
+    real::has_files()
+}
+
+#[cfg(not(windows))]
+pub fn has_files() -> bool {
+    false
+}
+
 /// 시스템 클립보드를 비운다. 잘라내기 붙여넣기가 끝난 뒤에 쓴다.
 #[cfg(windows)]
 pub fn clear() -> Result<(), String> {
@@ -213,6 +225,11 @@ mod real {
                 })
                 .collect()
         }
+    }
+
+    pub fn has_files() -> bool {
+        // SAFETY: 형식이 있는지만 본다. 클립보드를 열지 않는다.
+        unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok()
     }
 
     pub fn read() -> Result<Option<Files>, String> {

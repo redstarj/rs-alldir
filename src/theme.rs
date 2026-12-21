@@ -22,6 +22,8 @@ pub struct Theme {
     pub button_bg: Rgba,
     pub folder: Rgba,
     pub danger: Rgba,
+    /// 상태 줄 완료 문구. 오류(danger)와 색·아이콘 모두 다르게 둔다.
+    pub success: Rgba,
     /// 비활성 단추 글자. 테두리색과 따로 둬서 배경 위에서도 읽힌다.
     pub disabled: Rgba,
 }
@@ -93,6 +95,7 @@ impl Theme {
             button_bg: rgb(0x2d2e35),
             folder: rgb(0xf0be5a),
             danger: rgb(0xff7878),
+            success: rgb(0x7ee2a0),
             disabled: rgb(0x9a9daa),
         }
     }
@@ -116,6 +119,7 @@ impl Theme {
             button_bg: rgb(0xe7e9ed),
             folder: rgb(0xaa6e0a),
             danger: rgb(0xb41e28),
+            success: rgb(0x146c2e),
             disabled: rgb(0x6f737e),
         }
     }
@@ -160,6 +164,7 @@ impl Theme {
                 "menu_bg" => theme.menu_bg = color,
                 "input_bg" => theme.input_bg = color,
                 "danger" => theme.danger = color,
+                "success" => theme.success = color,
                 "disabled" => theme.disabled = color,
                 _ => {}
             }
@@ -290,7 +295,8 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("반대 패널로 이동 (F6)", "move_other"),
         ]),
         "submenu_windows" => Some(&[
-            ("연결 프로그램", "open_with"),
+            ("터미널 열기", "terminal"),
+    ("연결 프로그램", "open_with"),
             ("속성", "properties"),
             ("", ""),
             ("Windows 메뉴 더 보기", "shell_menu"),
@@ -355,6 +361,7 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("일괄 이름 변경", "batch_rename"),
     ("되돌리기", "undo"),
     ("삭제 (Delete)", "delete"),
+    ("터미널 열기", "terminal"),
     ("연결 프로그램", "open_with"),
     ("속성", "properties"),
     ("Windows 메뉴 더 보기", "shell_menu"),
@@ -363,7 +370,7 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
 /// 추천 간소 구성: 자주 쓰는 것만, 자체 기능과 Windows 기능을 함께. "-"는 구분선.
 pub const SIMPLE_LAYOUT: &[&str] = &[
     "open", "edit", "-", "copy", "cut", "paste", "-", "rename", "delete", "-", "zip_create", "archive_create_7z", "archive_create_tar", "zip_create_named", "zip_extract", "-", "copy_path", "fav_add", "-",
-    "shell_verb_link", "shell_verb_print", "shell_verb_runas", "properties", "shell_menu",
+    "shell_verb_link", "shell_verb_print", "shell_verb_runas", "terminal", "properties", "shell_menu",
 ];
 
 /// 커스텀 메뉴에서만 넣을 수 있는 항목: Windows 셸 기능과 자주 쓰는 명령.
@@ -375,7 +382,6 @@ pub const EXTRA_ITEMS: &[(&str, &str)] = &[
     ("시작 화면에 고정", "shell_verb_pintostartscreen"),
     ("탑재 (ISO·디스크 이미지)", "shell_verb_mount"),
     ("새 텍스트 파일", "new_text"),
-    ("터미널 열기", "terminal"),
     ("새로 고침", "refresh"),
     ("모두 선택 (Ctrl+A)", "select_all"),
 ];
@@ -473,6 +479,8 @@ mod tests {
                 assert!(contrast(theme.muted, bg) >= 4.5, "{} muted", theme.name);
                 assert!(contrast(theme.accent, bg) >= 4.5, "{} accent", theme.name);
                 assert!(contrast(theme.disabled, bg) >= 3.0, "{} disabled", theme.name);
+                assert!(contrast(theme.danger, bg) >= 4.5, "{} danger", theme.name);
+                assert!(contrast(theme.success, bg) >= 4.5, "{} success", theme.name);
             }
             assert!(contrast(theme.selected_text, theme.selected_bg) >= 4.5, "{} selected", theme.name);
         }

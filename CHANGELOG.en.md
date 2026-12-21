@@ -2,6 +2,27 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.28 (2026-12-21)
+
+New
+- Command buttons in the empty space of the search row: Copy, Paste, Rename, Delete and Compress with icon and label. They dim when nothing is selected or there is nothing to paste, and hovering shows the reason and the shortcut
+
+Changed
+- Menus now show the current value with a ✓ in a fixed-width slot and bold text (hidden files, sync navigation, preview, view mode, sorting, panel count, theme, and more), so labels never shift
+- Menu actions that cannot run right now are dimmed, do not respond to clicks, and explain why on hover
+- Menu shortcut labels follow the actual keymap. Fixed labels baked into menu text drifting from the real key (New folder said Ctrl+N); changing a shortcut now shows up immediately in menus, the settings preview and button tooltips
+- The search box no longer looks like a text field. It is a button naming its scope (this folder / everywhere) with its shortcut; clicking opens the search window, and typing still jumps to a name
+- The status line separates errors (red ⚠), completions (green ✓) and information (ⓘ). Errors stay at least 6 seconds instead of being overwritten at once, and overwritten messages remain under Recent messages when hovering the status line
+
+## 0.21.27 (2026-12-21)
+
+Fixed
+- The "Custom" split button in the archive dialog no longer sticks out of the window; the split-size buttons wrap onto two lines
+
+Changed
+- Open terminal now appears in file and folder right-click menus too, not only on empty space. It is also in the Recommended (simple) layout; custom layouts can drag it in from Hidden items
+- Settings → Shortcut menu is now preview-centered. The left item list is gone; the menu (left) and Hidden items (right) sit side by side for drag in/out, and hidden items also have a + button. Default / Recommended (simple) / Custom 1-3 selection is unchanged, and submenu groups are handled with Add here / Rename / Ungroup buttons on the group row or by dropping items onto it. Both lists scroll with the wheel
+
 ## 0.21.26 (2026-12-21)
 
 New

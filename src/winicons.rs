@@ -21,6 +21,12 @@ pub const CLOSE: &str = "\u{E711}";
 pub const SEARCH: &str = "\u{E721}";
 pub const FOLDER: &str = "\u{E8B7}";
 pub const STAR: &str = "\u{E734}";
+/// 검색 줄 명령 단추 아이콘 (Segoe MDL2 Assets).
+pub const COPY: &str = "\u{E8C8}";
+pub const PASTE: &str = "\u{E77F}";
+pub const RENAME: &str = "\u{E8AC}";
+pub const DELETE: &str = "\u{E74D}";
+pub const ARCHIVE: &str = "\u{E7B8}";
 
 /// 셸에서 가져올 아이콘.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

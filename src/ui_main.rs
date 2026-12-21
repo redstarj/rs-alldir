@@ -2,6 +2,122 @@
 
 use super::*;
 
+impl App {
+    /// 메뉴 항목 한 줄: 체크 자리(✓ 고정 폭) · 이름 · 현재 단축키.
+    /// 토글·현재 값은 체크와 굵은 글씨로, 못 하는 동작은 흐리게 보이고
+    /// 사유를 도움말로 단다. 돌려주는 bool은 눌러도 되는지다.
+    fn menu_item(&self, t: &Theme, elem_id: impl Into<ElementId>, label: &str, id: &str) -> (Stateful<Div>, bool) {
+        let checked = self.menu_checked(id);
+        let reason = self.command_reason(id);
+        let enabled = reason.is_none();
+        let shortcut = self.menu_shortcut(id);
+        let hover = t.hover_bg;
+        let mut row = div()
+            .id(elem_id)
+            .px_2()
+            .py(px(3.))
+            .rounded(px(6.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .text_color(if enabled { t.text } else { t.disabled })
+            .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_none()
+                    .text_center()
+                    .text_color(t.accent)
+                    .font_weight(FontWeight::BOLD)
+                    .child(if checked == Some(true) { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .when(checked == Some(true), |d| d.font_weight(FontWeight::BOLD))
+                    .child(self.menu_label(label, id)),
+            )
+            .when(!shortcut.is_empty(), |d| {
+                d.child(div().flex_none().pl_3().text_size(px(12.)).text_color(if enabled { t.muted } else { t.disabled }).child(shortcut))
+            });
+        if let Some(reason) = reason {
+            row = ui_panel::with_tip(row, t, tx(reason).into());
+        }
+        (row, enabled)
+    }
+
+    /// 하위 메뉴 부모 줄. 체크 자리는 항목 줄과 같은 폭으로 맞춘다.
+    fn menu_parent(&self, t: &Theme, elem_id: impl Into<ElementId>, label: &str, id: &str, open: bool) -> Stateful<Div> {
+        let checked = match id {
+            "submenu_preview" => self.menu_checked("toggle_preview"),
+            _ => self.menu_checked(id),
+        };
+        let hover = t.hover_bg;
+        div()
+            .id(elem_id)
+            .relative()
+            .px_2()
+            .py(px(3.))
+            .rounded(px(6.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .when(open, |d| d.bg(t.hover_bg))
+            .hover(move |s| s.bg(hover))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_none()
+                    .text_center()
+                    .text_color(t.accent)
+                    .font_weight(FontWeight::BOLD)
+                    .child(if checked == Some(true) { "✓" } else { "" }),
+            )
+            .child(div().flex_1().child(self.menu_label(label, id)))
+            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
+    }
+
+    /// 검색 줄 명령 단추: 아이콘 + 짧은 이름. 선택 상태에 따라 켜지고 꺼지며,
+    /// 도움말에 단축키나 못 하는 사유를 보여 준다.
+    fn command_button(&self, t: &Theme, cx: &mut Context<Self>, elem_id: &'static str, id: &'static str, glyph: &'static str, label: &'static str) -> AnyElement {
+        let reason = self.command_reason(id);
+        let enabled = reason.is_none();
+        let shortcut = self.menu_shortcut(id);
+        let tip: SharedString = match reason {
+            Some(reason) => format!("{} · {}", tx(label), tx(reason)).into(),
+            None if shortcut.is_empty() => tx(label).into(),
+            None => format!("{} ({shortcut})", tx(label)).into(),
+        };
+        let hover = t.hover_bg;
+        let color = if enabled { t.text } else { t.disabled };
+        let button = div()
+            .id(elem_id)
+            .h(px(26.))
+            .px_2()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .rounded(px(6.))
+            .bg(t.button_bg)
+            .border_1()
+            .border_color(t.border)
+            .text_color(color)
+            .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+            .child(ui_panel::glyph(glyph, color))
+            .child(tx(label));
+        let button = ui_panel::with_tip(button, t, tip);
+        button
+            .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| this.action(id, cx))))
+            .into_any_element()
+    }
+}
+
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 보지 않게 된 그림은 자산 캐시에서 뺀다 (원본·축소본 누적 방지).
@@ -32,32 +148,27 @@ impl Render for App {
                                     if id.is_empty() {
                                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                                     }
-                                    div()
-                                        .id(("submenuitem", mi * 1000 + ii * 100 + si))
-                                        .px_3()
-                                        .py_1()
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(t.hover_bg))
+                                    let (row, enabled) = self.menu_item(&t, ("submenuitem", mi * 1000 + ii * 100 + si), label, id);
+                                    row.when(enabled, |d| {
                                         // 하위 메뉴는 본 메뉴 바깥에 떠 있어, 누르는 순간 본 메뉴의
                                         // 바깥 누름 처리가 메뉴를 닫는다. 떼는 순간(click)까지 기다리면
                                         // 항목이 사라져 동작이 실행되지 않으므로 누를 때 바로 실행한다.
-                                        .on_mouse_down(
+                                        d.on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
                                                 this.action_with_shift(id, event.modifiers.shift, cx);
                                             }),
                                         )
-                                        .child(self.menu_label(label, id))
-                                        .into_any_element()
+                                    })
+                                    .into_any_element()
                                 })
                                 .collect();
                             div()
                                 .absolute()
                                 .top(px(-5.))
-                                .left(px(212.))
-                                .min_w(px(240.))
+                                .left(px(240.))
+                                .min_w(px(248.))
                                 .whitespace_nowrap()
                                 .rounded(px(10.))
                                 .shadow_lg()
@@ -71,18 +182,8 @@ impl Render for App {
                                 .children(items)
                                 .into_any_element()
                         });
-                        return div()
-                            .id(("menuitem", mi * 100 + ii))
-                            .relative()
-                            .px_3()
-                            .py_1()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .when(open, |d| d.bg(t.hover_bg))
-                            .hover(|s| s.bg(t.hover_bg))
+                        return self
+                            .menu_parent(&t, ("menuitem", mi * 100 + ii), label, id, open)
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered && this.open_submenu != Some(id) {
                                     this.open_submenu = Some(id);
@@ -93,33 +194,27 @@ impl Render for App {
                                 this.open_submenu = if this.open_submenu == Some(id) { None } else { Some(id) };
                                 cx.notify();
                             }))
-                            .child(div().flex_1().child(tx(label)))
-                            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
                             .children(flyout.map(|f| deferred(f).with_priority(2)))
                             .into_any_element();
                     }
-                    div()
-                        .id(("menuitem", mi * 100 + ii))
-                        .px_3()
-                        .py_1()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_bg))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.open_submenu.is_some() {
-                                this.open_submenu = None;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(id, event.modifiers().shift, cx)))
-                        .child(self.menu_label(label, id))
-                        .into_any_element()
+                    let (row, enabled) = self.menu_item(&t, ("menuitem", mi * 100 + ii), label, id);
+                    row.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered && this.open_submenu.is_some() {
+                            this.open_submenu = None;
+                            cx.notify();
+                        }
+                    }))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(id, event.modifiers().shift, cx)))
+                    })
+                    .into_any_element()
                 })
                 .collect();
             div()
                 .absolute()
                 .top(px(MENU_H - 4.))
                 .left(px(0.))
-                .min_w(px(220.))
+                .min_w(px(248.))
                 .whitespace_nowrap()
                 .rounded(px(10.))
                 .shadow_lg()
@@ -174,6 +269,8 @@ impl Render for App {
                     .into_any_element(),
             );
         }
+        // 검색은 입력칸이 아니라 단추다. 누르면 검색 창이 열리고, 범위는
+        // 이름에 적어 둔다. 그냥 글자를 치면 이름으로 찾아가는 동작과 겹치지 않는다.
         let search_row = div()
             .flex()
             .flex_row()
@@ -181,47 +278,69 @@ impl Render for App {
             .gap_2()
             .px_2()
             .pt_1()
-            .child(
+            .child(ui_panel::with_tip(
                 div()
                     .id("searchbox")
-                    .w(px(320.))
+                    .w(px(230.))
                     .h(px(26.))
                     .px_2()
                     .flex()
+                    .flex_row()
                     .items_center()
+                    .gap_1()
                     .overflow_hidden()
+                    .whitespace_nowrap()
                     .rounded(px(6.))
-                    .bg(t.input_bg)
+                    .bg(t.button_bg)
                     .border_1()
                     .border_color(t.border)
-                    .cursor_text()
-                    .hover(|s| s.border_color(t.selected_bg))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover_bg))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_search(false);
                         cx.notify();
                     }))
-                    .child(ui_panel::glyph(winicons::SEARCH, t.muted)).child(div().whitespace_nowrap().text_color(t.muted).child(tx("이 폴더에서 찾기…"))),
-            )
-            .child(
+                    .child(ui_panel::glyph(winicons::SEARCH, t.muted))
+                    .child(div().flex_1().child(tx("이 폴더에서 찾기")))
+                    .child(div().text_size(px(12.)).text_color(t.muted).child(self.keymap.label(keymap::Action::QuickSearch))),
+                &t,
+                tx("현재 폴더 안에서만 찾습니다. 누르면 검색 창이 열리고, 그냥 글자를 치면 이름으로 찾아갑니다").into(),
+            ))
+            .child(ui_panel::with_tip(
                 ui_panel::small_button(&t, "searchwindow")
+                    .h(px(26.))
                     .bg(t.selected_bg)
                     .text_color(t.selected_text)
-                    .flex().flex_row().items_center().gap_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .child(ui_panel::glyph(winicons::SEARCH, t.selected_text))
                     .child(tx("전체 검색"))
+                    .child(div().text_size(px(12.)).child(self.keymap.label(keymap::Action::FindWindow)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_search(true);
                         cx.notify();
                     })),
-            )
-            .child(div().text_size(px(12.5)).text_color(t.muted).child(format!("{} · {}", self.keymap.label(keymap::Action::QuickSearch), self.keymap.label(keymap::Action::FindWindow))))
-            .child(
+                &t,
+                tx("색인된 모든 폴더에서 찾습니다. 누르면 검색 창이 열립니다").into(),
+            ))
+            .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+            .child(self.command_button(&t, cx, "cmd-copy", "copy", winicons::COPY, "복사"))
+            .child(self.command_button(&t, cx, "cmd-paste", "paste", winicons::PASTE, "붙여넣기"))
+            .child(self.command_button(&t, cx, "cmd-rename", "rename", winicons::RENAME, "이름 변경"))
+            .child(self.command_button(&t, cx, "cmd-delete", "delete", winicons::DELETE, "삭제"))
+            .child(self.command_button(&t, cx, "cmd-archive", "zip_create_named", winicons::ARCHIVE, "압축하기"))
+            .child(div().flex_1())
+            .child(ui_panel::with_tip(
                 ui_panel::small_button(&t, "previewtoggle")
-                    .when(self.settings.preview, |d| d.bg(t.header_active_bg).text_color(t.accent))
-                    .child(tx("미리보기"))
+                    .h(px(26.))
+                    .when(self.settings.preview, |d| d.bg(t.header_active_bg).text_color(t.accent).font_weight(FontWeight::BOLD))
+                    .child(if self.settings.preview { format!("✓ {}", tx("미리보기")) } else { tx("미리보기").to_string() })
                     .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
-            )
-            .child(div().flex_1());
+                &t,
+                self.menu_label_with_shortcut("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview").into(),
+            ));
 
 
         let context: Option<AnyElement> = self.context_menu.map(|(x, y)| {
@@ -304,33 +423,27 @@ impl Render for App {
                                     if child_id.is_empty() {
                                         return div().h(px(1.)).my_1().bg(t.border).into_any_element();
                                     }
-                                    let child_label = self.menu_label(&label, &child_id);
-                                    div()
-                                        .id(("ctxsubitem", ii * 100 + si))
-                                        .px_3()
-                                        .py(px(3.))
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(t.hover_bg))
+                                    let (row, enabled) = self.menu_item(&t, ("ctxsubitem", ii * 100 + si), &label, &child_id);
+                                    row.when(enabled, |d| {
                                         // 하위 메뉴는 본 메뉴 바깥에 떠 있어, 누르는 순간 본 메뉴의
                                         // 바깥 누름 처리가 메뉴를 닫는다. 떼는 순간(click)까지 기다리면
                                         // 항목이 사라져 동작이 실행되지 않으므로 누를 때 바로 실행한다.
                                         // (압축 > 추가 옵션이 눌러도 반응이 없던 원인)
-                                        .on_mouse_down(
+                                        d.on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
                                                 this.action_with_shift(&child_id, event.modifiers.shift, cx);
                                             }),
                                         )
-                                        .child(child_label)
-                                        .into_any_element()
+                                    })
+                                    .into_any_element()
                                 })
                                 .collect();
                             let flyout = div()
                                 .absolute()
                                 .top(px(-5.))
-                                .min_w(px(240.))
+                                .min_w(px(248.))
                                 .whitespace_nowrap()
                                 .rounded(px(10.))
                                 .shadow_lg()
@@ -342,22 +455,10 @@ impl Render for App {
                                 .border_color(t.border)
                                 .occlude()
                                 .children(items);
-                            if flip { flyout.right(px(212.)) } else { flyout.left(px(212.)) }.into_any_element()
+                            if flip { flyout.right(px(240.)) } else { flyout.left(px(240.)) }.into_any_element()
                         });
-                        let parent_label = self.menu_label(&label, &id);
-                        return div()
-                            .id(("ctxitem", ii))
-                            .relative()
-                            .px_3()
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .when(open, |d| d.bg(t.hover_bg))
-                            .hover(|s| s.bg(t.hover_bg))
+                        return self
+                            .menu_parent(&t, ("ctxitem", ii), &label, &id, open)
                             .on_hover(cx.listener({
                                 let id = id.clone();
                                 move |this, hovered: &bool, _, cx| {
@@ -371,28 +472,20 @@ impl Render for App {
                                 this.open_context_submenu = if this.open_context_submenu.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                                 cx.notify();
                             }))
-                            .child(div().flex_1().child(parent_label))
-                            .child(div().font_family(winicons::FONT).text_color(t.muted).child("\u{E76C}"))
                             .children(flyout.map(|f| deferred(f).with_priority(2)))
                             .into_any_element();
                     }
-                    let item_label = self.menu_label(&label, &id);
-                    div()
-                        .id(("ctxitem", ii))
-                        .px_3()
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_bg))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.open_context_submenu.is_some() {
-                                this.open_context_submenu = None;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(&id, event.modifiers().shift, cx)))
-                        .child(item_label)
-                        .into_any_element()
+                    let (row, enabled) = self.menu_item(&t, ("ctxitem", ii), &label, &id);
+                    row.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered && this.open_context_submenu.is_some() {
+                            this.open_context_submenu = None;
+                            cx.notify();
+                        }
+                    }))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.action_with_shift(&id, event.modifiers().shift, cx)))
+                    })
+                    .into_any_element()
                 })
                 .collect();
             anchored()
@@ -405,7 +498,7 @@ impl Render for App {
                         // 창보다 긴 메뉴는 안에서 굴려 본다.
                         .max_h(window.viewport_size().height - px(16.))
                         .overflow_y_scroll()
-                        .min_w(px(220.))
+                        .min_w(px(248.))
                         .flex()
                         .flex_col()
                         .p_1()
@@ -799,6 +892,8 @@ impl Render for App {
                 let chip = |id: &'static str, label: String, on: bool, cx: &mut Context<Self>| {
                     div()
                         .id(id)
+                        .flex_none()
+                        .whitespace_nowrap()
                         .px_2()
                         .py(px(2.))
                         .rounded(px(12.))
@@ -859,11 +954,20 @@ impl Render for App {
                         .items_center()
                         .gap_2()
                         .child(div().w(px(110.)).flex_none().text_size(px(12.5)).text_color(t.muted).child(tx("크기별로 나누기")))
-                        .child(chip("archive_opt_split_0", tx("나누지 않음").to_string(), self.compress.split_mb == 0, cx))
-                        .child(chip("archive_opt_split_20", "20MB".into(), self.compress.split_mb == 20, cx))
-                        .child(chip("archive_opt_split_50", "50MB".into(), self.compress.split_mb == 50, cx))
-                        .child(chip("archive_opt_split_100", "100MB".into(), self.compress.split_mb == 100, cx))
-                        .child(chip("archive_opt_split_custom", tx("직접 입력").to_string(), self.compress.split_mb == 999, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(chip("archive_opt_split_0", tx("나누지 않음").to_string(), self.compress.split_mb == 0, cx))
+                                .child(chip("archive_opt_split_20", "20MB".into(), self.compress.split_mb == 20, cx))
+                                .child(chip("archive_opt_split_50", "50MB".into(), self.compress.split_mb == 50, cx))
+                                .child(chip("archive_opt_split_100", "100MB".into(), self.compress.split_mb == 100, cx))
+                                .child(chip("archive_opt_split_custom", tx("직접 입력").to_string(), self.compress.split_mb == 999, cx)),
+                        )
                         .into_any_element(),
                 ];
                 if self.compress.split_mb == 999 {
@@ -977,11 +1081,55 @@ impl Render for App {
             };
             let selected = self.panels[self.active].selected.len();
             let total = self.panels[self.active].entries.len();
-            // 왼쪽: 알림이 있으면 알림, 없으면 항목·선택 수. 오른쪽: 색인 상태(흐리게).
-            let message = if self.status.is_empty() {
-                tf!("{}개", total)
+            // 상태 문구는 종류(정보·완료·오류)를 나눠 색과 아이콘으로 보여 준다.
+            // 오류는 최소 시간 동안 남고, 덮어써진 문구도 기록 도움말에 남는다.
+            // 작업 진행 숫자는 기록에 넣지 않는다.
+            let now = std::time::Instant::now();
+            let line = status_line::StatusLine::new(self.status.clone());
+            self.status_feed.push(&line, now, self.job_rx.is_none());
+            if self.status_feed.tick(now) && !self.status_wake {
+                self.status_wake = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(status_line::ERROR_HOLD + std::time::Duration::from_millis(200)).await;
+                    let _ = this.update(cx, |this: &mut App, cx| {
+                        this.status_wake = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            let shown = self.status_feed.shown().cloned();
+            let history: Vec<String> = self
+                .status_feed
+                .history()
+                .iter()
+                .rev()
+                .map(|entry| format!("{} {}", entry.kind.icon(), entry.text))
+                .collect();
+            let (message, message_color, message_bold) = match &shown {
+                Some(entry) if !entry.text.is_empty() => {
+                    let color = match entry.kind {
+                        status_line::Kind::Error => t.danger,
+                        status_line::Kind::Done => t.success,
+                        status_line::Kind::Info => t.text,
+                    };
+                    (format!("{} {}", entry.kind.icon(), entry.text), color, entry.kind != status_line::Kind::Info)
+                }
+                _ => (tf!("{}개", total), t.text, false),
+            };
+            let message_div = div()
+                .id("status-message")
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(message_color)
+                .when(message_bold, |d| d.font_weight(FontWeight::BOLD))
+                .child(message);
+            let message_div = if history.is_empty() {
+                message_div
             } else {
-                self.status.clone()
+                ui_panel::with_tip(message_div, &t, format!("{}\n{}", tx("최근 알림"), history.join("\n")).into())
             };
             div()
                 .flex()
@@ -996,7 +1144,7 @@ impl Render for App {
                 .text_size(px(12.5))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().child(message))
+                .child(message_div)
                 .when(self.job_control.is_some() && jobs::BUSY.load(std::sync::atomic::Ordering::SeqCst), |d| {
                     d.child(
                         div()

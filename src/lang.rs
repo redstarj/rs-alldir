@@ -415,8 +415,8 @@ mod tests {
         for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            // 언어 표 자체, 그리고 시험 자료만 한국어를 담는 파일.
-            if ["lang.rs", "strings.rs", "ntfs.rs"].contains(&name.as_str()) {
+            // 언어 표 자체, 시험 자료만 한국어를 담는 파일, 상태 분류 낱말표.
+            if ["lang.rs", "strings.rs", "ntfs.rs", "status_line.rs"].contains(&name.as_str()) {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");

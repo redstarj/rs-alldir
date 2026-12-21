@@ -132,6 +132,11 @@ impl UndoStack {
         self.entries.pop()
     }
 
+    /// 되돌릴 기록이 있는지 (휴지통 복원 포함). 메뉴 켜짐 판정에 쓴다.
+    pub fn has_entries(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         self.peek().is_some_and(UndoEntry::restorable)

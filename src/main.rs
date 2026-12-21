@@ -62,6 +62,7 @@ mod tools;
 mod tooljobs;
 mod panel;
 mod format;
+mod status_line;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -327,6 +328,10 @@ struct App {
     panels: Vec<Panel>,
     active: usize,
     status: String,
+    /// 상태 줄 기록·오류 유지 (status_line.rs). 그릴 때 새 문구를 받아들인다.
+    status_feed: status_line::Feed,
+    /// 오류 유지가 끝나면 다시 그리게 깨우는 타이머가 돌고 있는지.
+    status_wake: bool,
     focus: FocusHandle,
     weak: Option<WeakEntity<App>>,
     open_menu: Option<usize>,
@@ -1515,7 +1520,7 @@ impl App {
             "archive_delete_cancel" => self.confirm_archive_delete = None,
             "copy" | "cut" => {
                 if self.panels[a].archive_inner().is_some() {
-                    self.status = tx("압축 안 항목은 반대 패널로 복사(F5)하거나 압축 풀기로 꺼내세요").into();
+                    self.status = tx("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요").into();
                 } else {
                     self.clipboard = self.panels[a].selected_paths();
                     self.clipboard_cut = id == "cut";
@@ -1967,7 +1972,7 @@ impl App {
                 let rules = batch_rename::Rules { pattern: text.clone(), ..Default::default() };
                 let planned = batch_rename::plan(&items, &rules);
                 match batch_rename::apply(&planned) {
-                    Ok(pairs) => { let n = pairs.len(); self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 (Ctrl+Z 되돌리기)"; n); }
+                    Ok(pairs) => { let n = pairs.len(); self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 ({key} 되돌리기)"; n, key = self.keymap.label(keymap::Action::Undo)); }
                     Err(e) => self.status = tf!("일괄 이름 변경 실패: {e}"; e),
                 }
                 self.refresh_all();
@@ -2497,7 +2502,204 @@ fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
     Columns { date, kind, size }
 }
 
+/// 단축키를 따로 보여 주는 항목은 라벨 뒤 `(Ctrl+…)` 표기를 뗀다.
+/// `(다시 접속 유지)`처럼 단축키가 아닌 괄호는 그대로 둔다.
+fn strip_shortcut_suffix<'a>(label: &'a str, id: &str) -> &'a str {
+    if App::menu_action(id).is_some() || matches!(id, "open" | "switch_panel") {
+        if let Some(at) = label.rfind(" (") {
+            if label.ends_with(')') {
+                return &label[..at];
+            }
+        }
+    }
+    label
+}
+
 impl App {
+    /// 메뉴 항목 id에 대응하는 바꿀 수 있는 단축키. 표기는 라벨에 박지 않고
+    /// 여기서 keymap 현재 값을 가져온다 (새 폴더가 Ctrl+N으로 적혀 있던 문제).
+    fn menu_action(id: &str) -> Option<keymap::Action> {
+        use keymap::Action::*;
+        Some(match id {
+            "find_here" => QuickSearch,
+            "search_window" => FindWindow,
+            "settings" => Settings,
+            "new_tab" => NewTab,
+            "close_tab" => CloseTab,
+            "select_all" => SelectAll,
+            "rename" => Rename,
+            "batch_rename" => BatchRename,
+            "delete" => Delete,
+            "delete_permanent" => DeletePermanent,
+            "undo" => Undo,
+            "copy" => Copy,
+            "cut" => Cut,
+            "paste" => Paste,
+            "refresh" => Refresh,
+            "new_folder" => NewFolder,
+            "toggle_preview" => Preview,
+            "copy_other" => CopyOther,
+            "move_other" => MoveOther,
+            "edit" => Edit,
+            _ => return None,
+        })
+    }
+
+    /// 메뉴·단추 도움말에 보일 단축키 글자. 없으면 빈 문자열.
+    /// Enter·Tab처럼 keymap에 없는 고정 키도 여기서 함께 준다.
+    pub(crate) fn menu_shortcut(&self, id: &str) -> String {
+        match id {
+            "open" => "Enter".into(),
+            "switch_panel" => "Tab".into(),
+            _ => Self::menu_action(id).map(|action| self.keymap.label(action)).unwrap_or_default(),
+        }
+    }
+
+    /// 토글·현재 값 항목이면 켜짐 여부, 아니면 `None`.
+    /// 체크 자리(✓)와 굵은 글씨로 지금 값을 보여 주는 데 쓴다.
+    pub(crate) fn menu_checked(&self, id: &str) -> Option<bool> {
+        let panel = &self.panels[self.active];
+        Some(match id {
+            "toggle_hidden" => self.settings.show_hidden,
+            "toggle_sync" => self.settings.sync_nav,
+            "toggle_folder_size" => self.settings.folder_size,
+            "toggle_preview" => self.settings.preview,
+            "compare_preview" => self.settings.compare_preview,
+            "tools" => self.tools_open,
+            "settings" => self.show_settings,
+            "theme_dark" => self.settings.theme == "dark",
+            "theme_light" => self.settings.theme == "light",
+            _ => {
+                if let Some(view) = id.strip_prefix("view_") {
+                    self.settings.view == view
+                } else if let Some(sort) = id.strip_prefix("sort_") {
+                    panel.effective_sort(&self.settings.sort).trim_end_matches("_desc") == sort
+                } else if let Some(n) = id.strip_prefix("panels_").and_then(|v| v.parse::<usize>().ok()) {
+                    self.panels.len() == n
+                } else {
+                    return None;
+                }
+            }
+        })
+    }
+
+    /// 지금 이 동작을 할 수 없으면 그 사유(한국어 문구 열쇠), 할 수 있으면 `None`.
+    /// 메뉴와 검색 줄 명령 단추가 같은 판정을 써서 흐림·도움말이 어긋나지 않는다.
+    pub(crate) fn command_reason(&self, id: &str) -> Option<&'static str> {
+        let panel = &self.panels[self.active];
+        let in_archive = panel.archive_inner().is_some();
+        let special_place = panel.is_mypc() || network::is_server_path(panel.path());
+        let has_cursor = panel.cursor.and_then(|i| panel.entries.get(i)).is_some();
+        let has_selection = !panel.selected_names().is_empty();
+        let has_paths = !panel.selected_paths().is_empty();
+        let busy = jobs::BUSY.load(Ordering::SeqCst);
+        match id {
+            "open" | "properties" | "open_with" | "shell_menu" | "fav_add" | "reveal" | "copy_path" => {
+                (!has_cursor && !special_place).then_some("파일을 먼저 선택하세요")
+            }
+            "edit" => {
+                if in_archive {
+                    Some("압축 파일 안의 파일은 풀어서 편집하세요")
+                } else if !has_selection || special_place {
+                    Some("편집할 파일을 고르세요")
+                } else {
+                    None
+                }
+            }
+            "copy" | "cut" => {
+                if in_archive {
+                    Some("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요")
+                } else if special_place {
+                    Some("이 위치에서는 이 작업을 할 수 없습니다")
+                } else if !has_paths {
+                    Some("파일을 먼저 선택하세요")
+                } else {
+                    None
+                }
+            }
+            "paste" => {
+                if special_place {
+                    Some("이 위치에서는 이 작업을 할 수 없습니다")
+                } else if self.clipboard.is_empty() && !clipboard::has_files() {
+                    Some("붙여넣을 것이 없습니다")
+                } else {
+                    None
+                }
+            }
+            "rename" | "batch_rename" => {
+                if special_place {
+                    Some("이 위치에서는 이 작업을 할 수 없습니다")
+                } else if !has_cursor {
+                    Some("이름을 바꿀 파일을 선택하세요")
+                } else {
+                    None
+                }
+            }
+            "delete" | "delete_permanent" => {
+                if busy {
+                    Some("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요")
+                } else if special_place {
+                    Some("이 위치에서는 이 작업을 할 수 없습니다")
+                } else if !has_selection {
+                    Some("파일을 먼저 선택하세요")
+                } else {
+                    None
+                }
+            }
+            "undo" => (!self.undo.has_entries()).then_some("되돌릴 것이 없습니다"),
+            "zip_create" | "archive_create_7z" | "archive_create_tar" | "zip_create_named" => {
+                if in_archive {
+                    Some("압축 안에서는 다시 압축할 수 없습니다. 풀어서 압축하세요")
+                } else if !has_paths {
+                    Some("압축할 파일을 선택하세요")
+                } else {
+                    None
+                }
+            }
+            "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => {
+                let has_archive = in_archive || panel.selected_paths().iter().any(|p| archive::is_archive(p));
+                (!has_archive).then_some("압축 파일을 선택하세요")
+            }
+            "zip_add" => {
+                let has_zip = panel.selected_paths().iter().any(|p| archive::is_zip(p));
+                (!has_zip || in_archive).then_some("압축 파일을 선택하세요")
+            }
+            "copy_other" | "move_other" | "compare_folders" => {
+                if self.panels.len() < 2 {
+                    Some("패널이 하나뿐입니다")
+                } else if !has_selection {
+                    Some("파일을 먼저 선택하세요")
+                } else {
+                    None
+                }
+            }
+            "close_tab" => (panel.tabs.len() <= 1).then_some("마지막 탭은 닫을 수 없습니다"),
+            "switch_panel" => (self.panels.len() < 2).then_some("패널이 하나뿐입니다"),
+            "new_folder" | "new_text" | "terminal" => {
+                (special_place || (id == "terminal" && in_archive)).then_some("이 위치에서는 이 작업을 할 수 없습니다")
+            }
+            "select_all" => panel.entries.is_empty().then_some("이 폴더는 비어 있습니다"),
+            _ if id.starts_with("shell_verb_") => (!has_paths).then_some("파일을 먼저 선택하세요"),
+            _ => None,
+        }
+    }
+
+    /// 라벨 뒤 단축키 표기를 떼고 번역한다. 단축키는 따로 칸에 보여 준다.
+    fn menu_base_label(&self, label: &str, id: &str) -> String {
+        lang::tx_owned(strip_shortcut_suffix(label, id))
+    }
+
+    /// 설정 미리보기처럼 한 줄로 보여 줄 때의 라벨 + 현재 단축키.
+    pub(crate) fn menu_label_with_shortcut(&self, label: &str, id: &str) -> String {
+        let base = self.menu_label(label, id);
+        let shortcut = self.menu_shortcut(id);
+        if shortcut.is_empty() {
+            base
+        } else {
+            format!("{base} ({shortcut})")
+        }
+    }
+
     /// 메뉴에 보일 글. 압축 항목은 만들 파일 이름을 넣어 보인다.
     fn menu_label(&self, label: &str, id: &str) -> String {
         let panel = &self.panels[self.active];
@@ -2522,7 +2724,7 @@ impl App {
         if id.starts_with(context_groups::GROUP_ID_PREFIX) {
             return label.to_string();
         }
-        lang::tx_owned(label)
+        self.menu_base_label(label, id)
     }
 
     /// 설정에서 입력한 그룹 이름을 적용한다. 새 그룹이면 목록 끝에 만들고,
@@ -3079,6 +3281,8 @@ fn main() {
                         panels,
                         active: 0,
                         status: String::new(),
+                        status_feed: status_line::Feed::default(),
+                        status_wake: false,
                         focus,
                         weak: None,
                         open_menu: None,
@@ -3384,5 +3588,22 @@ mod press_tests {
         assert!(!press_opens(2, plain, false));
         assert!(!press_opens(2, Modifiers { control: true, ..plain }, true));
         assert!(!press_opens(2, Modifiers { shift: true, ..plain }, true));
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{strip_shortcut_suffix, App};
+    use crate::keymap::{Action, Keymap};
+
+    #[test]
+    fn menu_shortcut_comes_from_keymap_not_the_label() {
+        // 라벨에는 옛 표기(Ctrl+N)가 박혀 있지만 실제 키는 Ctrl+Shift+N이다.
+        assert_eq!(strip_shortcut_suffix("새 폴더 (Ctrl+N)", "new_folder"), "새 폴더");
+        assert_eq!(App::menu_action("new_folder"), Some(Action::NewFolder));
+        assert_eq!(Keymap::default().label(Action::NewFolder), "Ctrl+Shift+N");
+        // 단축키가 아닌 괄호는 떼지 않는다.
+        assert_eq!(strip_shortcut_suffix("드라이브로 연결 (다시 접속 유지)", "net_map_keep"), "드라이브로 연결 (다시 접속 유지)");
+        assert_eq!(strip_shortcut_suffix("열기 (Enter)", "open"), "열기");
     }
 }

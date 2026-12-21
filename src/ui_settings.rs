@@ -230,18 +230,6 @@ fn filter_card(card: Card, query: &str) -> Option<Card> {
 
 
 
-/// 메뉴 항목 끌기 손잡이. 이걸 끌어서 미리보기·숨긴 항목 칸에 놓는다.
-fn drag_handle(t: &Theme, id: &str, label: &str) -> AnyElement {
-    let drag = DragMenuItem { id: id.to_string(), label: label.to_string() };
-    div()
-        .id(ElementId::Name(format!("draghandle:{id}").into()))
-        .px_2().py(px(2.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
-        .hover(|st| st.bg(t.hover_bg))
-        .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
-        .child("⠿")
-        .into_any_element()
-}
-
 /// 표시할 열 칩: 켜진 열은 강조색, 누르면 토글.
 fn column_chips(t: &Theme, s: &settings::Settings, cx: &mut Context<App>) -> AnyElement {
     let hover = t.hover_bg;
@@ -358,10 +346,11 @@ impl App {
                 div()
                     .flex_1()
                     .min_h(px(0.))
+                    .min_w(px(0.))
                     .flex()
-                    .flex_row()
-                    .gap_4()
-                    .child(self.settings_scroll(cards))
+                    .flex_col()
+                    .gap_3()
+                    .children(cards)
                     .child(self.context_preview(cx))
                     .into_any_element()
             } else {
@@ -495,6 +484,23 @@ impl App {
         } else {
             match profile {
                 1..=3 => {
+                    // 그룹 줄로 끌어다 놓거나, "여기에 추가" 대상이 정해진 채 빈 곳에 놓으면 그룹 안에 넣는다.
+                    let group_at = target
+                        .and_then(|t| t.strip_prefix(crate::context_groups::GROUP_ID_PREFIX))
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .or_else(|| if target.is_none() { self.context_group_target } else { None })
+                        .filter(|at| {
+                            self.settings.context_custom[profile - 1]
+                                .get(*at)
+                                .is_some_and(|t| crate::context_groups::is_group_start(t))
+                        });
+                    if let Some(at) = group_at {
+                        if drag.id != "-" {
+                            crate::context_groups::put_into_group(&mut self.settings.context_custom[profile - 1], at, &drag.id);
+                            self.save_settings();
+                            return;
+                        }
+                    }
                     let list = &mut self.settings.context_custom[profile - 1];
                     if let Some(pos) = list.iter().position(|x| x == &drag.id) {
                         list.remove(pos);
@@ -524,6 +530,7 @@ impl App {
 
     fn context_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
+        let profile = self.settings.context_profile;
         let situations = ["파일", "폴더", "빈 공간", "여러 항목", "압축 파일", "압축 안", "서버", "검색 결과", "사이드바"];
         let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.));
         for (i, name) in situations.iter().enumerate() {
@@ -555,57 +562,115 @@ impl App {
                 }
             }
         }
+        // 커스텀 목록에서 항목의 자리. 그룹 줄 단추와 ✕·─가 이 자리를 쓴다.
+        let custom_index = |id: &str| -> Option<usize> {
+            if (1..=3).contains(&profile) {
+                self.settings.context_custom[profile - 1].iter().position(|x| x == id)
+            } else {
+                None
+            }
+        };
         let over_bg = t.hover_bg;
+        let small = |label: String, action: String, cx: &mut Context<Self>| {
+            div()
+                .id(ElementId::Name(action.clone().into()))
+                .flex_none()
+                .px_2().py(px(1.)).rounded(px(6.)).cursor_pointer().whitespace_nowrap()
+                .text_size(px(12.5)).text_color(t.muted).border_1().border_color(t.border)
+                .hover(move |st| st.bg(over_bg))
+                .on_click(cx.listener(move |this, _, _, cx| this.setting_action(&action, cx)))
+                .child(label)
+                .into_any_element()
+        };
         let items: Vec<AnyElement> = rows.into_iter().enumerate().map(|(ri, (label, id, child))| {
             if id.is_empty() {
                 return div().h(px(1.)).my_1().bg(t.border).into_any_element();
             }
-            let arrow = if theme::context_submenu(&id).is_some() || id.starts_with(crate::context_groups::GROUP_ID_PREFIX) { "  ›" } else { "" };
+            let group_at = id.strip_prefix(crate::context_groups::GROUP_ID_PREFIX).and_then(|n| n.parse::<usize>().ok());
+            let arrow = if theme::context_submenu(&id).is_some() || group_at.is_some() { "  ›" } else { "" };
             let indent = if child { "　　" } else { "" };
-            let text = format!("{indent}{}{arrow}", self.menu_label(&label, &id));
+            let text = format!("{indent}{}{arrow}", self.menu_label_with_shortcut(&label, &id));
             let drag = DragMenuItem { id: id.clone(), label: text.clone() };
             let target = id.clone();
-            div()
+            let mut row = div()
                 .id(("ctxprev", ri))
-                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer()
+                .px_3().py(px(4.)).rounded(px(6.)).cursor_pointer()
+                .flex().flex_row().items_center().gap_2()
                 .hover(|st| st.bg(over_bg))
                 .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
                 .on_drop(cx.listener(move |this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, Some(&target), false); cx.notify(); }))
                 .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
-                .child(text)
-                .into_any_element()
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
+            if let Some(at) = group_at {
+                let chosen = self.context_group_target == Some(at);
+                row = row
+                    .child(small(tx(if chosen { "추가 대상" } else { "여기에 추가" }).to_string(), format!("cx_group_target:{at}"), cx))
+                    .child(small(tx("이름 변경").to_string(), format!("cx_group_rename:{at}"), cx))
+                    .child(small(tx("그룹 풀기").to_string(), format!("cx_group_unwrap:{at}"), cx));
+            } else if (1..=3).contains(&profile) {
+                if let Some(at) = custom_index(&id) {
+                    let inside = crate::context_groups::inside_group(&self.settings.context_custom[profile - 1], at);
+                    if inside {
+                        row = row.child(small(tx("밖으로").to_string(), format!("cx_out:{at}"), cx));
+                    }
+                    row = row
+                        .child(small("─".to_string(), format!("cx_sep:{at}"), cx))
+                        .child(small("✕".to_string(), format!("cx_del:{at}"), cx));
+                }
+            } else if profile == 0 && id != "shell_menu" && theme::context_submenu(&id).is_none() {
+                row = row.child(small("✕".to_string(), format!("ctx_hide:{id}"), cx));
+            }
+            row.into_any_element()
         }).collect();
         let hidden: Vec<AnyElement> = self.hidden_menu_items().into_iter().enumerate().map(|(hi, (label, id))| {
-            let text = tx(label).to_string();
+            let text = self.menu_label_with_shortcut(label, id);
             let drag = DragMenuItem { id: id.to_string(), label: text.clone() };
-            div()
+            let mut row = div()
                 .id(("ctxhidden", hi))
-                .px_3().py(px(3.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
+                .px_3().py(px(4.)).rounded(px(6.)).cursor_pointer().text_color(t.muted)
+                .flex().flex_row().items_center().gap_2()
                 .hover(|st| st.bg(over_bg))
                 .on_drag(drag, |info: &DragMenuItem, _, _, cx| cx.new(|_| info.clone()))
-                .child(text)
-                .into_any_element()
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
+            if (1..=3).contains(&profile) {
+                row = row.child(small("+".to_string(), format!("cx_add:{id}"), cx));
+            } else if profile == 0 {
+                row = row.child(small("+".to_string(), format!("ctx_hide:{id}"), cx));
+            }
+            row.into_any_element()
         }).collect();
         let preview_box = div()
             .id("ctxpreview")
-            .flex_1().min_h(px(0.)).overflow_y_scroll()
+            .flex_1().min_w(px(0.)).min_h(px(0.)).overflow_y_scroll()
             .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
             .on_drop(cx.listener(|this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, None, false); cx.notify(); }))
-            .child(div().min_w(px(220.)).flex().flex_col().p_1().rounded(px(10.)).bg(t.menu_bg).border_1().border_color(t.border).shadow_lg().children(items));
+            .child(div().flex().flex_col().p_1().rounded(px(10.)).bg(t.menu_bg).border_1().border_color(t.border).shadow_lg().children(items));
         let hidden_box = div()
             .id("ctxhiddenbox")
-            .max_h(px(180.)).overflow_y_scroll()
+            .flex_1().min_h(px(0.)).overflow_y_scroll()
             .drag_over::<DragMenuItem>(move |st, _, _, _| st.bg(over_bg))
             .on_drop(cx.listener(|this, drag: &DragMenuItem, _, cx| { this.menu_drop(drag, None, true); cx.notify(); }))
-            .child(div().min_w(px(220.)).flex().flex_col().p_1().rounded(px(10.)).border_1().border_color(t.border).children(hidden));
+            .child(div().flex().flex_col().p_1().rounded(px(10.)).border_1().border_color(t.border).children(hidden));
         div()
-            .w(px(300.)).flex_shrink_0().min_h(px(0.)).flex().flex_col().gap(px(6.))
+            .flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().gap(px(6.))
             .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("미리보기: 상황별로 우클릭했을 때")))
             .child(chips)
-            .child(div().px_1().text_size(px(12.5)).text_color(t.muted).child(tx("항목을 끌어서 순서 바꾸기, 숨긴 항목 칸으로 끌면 빼기, 숨긴 항목을 여기로 끌면 넣기")))
-            .child(preview_box)
-            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("숨긴 항목")))
-            .child(hidden_box)
+            .child(
+                div()
+                    .flex_1().min_h(px(0.)).flex().flex_row().gap_3()
+                    .child(
+                        div()
+                            .flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col().gap(px(4.))
+                            .child(div().px_1().text_size(px(12.5)).text_color(t.muted).child(tx("항목을 끌어서 순서 바꾸기, 숨긴 항목 칸으로 끌면 빼기, 숨긴 항목을 여기로 끌면 넣기")))
+                            .child(preview_box),
+                    )
+                    .child(
+                        div()
+                            .w(px(280.)).flex_shrink_0().min_h(px(0.)).flex().flex_col().gap(px(4.))
+                            .child(div().px_1().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(t.muted).child(tx("숨긴 항목")))
+                            .child(hidden_box),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -839,93 +904,37 @@ impl App {
             MENU_PAGE if (1..=3).contains(&s.context_profile) => {
                 let n = s.context_profile;
                 let list = &s.context_custom[n - 1];
-                let profiles = self.context_profile_choices(cx);
                 let target = self.context_group_target.filter(|at| list.get(*at).is_some_and(|t| crate::context_groups::is_group_start(t)));
                 let mut items: Vec<Item> = vec![
-                    plain(profiles),
-                    note(&t, tx("⠿ 손잡이나 오른쪽 미리보기 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 뺍니다. 숨긴 항목을 미리보기로 끌면 넣습니다. ▲▼·✕도 그대로 쓸 수 있습니다.")),
-                    note(&t, tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹에서 \"여기에 추가\"를 고른 뒤 아래 항목을 추가하면 그룹 안에 들어갑니다. 항목의 ▲▼로 그룹 경계를 넘어 넣고 뺄 수도 있습니다.")),
-                    row(&t, tx("새 하위메뉴 그룹"), tx("이름을 정해 그룹을 만들고 원하는 항목을 넣습니다"), button(&t, tx("그룹 추가"), "cx_group_new", cx)),
-                ];
-                for (i, id) in list.iter().enumerate() {
-                    if let Some(name) = crate::context_groups::group_name(id) {
-                        let chosen = target == Some(i);
-                        items.push(row(
-                            &t,
-                            format!("▸ {}  ({})", name, tx("하위메뉴 그룹")),
-                            if chosen { tx("아래에서 추가하는 항목이 이 그룹에 들어갑니다") } else { "" },
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(button(&t, if chosen { tx("추가 대상") } else { tx("여기에 추가") }, &format!("cx_group_target:{i}"), cx))
-                                .child(button(&t, tx("이름 변경"), &format!("cx_group_rename:{i}"), cx))
-                                .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
-                                .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
-                                .child(button(&t, tx("그룹 풀기"), &format!("cx_group_unwrap:{i}"), cx))
-                                .into_any_element(),
-                        ));
-                        continue;
-                    }
-                    if crate::context_groups::is_group_end(id) {
-                        continue;
-                    }
-                    let inside = crate::context_groups::inside_group(list, i);
-                    let handle = drag_handle(&t, id, Self::catalog_item(id).map_or(id.as_str(), |(label, _)| tx(label)));
-                    let title = if id == "-" {
-                        format!("{}────  {}", if inside { "　　" } else { "" }, tx("구분선"))
-                    } else {
-                        format!("{}{}", if inside { "　　" } else { "" }, Self::catalog_item(id).map_or(id.clone(), |(label, _)| tx(label).to_string()))
-                    };
-                    items.push(row(
+                    plain(self.context_profile_choices(cx)),
+                    note(&t, tx("아래 메뉴에서 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 뺍니다. 숨긴 항목을 메뉴로 끌거나 +를 누르면 넣습니다.")),
+                    note(&t, tx("하위메뉴 그룹을 만들면 그 안의 항목이 우클릭 메뉴에서 한 묶음으로 접힙니다. 그룹 줄의 \"여기에 추가\"를 고른 뒤 숨긴 항목을 넣으면 그룹 안에 들어갑니다. 그룹 줄로 바로 끌어다 놓아도 됩니다.")),
+                    row(
                         &t,
-                        title,
-                        "",
+                        tx("새 하위메뉴 그룹"),
+                        tx("이름을 정해 그룹을 만들고 원하는 항목을 넣습니다"),
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .when(id != "-", |d| d.child(handle))
-                            .when(inside, |d| d.child(button(&t, tx("밖으로"), &format!("cx_out:{i}"), cx)))
-                            .child(button(&t, "▲", &format!("cx_up:{i}"), cx))
-                            .child(button(&t, "▼", &format!("cx_down:{i}"), cx))
-                            .when(id != "-", |d| d.child(button(&t, "─", &format!("cx_sep:{i}"), cx)))
-                            .child(button(&t, "✕", &format!("cx_del:{i}"), cx))
+                            .child(button(&t, tx("그룹 추가"), "cx_group_new", cx))
+                            .child(button(&t, tx("구분선 추가"), "cx_add:-", cx))
+                            .child(button(&t, tx("기본 구성으로 되돌리기"), "cx_reset", cx))
                             .into_any_element(),
-                    ));
-                }
-                let mut addable: Vec<Item> = Vec::new();
+                    ),
+                ];
                 if let Some(at) = target {
                     let name = crate::context_groups::group_name(&list[at]).unwrap_or_default().to_string();
-                    addable.push(note(&t, tf!("추가하는 항목은 \"{}\" 그룹에 들어갑니다", name)));
+                    items.push(note(&t, tf!("추가하는 항목은 \"{}\" 그룹에 들어갑니다", name)));
                 }
-                for (label, id) in Self::catalog().filter(|(_, id)| !list.iter().any(|x| x == id)) {
-                    addable.push(row(&t, tx(label), "", div().flex().flex_row().items_center().gap_2().child(drag_handle(&t, id, tx(label))).child(button(&t, tx("추가"), &format!("cx_add:{id}"), cx)).into_any_element()));
-                }
-                addable.push(row(&t, format!("────  {}", tx("구분선")), "", button(&t, tx("추가"), "cx_add:-", cx)));
-                addable.push(row(&t, tx("기본 메뉴와 같은 구성으로 되돌리기"), "", button(&t, tx("되돌리기"), "cx_reset", cx)));
-                vec![card(&t, tx("우클릭 메뉴"), items), card(&t, tx("넣을 수 있는 항목"), addable)]
+                vec![card(&t, tx("우클릭 메뉴"), items)]
             }
             MENU_PAGE => {
-                let mut items: Vec<Item> = vec![plain(self.context_profile_choices(cx)), note(&t, tx("⠿ 손잡이나 오른쪽 미리보기 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 감춥니다. 위·아래 단추와 스위치도 그대로 쓸 수 있습니다."))];
-                for (label, id) in self.ordered_context_items() {
-                    let shown = !s.context_hidden.iter().any(|h| h == id);
-                    items.push(row(
-                        &t,
-                        tx(label),
-                        "",
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .when(id != "shell_menu", |d| d.child(button(&t, "▲", &format!("ctx_up:{id}"), cx)).child(button(&t, "▼", &format!("ctx_down:{id}"), cx)))
-                            .child(switch(&t, format!("ctx_hide:{id}"), shown, cx))
-                            .into_any_element(),
-                    ));
-                }
+                let items: Vec<Item> = vec![
+                    plain(self.context_profile_choices(cx)),
+                    note(&t, tx("아래 메뉴에서 항목을 끌어서 순서를 바꾸고, 숨긴 항목 칸으로 끌면 감춥니다. 숨긴 항목을 메뉴로 끌거나 +를 누르면 다시 넣습니다.")),
+                ];
                 vec![card(&t, tx("우클릭 메뉴"), items)]
             }
             8 => {
@@ -1048,7 +1057,7 @@ impl App {
         if !self.settings.context_order.is_empty() {
             // 저장해 둔 순서에 없는 새 항목은 짝이 되는 항목 바로 뒤에 둔다.
             let place = |id: &str| self.settings.context_order.iter().position(|x| x == id);
-            items.sort_by_key(|(_, id)| place(id).or_else(|| (*id == "zip_create_named").then(|| place("zip_create")).flatten()).unwrap_or(usize::MAX));
+            items.sort_by_key(|(_, id)| place(id).or_else(|| (*id == "zip_create_named").then(|| place("zip_create")).flatten()).or_else(|| (*id == "terminal").then(|| place("properties")).flatten()).unwrap_or(usize::MAX));
         }
         items.sort_by_key(|(_, id)| *id == "shell_menu");
         items
@@ -1062,6 +1071,7 @@ impl App {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
             "zip_add" => has_zip && !in_archive,
             "edit" => has_file && !in_archive,
+            "terminal" => !in_archive,
             _ => true,
         };
         if (1..=4).contains(&self.settings.context_profile) {
@@ -1173,6 +1183,7 @@ impl App {
             "zip_extract" | "zip_extract_folder" | "zip_extract_pick" => has_archive,
             "zip_add" => has_zip && !in_archive,
             "edit" => has_file && !in_archive,
+            "terminal" => !in_archive,
             _ => true,
         };
         // 사용자가 만든 그룹: 목록에서 그 그룹의 자식을 그대로 준다.
