@@ -94,7 +94,14 @@ thread_local! {
 
 /// 탐색기의 "유형" 글 ("텍스트 문서", "파일 폴더"). Windows가 쓰는 말 그대로이고 종류마다 한 번만 묻는다.
 pub fn type_name(kind: &Kind) -> String {
-    TYPE_NAMES.with(|cache| cache.borrow_mut().entry(kind.clone()).or_insert_with(|| load_type_name(kind)).clone())
+    TYPE_NAMES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        // 파일마다 다른 키(Path)가 무한히 쌓이지 않게 아이콘 캐시와 같은 상한을 둔다.
+        if cache.len() > 512 && !cache.contains_key(kind) {
+            cache.retain(|k, _| !matches!(k, Kind::Path(_)));
+        }
+        cache.entry(kind.clone()).or_insert_with(|| load_type_name(kind)).clone()
+    })
 }
 
 #[cfg(windows)]

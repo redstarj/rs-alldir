@@ -2,6 +2,18 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.42 (2026-12-22)
+
+### English
+
+Fixed
+- Memory kept creeping up with a large index (1.14 million entries). Measured, the index itself is about 56MB (48 bytes per entry), but three things made the process hold much more: saving the index cache cloned the whole index every minute (a second ~56MB that the heap then kept), the index storage doubled its capacity when it grew (tens of MB of empty space), and compaction rebuilt a fresh index alongside the old one. The cache is now written in place under a read lock, storage grows by an eighth instead of doubling, shrinking keeps a little headroom so the next new file does not trigger a big regrowth, and compaction now happens in place. The per-file type-name cache also had no limit and is now capped like the icon cache
+
+### 한국어
+
+고친 것
+- 색인이 클 때(114만 개) 메모리가 점점 올라갔습니다. 실측하면 색인 자체는 약 56MB(항목당 48바이트)인데, 세 가지가 그보다 훨씬 많이 붙잡고 있었습니다. 색인 캐시를 저장할 때마다(1분 간격) 색인 전체를 복제했고(또 다른 약 56MB를 힙이 계속 붙잡음), 색인 저장 공간은 자랄 때 두 배로 늘어 수십 MB 빈자리가 남았고, 정리는 옛 색인 옆에 새 색인을 통째로 만들었습니다. 이제 캐시는 읽기 잠금을 잡고 그 자리에서 쓰고, 저장 공간은 두 배가 아니라 1/8씩 자라며, 줄일 때 조금 여유를 남겨 새 파일 하나에 크게 다시 자라지 않고, 정리는 제자리에서 합니다. 파일마다 쌓이던 유형 이름 캐시에도 아이콘 캐시와 같은 상한을 뒀습니다
+
 ## 0.21.41 (2026-12-21)
 
 ### English

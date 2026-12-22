@@ -67,6 +67,13 @@ fn slice(names: &[u8], off: u32, len: u16) -> &OsStr {
     unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }
 }
 
+/// 자랄 때 두 배로 늘리지 않는다. 색인이 크면 두 배 성장이 수십 MB의 빈자리를 남긴다.
+fn grow<T>(vec: &mut Vec<T>, need: usize) {
+    if vec.len() + need > vec.capacity() {
+        vec.reserve_exact((vec.capacity() / 8).max(need).max(64));
+    }
+}
+
 fn key_hash(hasher: &RandomState, owner: u32, name: &OsStr) -> u64 {
     hasher.hash_one((owner, name.as_encoded_bytes()))
 }
@@ -187,6 +194,8 @@ impl Index {
         }
         let id = self.dirs.len() as u32;
         let name_off = self.names.len() as u32;
+        grow(&mut self.names, name.len());
+        grow(&mut self.dirs, 1);
         self.names.extend_from_slice(name.as_encoded_bytes());
         self.dirs.push(Dir { parent, name_off, name_len: name.len() as u16 });
         let Self { dir_table, dirs, names, hasher, .. } = self;
@@ -255,6 +264,8 @@ impl Index {
         let Ok(name_len) = u16::try_from(bytes.len()) else { return };
         let id = self.entries.len() as u32;
         let name_off = self.names.len() as u32;
+        grow(&mut self.names, bytes.len());
+        grow(&mut self.entries, 1);
         self.names.extend_from_slice(bytes);
         let size = size.min(MAX_SIZE);
         self.entries.push(Entry { size_low: size as u32, size_high: (size >> 32) as u8, secs, dir, name_off, name_len, flags });
@@ -318,20 +329,27 @@ impl Index {
         any
     }
 
-    /// 자라면서 남긴 빈 자리를 돌려준다.
+    /// 자라면서 남긴 빈 자리를 돌려준다. 딱 맞게 줄이면 다음 항목 하나에
+    /// 용량이 다시 크게 자라므로 조금(1/16) 여유를 남긴다.
     pub fn shrink(&mut self) {
-        self.names.shrink_to_fit();
-        self.entries.shrink_to_fit();
-        self.dirs.shrink_to_fit();
+        self.names.shrink_to(self.names.len() + self.names.len() / 16 + 1024);
+        self.entries.shrink_to(self.entries.len() + self.entries.len() / 16 + 64);
+        self.dirs.shrink_to(self.dirs.len() + self.dirs.len() / 16 + 64);
+        // 찾기 표는 칸 수가 2의 거듭제곱이라, 조금 줄여 봐야 다음 삽입에서
+        // 다시 두 배가 된다. 두 배 넘게 남을 때만 줄인다.
         let Self { lookup, entries, dir_table, dirs, names, hasher, .. } = self;
-        lookup.shrink_to_fit(|&id| {
-            let e = &entries[id as usize];
-            key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len))
-        });
-        dir_table.shrink_to_fit(|&id| {
-            let d = &dirs[id as usize];
-            key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len))
-        });
+        if lookup.capacity() > lookup.len() * 2 {
+            lookup.shrink_to_fit(|&id| {
+                let e = &entries[id as usize];
+                key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len))
+            });
+        }
+        if dir_table.capacity() > dir_table.len() * 2 {
+            dir_table.shrink_to_fit(|&id| {
+                let d = &dirs[id as usize];
+                key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len))
+            });
+        }
     }
 
     /// `dirs`에 바로 들어 있는 항목의 이름.
@@ -371,7 +389,7 @@ impl Index {
     }
 
     /// 색인이 잡고 있는 힙 크기.
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     fn heap_bytes(&self) -> usize {
         self.names.capacity()
             + self.entries.capacity() * std::mem::size_of::<Entry>()
@@ -438,14 +456,71 @@ impl Index {
         if self.dead < COMPACT_MIN || self.dead * 8 < self.entries.len() {
             return;
         }
-        let mut fresh = Index::default();
-        let paths = self.all_dir_paths();
-        for item in self.items() {
-            let e = item.entry();
-            let dir = fresh.dir_id(&paths[e.dir as usize]);
-            fresh.push(dir, item.raw_name(), item.size(), e.secs, e.flags);
+        // 새 색인을 통째로 만들면 그 순간 메모리가 두 배가 되고, 힙이 그만큼을
+        // 붙잡아 둔다. 제자리에서 당기고 이름 덩어리만 새로 만든다.
+        let mut used = vec![false; self.dirs.len()];
+        for e in &self.entries {
+            if e.flags & DEAD == 0 {
+                used[e.dir as usize] = true;
+            }
         }
-        *self = fresh;
+        for i in (0..self.dirs.len()).rev() {
+            let parent = self.dirs[i].parent;
+            if used[i] && parent != NO_PARENT {
+                used[parent as usize] = true;
+            }
+        }
+        let live_bytes: usize = self.entries.iter().filter(|e| e.flags & DEAD == 0).map(|e| usize::from(e.name_len)).sum::<usize>()
+            + self.dirs.iter().zip(&used).filter(|(_, &u)| u).map(|(d, _)| usize::from(d.name_len)).sum::<usize>();
+        let mut names: Vec<u8> = Vec::with_capacity(live_bytes + live_bytes / 16 + 1024);
+        let mut remap = vec![NO_PARENT; self.dirs.len()];
+        let mut dirs: Vec<Dir> = Vec::with_capacity(used.iter().filter(|&&u| u).count());
+        for (i, d) in self.dirs.iter().enumerate() {
+            if !used[i] {
+                continue;
+            }
+            remap[i] = dirs.len() as u32;
+            let name_off = names.len() as u32;
+            names.extend_from_slice(&self.names[d.name_off as usize..d.name_off as usize + usize::from(d.name_len)]);
+            let parent = if d.parent == NO_PARENT { NO_PARENT } else { remap[d.parent as usize] };
+            dirs.push(Dir { parent, name_off, name_len: d.name_len });
+        }
+        let mut write = 0usize;
+        for read in 0..self.entries.len() {
+            let mut e = self.entries[read];
+            if e.flags & DEAD != 0 {
+                continue;
+            }
+            let name_off = names.len() as u32;
+            names.extend_from_slice(&self.names[e.name_off as usize..e.name_off as usize + usize::from(e.name_len)]);
+            e.name_off = name_off;
+            e.dir = remap[e.dir as usize];
+            self.entries[write] = e;
+            write += 1;
+        }
+        self.entries.truncate(write);
+        self.names = names;
+        self.dirs = dirs;
+        self.dead = 0;
+        self.last_dir = None;
+        self.lookup.clear();
+        self.dir_table.clear();
+        let Self { lookup, entries, dir_table, dirs, names, hasher, .. } = self;
+        for id in 0..entries.len() as u32 {
+            let e = &entries[id as usize];
+            lookup.insert_unique(key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len)), id, |&other| {
+                let e = &entries[other as usize];
+                key_hash(hasher, e.dir, slice(names, e.name_off, e.name_len))
+            });
+        }
+        for id in 0..dirs.len() as u32 {
+            let d = &dirs[id as usize];
+            dir_table.insert_unique(key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len)), id, |&other| {
+                let d = &dirs[other as usize];
+                key_hash(hasher, d.parent, slice(names, d.name_off, d.name_len))
+            });
+        }
+        self.shrink();
     }
 }
 
@@ -584,10 +659,46 @@ mod tests {
         let mut index = Index::default();
         for i in 0..100_000u32 {
             let dir = i / 20;
-            index.insert(&p(&format!(r"C:\Users\someone\projects\group{:02}\folder{:05}\file{i:08}.dat", dir % 50, dir)), 1, 1);
+            index.insert(&p(&format!("/home/someone/projects/group{:02}/folder{:05}/file{i:08}.dat", dir % 50, dir)), 1, 1);
         }
         index.shrink();
         let per_entry = index.heap_bytes() / index.len();
         assert!(per_entry <= 50, "항목당 {per_entry}바이트");
+    }
+
+    #[test]
+    fn growth_after_shrink_stays_small() {
+        let mut index = Index::default();
+        for i in 0..100_000u32 {
+            index.insert(&p(&format!("d{}/file{i:08}.dat", i / 20)), 1, 1);
+        }
+        index.shrink();
+        let before = index.heap_bytes();
+        // 감시로 새 파일이 조금씩 들어오는 상황. 용량이 두 배로 뛰면 안 된다.
+        for i in 100_000..101_000u32 {
+            index.insert(&p(&format!("d{}/file{i:08}.dat", i / 20)), 1, 1);
+        }
+        let after = index.heap_bytes();
+        assert!(after < before + before / 8, "조금 늘었는데 힙이 {before} -> {after}");
+    }
+
+    /// 114만 개 색인의 힙 크기 측정 (수동 실행).
+    #[test]
+    #[ignore]
+    fn measure_1_14m() {
+        let mut index = Index::default();
+        for i in 0..1_143_608u32 {
+            let dir = i / 20;
+            index.insert(&p(&format!("/home/someone/projects/group{:02}/folder{:05}/file{i:08}.dat", dir % 50, dir)), 1, 1);
+        }
+        eprintln!("names cap={} len={} entries cap={} dirs cap={} len={} lookup cap={} len={} alloc={} dir_table cap={} alloc={}", index.names.capacity(), index.names.len(), index.entries.capacity(), index.dirs.capacity(), index.dirs.len(), index.lookup.capacity(), index.lookup.len(), index.lookup.allocation_size(), index.dir_table.capacity(), index.dir_table.allocation_size());
+        eprintln!("scan done: len={} heap={:.1}MB per={}B", index.len(), index.heap_bytes() as f64 / 1e6, index.heap_bytes() / index.len());
+        index.shrink();
+        eprintln!("shrunk:    heap={:.1}MB per={}B", index.heap_bytes() as f64 / 1e6, index.heap_bytes() / index.len());
+        for i in 1_143_608..1_153_608u32 {
+            let dir = i / 20;
+            index.insert(&p(&format!("/home/someone/projects/group{:02}/folder{:05}/file{i:08}.dat", dir % 50, dir)), 1, 1);
+        }
+        eprintln!("+10k watch inserts: heap={:.1}MB", index.heap_bytes() as f64 / 1e6);
     }
 }

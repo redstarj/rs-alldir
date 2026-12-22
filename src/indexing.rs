@@ -543,15 +543,22 @@ impl Indexing {
         changed
     }
 
-    /// 캐시를 백그라운드에서 쓴다.
-    fn save(&mut self, index: &Index) {
+    /// 캐시를 백그라운드에서 쓴다. 색인을 복제하면 그 순간 메모리가 두 배가
+    /// 되므로, 읽기 잠금을 잡고 그 자리에서 쓴다. 쓰는 동안 반영(drain)은
+    /// 잠금을 못 잡아 다음 차례로 미뤄지고, 검색은 읽기 잠금이라 그대로 된다.
+    /// 위치 표시보다 캐시가 조금 새로울 수 있는데, 다시 켤 때 그 사이 변화를
+    /// 한 번 더 반영할 뿐이라 문제없다.
+    fn save(&mut self, _index: &Index) {
         if !self.options.on {
             return;
         }
-        let snapshot = index.clone();
+        let shared = self.index.clone();
         let (file, home) = (self.cache_file.clone(), self.home.clone());
         let mark = self.mark();
-        std::thread::spawn(move || write_cache(&file, &home, &snapshot, mark));
+        std::thread::spawn(move || {
+            let index = shared.read().unwrap_or_else(|e| e.into_inner());
+            write_cache(&file, &home, &index, mark);
+        });
         self.dirty = false;
         self.last_saved = Instant::now();
     }
