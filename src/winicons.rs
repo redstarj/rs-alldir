@@ -73,6 +73,7 @@ pub fn image(kind: Kind) -> Option<Arc<Image>> {
         // exe·lnk처럼 파일마다 다른 아이콘이 무한히 쌓이지 않게 상한을 둔다.
         if cache.len() > 512 && !cache.contains_key(&kind) {
             cache.retain(|k, _| !matches!(k, Kind::Path(_)));
+            cache.shrink_to_fit();
         }
         cache
             .entry(kind.clone())
@@ -99,6 +100,7 @@ pub fn type_name(kind: &Kind) -> String {
         // 파일마다 다른 키(Path)가 무한히 쌓이지 않게 아이콘 캐시와 같은 상한을 둔다.
         if cache.len() > 512 && !cache.contains_key(kind) {
             cache.retain(|k, _| !matches!(k, Kind::Path(_)));
+            cache.shrink_to_fit();
         }
         cache.entry(kind.clone()).or_insert_with(|| load_type_name(kind)).clone()
     })

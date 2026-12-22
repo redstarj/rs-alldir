@@ -326,6 +326,7 @@ fn image_dims(path: &Path) -> Option<(u32, u32)> {
     if let Ok(mut c) = cache.lock() {
         if c.len() > 128 {
             c.clear();
+            c.shrink_to_fit();
         }
         c.insert(path.to_path_buf(), dims);
     }

@@ -10,6 +10,7 @@ Fixed
 - Split archives could not be opened ("invalid Zip archive: Could not find EOCD"). Parts named `name.zip.001`, `name.7z.001`, plain `name.001`, and the old `name.z01` + `name.zip` form now open from any part: the parts are read as one continuous file in place, without joining them into a temporary file. Listing, preview, and extraction work; editing inside a split archive is refused as read-only, and a missing part is reported by name
 - F5 copied to the other panel instead of refreshing, so trying to refresh made stray copies. Refresh is now F5 like Windows (Ctrl+R also still works), and copy/move to the other panel moved to Ctrl+F5 / Ctrl+F6. Menu labels, help, and the README follow; keys you customized yourself are kept
 - Turning search off or closing it dropped CPU but never returned memory. Candidates are now collected as index numbers and only turned into paths after selection, folder-walk candidates keep only the most recent ones up to the limit, and ending/turning off search, closing the search window, or turning the content index off clears results and cache and returns the working set to Windows
+- Settings > About & updates now shows memory usage with a "Return memory" button and a "Memory diagnostic log" switch. With the log on, each return appends before/after usage to `memory-log.txt` in the settings folder (restarting at 256KB). Icon, type-name, and image-size caches also shrink their capacity when cleared. Other habitual holders are all capped: thumbnails 512/32MB, icons and type names 512, document text cache 5,000/32MB, image sizes 128
 - Document content search read at most 5,000 files but never said so, and it took them in index order, so it searched one end of the drive. There is no separate content index (the Settings option is a cache of text already read), so candidates must be read one by one. They are now taken most-recently-modified first, and when the 5,000 limit cuts candidates off, the status line says so with the candidate count
 
 ### 한국어
@@ -18,6 +19,7 @@ Fixed
 - 분할 압축 파일을 열 수 없었습니다("올바른 zip 파일이 아닙니다: Could not find EOCD"). `이름.zip.001`, `이름.7z.001`, 그냥 `이름.001`, 옛 `이름.z01`+`이름.zip` 꼴을 어느 조각에서 열어도 전체가 열립니다. 조각을 임시 파일로 합치지 않고 그 자리에서 이어 읽습니다. 목록·미리보기·풀기가 되고, 안에서 고치는 것은 읽기 전용으로 거절하며, 빠진 조각은 이름으로 알려 줍니다
 - F5가 새로 고침이 아니라 반대 패널 복사로 동작해서, 새로 고침하려다 엉뚱한 복사본이 생겼습니다. 새로 고침은 윈도우처럼 F5로 바꾸고(Ctrl+R도 그대로 됨), 반대 패널 복사/이동은 Ctrl+F5/Ctrl+F6으로 옮겼습니다. 메뉴 표기·도움말·README도 맞췄고, 직접 바꾼 단축키는 그대로 둡니다
 - 검색을 켰다 끄거나 닫아도 CPU만 줄고 메모리는 돌아오지 않았습니다. 후보 경로를 전부 만들던 것을 번호만 모아 골라낸 뒤에만 경로를 만들게 바꾸고, 폴더 순회 후보도 최근 것 상한만큼만 들고 있게 했으며, 검색 종료·끄기·창 닫기·내용 색인 끄기 때 결과와 캐시를 비우고 힙을 다듬어 작업 집합을 윈도우에 돌려줍니다
+- 설정 → 정보 및 업데이트에 메모리 사용량 표시와 "메모리 반환" 버튼, "메모리 진단 로그" 스위치를 넣었습니다. 로그를 켜면 반환할 때마다 설정 폴더 `memory-log.txt`에 전후 사용량을 한 줄씩 남깁니다(256KB에서 새로 시작). 아이콘·유형 이름·그림 크기 캐시도 비울 때 용량을 줄입니다. 다른 상습 보유자는 모두 상한이 있습니다: 썸네일 512개/32MB, 아이콘·유형 이름 512개, 문서 글 캐시 5,000개/32MB, 그림 크기 128개
 - 문서 내용 검색은 최대 5,000개 파일까지만 읽으면서 그 사실을 알리지 않았고, 색인 순서대로 앞부분만 읽어 드라이브 한쪽만 뒤졌습니다. 문서 내용 전용 색인은 없어(설정 옵션은 읽은 글 캐시입니다) 후보를 하나씩 읽어야 합니다. 이제 최근 수정한 파일부터 읽고, 5,000개 상한에 걸리면 상태 줄에 후보 수와 함께 알려 줍니다
 
 ## 0.21.42 (2026-12-22)

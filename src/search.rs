@@ -255,7 +255,7 @@ pub fn search_contents_in_progress(
     let hits: Vec<SearchHit> = results.into_iter().flatten().take(limit).collect();
     if candidates.len() >= 1_000 {
         // 후보 경로와 추출한 글이 잡았던 메모리를 윈도우에 돌려준다.
-        crate::memtrim::trim();
+        crate::memtrim::trim("content-search");
     }
     hits
 }

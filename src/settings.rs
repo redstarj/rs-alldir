@@ -105,6 +105,8 @@ pub struct Settings {
     pub remember_folder_view: bool,
     /// 병렬처리: 압축 풀기·문서 내용 검색을 여러 코어에 나눠 돌린다. 기본 꺼짐.
     pub parallel: bool,
+    /// 메모리 진단 로그(개발용). 켜면 메모리 반환 때마다 설정 폴더에 전후 사용량을 남긴다.
+    pub mem_log: bool,
     /// 폴더별 보기: "경로\t보기\t정렬" 한 줄씩, 최근 것이 앞, 최대 200개.
     pub folder_views: Vec<String>,
     /// 확장자 색상 규칙 `jpg,png=#e5c07b` 목록. 앞 규칙이 이긴다.
@@ -213,6 +215,7 @@ impl Default for Settings {
             folder_size: false,
             remember_folder_view: true,
             parallel: false,
+            mem_log: false,
             folder_views: Vec::new(),
             ext_colors: crate::tools::default_ext_colors(),
             workspaces: Vec::new(),
@@ -543,6 +546,7 @@ impl Settings {
         line("folder_size", bool_text(self.folder_size));
         line("remember_folder_view", bool_text(self.remember_folder_view));
         line("parallel", bool_text(self.parallel));
+        line("mem_log", bool_text(self.mem_log));
         line("welcome_seen", bool_text(self.welcome_seen));
         for item in &self.folder_views { line("folder_view", item); }
         line("fav_sort", &self.fav_sort);
@@ -792,6 +796,7 @@ impl Settings {
                 "folder_size" => set_bool(&mut s.folder_size, value),
                 "remember_folder_view" => set_bool(&mut s.remember_folder_view, value),
                 "parallel" => set_bool(&mut s.parallel, value),
+                "mem_log" => set_bool(&mut s.mem_log, value),
                 "welcome_seen" => set_bool(&mut s.welcome_seen, value),
                 "folder_view" => {
                     if !seen_folder_views { s.folder_views.clear(); seen_folder_views = true; }
@@ -897,6 +902,7 @@ mod tests {
             folder_size: true,
             remember_folder_view: false,
             parallel: true,
+            mem_log: true,
             folder_views: vec!["C:\\x\tgrid\tsize_desc".into()],
             ext_colors: vec!["jpg,png=#e5c07b".into()],
             welcome_seen: true,

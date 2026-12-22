@@ -79,7 +79,7 @@ enum Column {
 impl Drop for SearchView {
     fn drop(&mut self) {
         // 검색 창이 닫히면 결과·후보가 잡았던 메모리를 돌려준다.
-        crate::memtrim::trim();
+        crate::memtrim::trim("search-window-close");
     }
 }
 
@@ -703,7 +703,7 @@ impl Render for SearchView {
         kind_row = kind_row.child(self.chip("content", tx("문서 내용"), self.content).on_click(cx.listener(|this, _, _, cx| {
             this.content = !this.content;
             if !this.content {
-                crate::memtrim::trim();
+                crate::memtrim::trim("content-chip-off-window");
             }
             this.refresh(cx);
         })));

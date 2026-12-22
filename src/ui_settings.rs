@@ -1355,6 +1355,22 @@ impl App {
                             row(&t, "R.S AllDir", updating::VERSION, div().into_any_element()),
                             row(&t, tx("업데이트"), self.update_status_text(), button(&t, self.update_text(), "update", cx)),
                             row(&t, tx("새 버전 자동 확인"), "", switch(&t, "update_check", s.update_check, cx)),
+                            row(
+                                &t,
+                                tx("메모리"),
+                                crate::memtrim::usage()
+                                    .map(|(ws, private)| {
+                                        format!("{:.0} MB / {:.0} MB", ws as f64 / 1_048_576.0, private as f64 / 1_048_576.0)
+                                    })
+                                    .unwrap_or_default(),
+                                button(&t, tx("메모리 반환"), "mem_trim", cx),
+                            ),
+                            row(
+                                &t,
+                                tx("메모리 진단 로그"),
+                                tx("반환할 때마다 설정 폴더 memory-log.txt에 전후 사용량을 남깁니다"),
+                                switch(&t, "mem_log", s.mem_log, cx),
+                            ),
                         ],
                     ),
                     card(
@@ -1759,6 +1775,17 @@ impl App {
                 "parallel" => {
                     self.settings.parallel = !self.settings.parallel;
                     crate::parallel::set_enabled(self.settings.parallel);
+                }
+                "mem_trim" => {
+                    crate::memtrim::trim("manual");
+                    self.status = tx("메모리를 윈도우에 돌려줬습니다").into();
+                }
+                "mem_log" => {
+                    self.settings.mem_log = !self.settings.mem_log;
+                    crate::memtrim::set_log(self.settings.mem_log);
+                    if self.settings.mem_log {
+                        crate::memtrim::trim("log-on");
+                    }
                 }
                 "remember_folder_view" => self.settings.remember_folder_view = !self.settings.remember_folder_view,
                 "folder_views_clear" => self.settings.folder_views.clear(),

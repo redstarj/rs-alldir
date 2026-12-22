@@ -317,7 +317,7 @@ pub fn clear() {
     let _save = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::remove_file(cache_path());
     // 캐시가 잡았던 메모리(최대 32MB)를 윈도우에 돌려준다.
-    crate::memtrim::trim();
+    crate::memtrim::trim("content-index-off");
 }
 
 /// 파일 하나의 글. `search.rs`의 기존 추출과 같은 규칙이다:
@@ -428,7 +428,7 @@ fn search_in_with(
     if candidates.len() >= 1_000 {
         // 캐시에 남는 글(상한 32MB) 말고, 후보·추출 과정이 잡았던
         // 메모리는 윈도우에 돌려준다.
-        crate::memtrim::trim();
+        crate::memtrim::trim("content-search-cached");
     }
     hits
 }

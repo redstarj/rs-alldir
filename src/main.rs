@@ -1419,7 +1419,7 @@ impl App {
         self.search_query.shrink_to_fit();
         self.search_progress = None;
         // 검색이 잡았던 후보·문서 글 메모리를 윈도우에 돌려준다.
-        crate::memtrim::trim();
+        crate::memtrim::trim("search-close");
     }
 
     /// 내용 검색 진행 숫자가 화면에 반영되게 잠깐마다 다시 그린다.
@@ -3759,7 +3759,7 @@ impl App {
                         this.search_content = !this.search_content;
                         if !this.search_content {
                             // 내용 검색을 끄면 후보·문서 글이 잡았던 메모리를 돌려준다.
-                            crate::memtrim::trim();
+                            crate::memtrim::trim("content-chip-off");
                         }
                         this.run_search(cx);
                         cx.notify();
@@ -3993,6 +3993,7 @@ fn main() {
                     lang::set_current(lang::Lang::parse(&settings.language));
                     settings::FONT_SIZE.store(settings.font_size, Ordering::Relaxed);
                     parallel::set_enabled(settings.parallel);
+                    memtrim::set_log(settings.mem_log);
                     let shortcuts0 = settings.shortcuts.clone();
                     let home = std::env::var("USERPROFILE")
                         .map(PathBuf::from)
