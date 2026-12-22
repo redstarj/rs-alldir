@@ -33,6 +33,7 @@ mod indexer;
 mod indexing;
 mod kinds;
 mod query;
+mod memtrim;
 mod winmemory;
 mod winstate;
 mod input;
@@ -1411,9 +1412,14 @@ impl App {
         self.search_open = false;
         self.cancel_input();
         self.search_hits.clear();
+        self.search_hits.shrink_to_fit();
         self.search_sel = None;
         self.clear_hit_preview();
         self.search_query.clear();
+        self.search_query.shrink_to_fit();
+        self.search_progress = None;
+        // 검색이 잡았던 후보·문서 글 메모리를 윈도우에 돌려준다.
+        crate::memtrim::trim();
     }
 
     /// 내용 검색 진행 숫자가 화면에 반영되게 잠깐마다 다시 그린다.
@@ -1483,7 +1489,13 @@ impl App {
                             // 후보만 색인에서 모으고, 읽기는 잠금을 놓고 한다.
                             let candidates = {
                                 let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                                indexing::content_candidates(&index, 5_000)
+                                let (candidates, total) = indexing::content_candidates(&index, search::CONTENT_LIMIT);
+                                if total > candidates.len() {
+                                    if let Some(p) = &progress {
+                                        p.set_capped(total);
+                                    }
+                                }
+                                candidates
                             };
                             if content_index {
                                 content_index::search_contents_in_progress(candidates, &text, 300, progress.as_deref())
@@ -2796,7 +2808,7 @@ impl App {
             }
             "backspace" => self.nav(a, netjobs::Nav::Up),
             "tab" => self.active = (a + 1) % self.panels.len(),
-            // Delete·F2·F5·F6은 단축키 표에서 처리한다. 설정에서 키를 바꾸면 옛 키는 더 이상 먹지 않는다.
+            // Delete·F2·F5·Ctrl+F5/Ctrl+F6은 단축키 표에서 처리한다. 설정에서 키를 바꾸면 옛 키는 더 이상 먹지 않는다.
             // Shift가 섞인 F키(Shift+F2 등)는 예전처럼 Shift를 뺀 키로 받는다.
             _ if mods.shift && !mods.alt && self.keymap.action_for(false, false, false, key).is_some() && key != "delete" => {
                 if let Some(act) = self.keymap.action_for(false, false, false, key) {
@@ -3628,7 +3640,11 @@ impl App {
         } else if self.search_busy {
             match self.search_progress.as_ref().map(|p| p.snapshot()) {
                 Some((done, total)) if total > 0 => {
-                    tf!("문서 내용 찾는 중… {} / {}개 파일", crate::format::fmt_count(done as u64), crate::format::fmt_count(total as u64))
+                    format!(
+                        "{}{}",
+                        tf!("문서 내용 찾는 중… {} / {}개 파일", crate::format::fmt_count(done as u64), crate::format::fmt_count(total as u64)),
+                        search::capped_note(self.search_progress.as_deref())
+                    )
                 }
                 Some(_) => tx("문서 내용 후보 모으는 중…").to_string(),
                 None => tx("찾는 중…").to_string(),
@@ -3636,11 +3652,11 @@ impl App {
         } else if self.search_stopped {
             tf!("검색을 멈췄습니다 · 그때까지 {}개", self.search_hits.len())
         } else if self.search_hits.is_empty() {
-            tx("결과 없음").to_string()
+            format!("{}{}", tx("결과 없음"), search::capped_note(self.search_progress.as_deref()))
         } else if self.search_hits.len() >= if self.search_all { 300 } else { 500 } {
             tf!("{}개까지만 표시합니다 · 검색어를 좁혀 보세요", self.search_hits.len())
         } else {
-            tf!("{}개", self.search_hits.len())
+            format!("{}{}", tf!("{}개", self.search_hits.len()), search::capped_note(self.search_progress.as_deref()))
         };
 
         let sel_hit = self.search_sel.and_then(|i| self.search_hits.get(i));
@@ -3741,6 +3757,10 @@ impl App {
                     .children(kind_chips)
                     .child(chip(("scontent", 0), tx("문서 내용").to_string(), self.search_content).on_click(cx.listener(|this, _, _, cx| {
                         this.search_content = !this.search_content;
+                        if !this.search_content {
+                            // 내용 검색을 끄면 후보·문서 글이 잡았던 메모리를 돌려준다.
+                            crate::memtrim::trim();
+                        }
                         this.run_search(cx);
                         cx.notify();
                     }))),

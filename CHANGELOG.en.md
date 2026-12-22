@@ -2,6 +2,14 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.43 (2026-12-22)
+
+Fixed
+- Split archives could not be opened ("invalid Zip archive: Could not find EOCD"). Parts named `name.zip.001`, `name.7z.001`, plain `name.001`, and the old `name.z01` + `name.zip` form now open from any part: the parts are read as one continuous file in place, without joining them into a temporary file. Listing, preview, and extraction work; editing inside a split archive is refused as read-only, and a missing part is reported by name
+- F5 copied to the other panel instead of refreshing, so trying to refresh made stray copies. Refresh is now F5 like Windows (Ctrl+R also still works), and copy/move to the other panel moved to Ctrl+F5 / Ctrl+F6. Menu labels, help, and the README follow; keys you customized yourself are kept
+- Turning search off or closing it dropped CPU but never returned memory. Candidates are now collected as index numbers and only turned into paths after selection, folder-walk candidates keep only the most recent ones up to the limit, and ending/turning off search, closing the search window, or turning the content index off clears results and cache and returns the working set to Windows
+- Document content search read at most 5,000 files but never said so, and it took them in index order, so it searched one end of the drive. There is no separate content index (the Settings option is a cache of text already read), so candidates must be read one by one. They are now taken most-recently-modified first, and when the 5,000 limit cuts candidates off, the status line says so with the candidate count
+
 ## 0.21.42 (2026-12-22)
 
 ### English

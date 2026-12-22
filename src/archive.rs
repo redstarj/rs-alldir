@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -34,11 +34,174 @@ enum Kind {
     SevenZ,
 }
 
+fn ext_of(path: &Path) -> Option<String> {
+    path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
+}
+
+/// 분할 조각 확장자(.001, .002…)인지. 세 자리 숫자로 본다.
+fn is_part_ext(ext: &str) -> bool {
+    ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) && ext != "000"
+}
+
+/// 첫 조각 앞부분의 마법 숫자로 형식을 알아낸다 (이름.001 꼴).
+fn sniff_kind(path: &Path) -> Option<Kind> {
+    let mut head = [0u8; 6];
+    let mut f = File::open(path).ok()?;
+    let n = f.read(&mut head).ok()?;
+    if n >= 4 && &head[..2] == b"PK" {
+        Some(Kind::Zip)
+    } else if n >= 6 && head == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
+        Some(Kind::SevenZ)
+    } else {
+        None
+    }
+}
+
 fn kind_of(path: &Path) -> Option<Kind> {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match ext_of(path).as_deref() {
         Some("zip") | Some("cbz") => Some(Kind::Zip),
         Some("7z") | Some("cb7") => Some(Kind::SevenZ),
+        // 분할 압축 조각: 이름.zip.001은 안쪽 확장자로, 이름.001은 마법 숫자로 가른다.
+        // 어느 조각을 열어도 첫 조각부터 이어 읽는다.
+        Some(ext) if is_part_ext(ext) => match path.with_extension("").extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("zip") | Some("cbz") => Some(Kind::Zip),
+            Some("7z") | Some("cb7") => Some(Kind::SevenZ),
+            _ => sniff_kind(&first_part_path(path)),
+        },
+        // 옛 분할 zip의 앞 조각(.z01, .z02…). 마지막 조각은 .zip이다.
+        Some(ext) if ext.len() == 3 && ext.starts_with('z') && ext[1..].bytes().all(|b| b.is_ascii_digit()) => Some(Kind::Zip),
         _ => None,
+    }
+}
+
+/// 분할 압축인지 (조각 이름이거나, .zip 옆에 .z01 조각이 있는 경우).
+pub fn is_split(path: &Path) -> bool {
+    match ext_of(path).as_deref() {
+        Some(ext) if is_part_ext(ext) => kind_of(path).is_some(),
+        Some(ext) if ext.len() == 3 && ext.starts_with('z') && ext[1..].bytes().all(|b| b.is_ascii_digit()) => true,
+        Some("zip") | Some("cbz") => path.with_extension("z01").is_file(),
+        _ => false,
+    }
+}
+
+/// 조각 이름에서 첫 조각 경로를 만든다 (이름.zip.003 -> 이름.zip.001).
+fn first_part_path(path: &Path) -> PathBuf {
+    match ext_of(path).as_deref() {
+        Some(ext) if is_part_ext(ext) => path.with_extension("001"),
+        Some(ext) if ext.len() == 3 && ext.starts_with('z') => path.with_extension("z01"),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// 이어 읽을 조각 경로들을 차례로 모은다. 분할이 아니면 자기 하나만.
+fn part_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let ext = ext_of(path).unwrap_or_default();
+    if is_part_ext(&ext) {
+        let base = path.with_extension("");
+        let mut parts = Vec::new();
+        for n in 1..=999u32 {
+            let part = PathBuf::from(format!("{}.{n:03}", base.display()));
+            if part.is_file() {
+                parts.push(part);
+            } else if n == 1 {
+                return Err(tf!("분할 압축 첫 조각이 없습니다: {}", part.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+            } else {
+                // 다음 조각이 있는데 중간이 비면 빠진 조각을 알려 준다.
+                let next = PathBuf::from(format!("{}.{:03}", base.display(), n + 1));
+                if next.is_file() {
+                    return Err(tf!("분할 압축 조각이 없습니다: {}", part.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                }
+                break;
+            }
+        }
+        return Ok(parts);
+    }
+    // 옛 분할 zip: 이름.z01, 이름.z02, …, 이름.zip(마지막).
+    let stem = path.with_extension("");
+    if ext == "zip" || ext == "cbz" || (ext.len() == 3 && ext.starts_with('z')) {
+        if stem.with_extension("z01").is_file() {
+            let mut parts = Vec::new();
+            for n in 1..=99u32 {
+                let part = stem.with_extension(format!("z{n:02}"));
+                if part.is_file() {
+                    parts.push(part);
+                } else {
+                    break;
+                }
+            }
+            let last = stem.with_extension("zip");
+            if !last.is_file() {
+                return Err(tf!("분할 압축 조각이 없습니다: {}", last.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+            }
+            parts.push(last);
+            return Ok(parts);
+        }
+    }
+    Ok(vec![path.to_path_buf()])
+}
+
+/// 조각 파일들을 하나의 이어진 파일처럼 읽는 리더. 분할 압축을 풀지 않고
+/// 그 자리에서 열기 위해서다 (조각을 합친 임시 파일을 만들지 않는다).
+struct PartReader {
+    parts: Vec<(File, u64)>,
+    starts: Vec<u64>,
+    total: u64,
+    pos: u64,
+}
+
+impl PartReader {
+    fn open(path: &Path) -> Result<PartReader, String> {
+        let mut parts = Vec::new();
+        let mut starts = Vec::new();
+        let mut total = 0u64;
+        for part in part_paths(path)? {
+            let f = File::open(&part).map_err(|e| tf!("압축 파일을 열 수 없습니다: {e}"; e))?;
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            starts.push(total);
+            total += len;
+            parts.push((f, len));
+        }
+        Ok(PartReader { parts, starts, total, pos: 0 })
+    }
+}
+
+impl Read for PartReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total {
+            return Ok(0);
+        }
+        // 지금 위치가 든 조각을 찾는다.
+        let idx = match self.starts.binary_search(&self.pos) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        let (file, len) = &mut self.parts[idx];
+        let within = self.pos - self.starts[idx];
+        if within >= *len {
+            // 빈 조각이면 다음 조각으로 넘어간다.
+            self.pos = self.starts[idx] + *len;
+            return self.read(buf);
+        }
+        file.seek(SeekFrom::Start(within))?;
+        let room = (*len - within).min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..room])?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for PartReader {
+    fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
+        let next = match at {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(n) => self.total as i128 + n as i128,
+            SeekFrom::Current(n) => self.pos as i128 + n as i128,
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.pos = next as u64;
+        Ok(self.pos)
     }
 }
 
@@ -150,9 +313,16 @@ struct Raw {
     encrypted: bool,
 }
 
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>, String> {
-    let f = File::open(path).map_err(|e| tf!("압축 파일을 열 수 없습니다: {e}"; e))?;
-    zip::ZipArchive::new(f).map_err(|e| tf!("올바른 zip 파일이 아닙니다: {e}"; e))
+fn open_zip(path: &Path) -> Result<zip::ZipArchive<PartReader>, String> {
+    let f = PartReader::open(path)?;
+    let split = is_split(path);
+    zip::ZipArchive::new(f).map_err(|e| {
+        if split {
+            tf!("분할 압축을 읽지 못했습니다. 조각이 모두 같은 폴더에 있는지 확인하세요: {e}"; e)
+        } else {
+            tf!("올바른 zip 파일이 아닙니다: {e}"; e)
+        }
+    })
 }
 
 /// 7z 오류를 화면 문구로 바꾼다. 암호 항목을 읽다 난 오류는 암호 문제로 본다.
@@ -171,10 +341,11 @@ fn sz_err(e: sevenz_rust2::Error, pw: Option<&str>, encrypted: bool) -> String {
     }
 }
 
-fn open_7z(path: &Path, pw: Option<&str>) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
+fn open_7z(path: &Path, pw: Option<&str>) -> Result<sevenz_rust2::ArchiveReader<PartReader>, String> {
     let password = sevenz_rust2::Password::from(pw.unwrap_or(""));
+    let reader = PartReader::open(path)?;
     // 헤더까지 암호화된 7z는 여는 단계에서 암호가 확인된다.
-    sevenz_rust2::ArchiveReader::open(path, password).map_err(|e| sz_err(e, pw, true))
+    sevenz_rust2::ArchiveReader::new(reader, password).map_err(|e| sz_err(e, pw, true))
 }
 
 /// 안전 검사를 통과한 항목 목록. 위험한 이름의 항목은 조용히 빠진다.
@@ -217,16 +388,13 @@ fn scan(path: &Path, pw: Option<&str>) -> Result<Vec<Raw>, String> {
 pub fn needs_password(path: &Path) -> bool {
     match kind_of(path) {
         Some(Kind::SevenZ) => {
-            let password = sevenz_rust2::Password::from("");
-            match sevenz_rust2::ArchiveReader::open(path, password) {
+            match open_7z(path, None) {
                 Ok(reader) => {
                     let ar = reader.archive();
                     ar.files.iter().enumerate().any(|(idx, f)| !f.is_directory() && ar.is_file_encrypted(idx))
                 }
                 // 헤더까지 암호화돼 암호 없이는 목록조차 못 읽는 경우.
-                Err(sevenz_rust2::Error::PasswordRequired)
-                | Err(sevenz_rust2::Error::MaybeBadPassword(_)) => true,
-                Err(_) => false,
+                Err(e) => e == crate::lang::tx(PW_REQUIRED) || e == crate::lang::tx(PW_WRONG),
             }
         }
         Some(Kind::Zip) => match open_zip(path) {
@@ -720,6 +888,9 @@ pub fn edit_blocked(path: &Path) -> Option<String> {
         Some(Kind::SevenZ) => Some(
             crate::lang::tx("7z 압축 파일은 안에서 바꿀 수 없습니다 (읽기 전용). 풀어서 고친 뒤 다시 압축하세요.").into(),
         ),
+        Some(Kind::Zip) if is_split(path) => Some(
+            crate::lang::tx("분할 압축 파일은 안에서 바꿀 수 없습니다 (읽기 전용). 풀어서 고친 뒤 다시 압축하세요.").into(),
+        ),
         Some(Kind::Zip) if needs_password(path) => Some(
             crate::lang::tx("암호가 걸린 압축 파일은 안에서 바꿀 수 없습니다. 암호를 풀어 다시 압축한 뒤 고치세요.").into(),
         ),
@@ -752,7 +923,7 @@ struct Meta {
     is_dir: bool,
 }
 
-fn zip_metas(ar: &mut zip::ZipArchive<File>) -> Result<Vec<Meta>, String> {
+fn zip_metas(ar: &mut zip::ZipArchive<PartReader>) -> Result<Vec<Meta>, String> {
     let mut out = Vec::with_capacity(ar.len());
     for idx in 0..ar.len() {
         let f = ar.by_index_raw(idx).map_err(edit_err)?;
@@ -794,7 +965,7 @@ fn create_temp(zip_path: &Path) -> Result<(PathBuf, File), String> {
 /// 더 넣을 것을 쓰면 된다. 마지막 인수는 임시 파일 경로다(자기 자신을 넣지 않게).
 fn rewrite_zip<T>(
     zip_path: &Path,
-    plan: impl FnOnce(&[Meta], &mut zip::ZipArchive<File>, &mut zip::ZipWriter<File>, &Path) -> Result<T, String>,
+    plan: impl FnOnce(&[Meta], &mut zip::ZipArchive<PartReader>, &mut zip::ZipWriter<File>, &Path) -> Result<T, String>,
 ) -> Result<T, String> {
     if kind_of(zip_path) != Some(Kind::Zip) {
         return Err(edit_blocked(zip_path).unwrap_or_default());
@@ -835,7 +1006,7 @@ fn rewrite_zip<T>(
 
 /// `keeps`대로 항목들을 새 zip에 옮긴다. 파일은 압축된 채로, 폴더는 이름과 날짜만 옮긴다.
 fn copy_entries(
-    src: &mut zip::ZipArchive<File>,
+    src: &mut zip::ZipArchive<PartReader>,
     writer: &mut zip::ZipWriter<File>,
     metas: &[Meta],
     keeps: &[Keep],
@@ -1528,6 +1699,51 @@ mod tests {
             }
         }
         w.finish().unwrap();
+    }
+
+    #[test]
+    fn split_archives_open_from_any_part() {
+        let d = temp_dir("split");
+        // 이름.zip.001/.002/.003: 어느 조각을 열어도 전체가 보인다.
+        let whole = d.join("whole.zip");
+        make_zip(&whole, &[("a.txt", &vec![b'x'; 5000]), ("dir/b.txt", b"hello")]);
+        let bytes = std::fs::read(&whole).unwrap();
+        let third = bytes.len() / 3;
+        for (n, chunk) in [&bytes[..third], &bytes[third..third * 2], &bytes[third * 2..]].iter().enumerate() {
+            std::fs::write(d.join(format!("book.zip.{:03}", n + 1)), chunk).unwrap();
+        }
+        for part in ["book.zip.001", "book.zip.002", "book.zip.003"] {
+            let p = d.join(part);
+            assert!(is_archive(&p) && is_split(&p), "{part}");
+            let items = list(&p, "").unwrap();
+            assert_eq!(items.len(), 2, "{part}");
+            assert_eq!(read(&p, "dir/b.txt", 100).unwrap(), b"hello", "{part}");
+        }
+        // 분할은 읽기 전용이다.
+        assert!(edit_blocked(&d.join("book.zip.001")).is_some());
+        // 이름.001 꼴은 마법 숫자로 알아낸다.
+        std::fs::write(d.join("plain.001"), &bytes[..third]).unwrap();
+        std::fs::write(d.join("plain.002"), &bytes[third..]).unwrap();
+        assert!(is_archive(&d.join("plain.001")));
+        assert_eq!(read(&d.join("plain.002"), "dir/b.txt", 100).unwrap(), b"hello");
+        // 옛 분할 zip: 이름.z01 + 이름.zip.
+        std::fs::write(d.join("old.z01"), &bytes[..third]).unwrap();
+        std::fs::write(d.join("old.zip"), &bytes[third..]).unwrap();
+        assert_eq!(read(&d.join("old.zip"), "dir/b.txt", 100).unwrap(), b"hello");
+        assert_eq!(read(&d.join("old.z01"), "dir/b.txt", 100).unwrap(), b"hello");
+        // 7z 분할도 같다.
+        let whole7 = d.join("whole.7z");
+        make_7z(&whole7, &[("a.txt", &vec![b'y'; 4000])], None, false);
+        let bytes7 = std::fs::read(&whole7).unwrap();
+        let half = bytes7.len() / 2;
+        std::fs::write(d.join("pack.7z.001"), &bytes7[..half]).unwrap();
+        std::fs::write(d.join("pack.7z.002"), &bytes7[half..]).unwrap();
+        assert_eq!(read(&d.join("pack.7z.001"), "a.txt", 100_000).unwrap().len(), 4000);
+        // 중간 조각이 빠지면 어느 조각이 없는지 알려 준다.
+        std::fs::remove_file(d.join("book.zip.002")).unwrap();
+        let err = list(&d.join("book.zip.001"), "").unwrap_err();
+        assert!(err.contains("book.zip.002"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

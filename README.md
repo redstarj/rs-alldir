@@ -63,7 +63,8 @@ use [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1).
 | Ctrl+E / Ctrl+M / Ctrl+I | Filter list / select by pattern / invert selection |
 | F2 / Ctrl+F2 | Rename / batch rename |
 | F4 | Edit |
-| F5 / F6 | Copy / move to the other panel |
+| F5 | Refresh (Ctrl+R also works) |
+| Ctrl+F5 / Ctrl+F6 | Copy / move to the other panel |
 | Delete / Shift+Delete | Delete (Recycle Bin) / delete permanently |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+N (Ctrl+N) | New folder |

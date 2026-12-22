@@ -76,6 +76,13 @@ enum Column {
     Date,
 }
 
+impl Drop for SearchView {
+    fn drop(&mut self) {
+        // 검색 창이 닫히면 결과·후보가 잡았던 메모리를 돌려준다.
+        crate::memtrim::trim();
+    }
+}
+
 struct SearchView {
     app: WeakEntity<MainApp>,
     main_window: Option<AnyWindowHandle>,
@@ -237,7 +244,14 @@ impl SearchView {
                     if content {
                         let candidates = {
                             let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                            crate::indexing::content_candidates(&index, 5_000)
+                            let (candidates, total) =
+                                crate::indexing::content_candidates(&index, crate::search::CONTENT_LIMIT);
+                            if total > candidates.len() {
+                                if let Some(p) = &progress {
+                                    p.set_capped(total);
+                                }
+                            }
+                            candidates
                         };
                         if content_index {
                             crate::content_index::search_contents_in_progress(candidates, &text, LIMIT, progress.as_deref())
@@ -688,6 +702,9 @@ impl Render for SearchView {
         }
         kind_row = kind_row.child(self.chip("content", tx("문서 내용"), self.content).on_click(cx.listener(|this, _, _, cx| {
             this.content = !this.content;
+            if !this.content {
+                crate::memtrim::trim();
+            }
             this.refresh(cx);
         })));
 
@@ -708,7 +725,11 @@ impl Render for SearchView {
         } else if self.searching {
             match self.progress.as_ref().map(|p| p.snapshot()) {
                 Some((done, total)) if total > 0 => {
-                    tf!("문서 내용 찾는 중… {} / {}개 파일", crate::format::fmt_count(done as u64), crate::format::fmt_count(total as u64))
+                    format!(
+                        "{}{}",
+                        tf!("문서 내용 찾는 중… {} / {}개 파일", crate::format::fmt_count(done as u64), crate::format::fmt_count(total as u64)),
+                        crate::search::capped_note(self.progress.as_deref())
+                    )
                 }
                 Some(_) => tx("문서 내용 후보 모으는 중…").to_string(),
                 None => tx("찾는 중…").to_string(),
@@ -720,9 +741,9 @@ impl Render for SearchView {
         } else if self.truncated {
             tf!("{}개 이상 (일부만 보임)", LIMIT)
         } else if self.results.is_empty() {
-            tx("결과 없음").to_string()
+            format!("{}{}", tx("결과 없음"), crate::search::capped_note(self.progress.as_deref()))
         } else {
-            tf!("{}개", self.results.len())
+            format!("{}{}", tf!("{}개", self.results.len()), crate::search::capped_note(self.progress.as_deref()))
         };
         let scanning = if self.scanning { format!(" · {}", tx("색인을 읽는 중이라 결과가 모자랄 수 있습니다")) } else { String::new() };
 

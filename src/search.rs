@@ -147,11 +147,18 @@ fn snippet_of(text: &str, terms: &[String]) -> Option<String> {
 
 /// 문서 내용 검색 진행 숫자. 백그라운드가 올리고 화면이 읽는다.
 /// 화면이 `cancel`을 부르면 백그라운드가 다음 파일 전에 멈춘다.
+/// 한 번의 문서 내용 검색에서 읽는 파일 수 상한. 문서 내용 전용 색인은 없어
+/// (설정의 문서 내용 색인은 읽은 글 캐시다) 후보를 하나씩 읽어야 하므로,
+/// 최근 수정한 파일부터 이만큼까지만 읽고 나머지는 화면에 알린다.
+pub const CONTENT_LIMIT: usize = 5_000;
+
 #[derive(Default)]
 pub struct ContentProgress {
     pub done: std::sync::atomic::AtomicUsize,
     pub total: std::sync::atomic::AtomicUsize,
     pub cancelled: std::sync::atomic::AtomicBool,
+    /// 상한에 걸리기 전 후보 전체 수. 0이면 안 걸렸고, usize::MAX면 더 있는데 수를 모른다.
+    pub capped_total: std::sync::atomic::AtomicUsize,
 }
 
 impl ContentProgress {
@@ -168,12 +175,38 @@ impl ContentProgress {
     pub fn tick(&self) {
         self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    pub fn set_capped(&self, total: usize) {
+        self.capped_total.store(total, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// 상한에 걸렸으면 후보 전체 수(모르면 usize::MAX).
+    pub fn capped(&self) -> Option<usize> {
+        match self.capped_total.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => None,
+            n => Some(n),
+        }
+    }
     pub fn snapshot(&self) -> (usize, usize) {
         // 전체를 먼저 읽고 본 수를 전체 안으로 자른다.
         // 따로 읽으면 처음에 본 수가 전체보다 크게 보이는 깨진 숫자가 나온다.
         let total = self.total.load(std::sync::atomic::Ordering::SeqCst);
         let done = self.done.load(std::sync::atomic::Ordering::SeqCst).min(total);
         (done, total)
+    }
+}
+
+/// 상한에 걸렸을 때 상태 줄에 붙일 안내. 안 걸렸으면 빈 글이다.
+pub fn capped_note(progress: Option<&ContentProgress>) -> String {
+    match progress.and_then(|p| p.capped()) {
+        Some(usize::MAX) => tf!(
+            " · 최근 수정한 {}개까지만 읽음 (문서 후보가 더 있음)",
+            crate::format::fmt_count(CONTENT_LIMIT as u64)
+        ),
+        Some(total) => tf!(
+            " · 최근 수정한 {}개까지만 읽음 (문서 후보 {}개)",
+            crate::format::fmt_count(CONTENT_LIMIT as u64),
+            crate::format::fmt_count(total as u64)
+        ),
+        None => String::new(),
     }
 }
 
@@ -192,12 +225,15 @@ pub fn search_contents_in_progress(
 ) -> Vec<SearchHit> {
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
     if let Some(p) = progress {
-        p.set_total(candidates.len().min(5_000));
+        p.set_total(candidates.len().min(CONTENT_LIMIT));
+        if candidates.len() > CONTENT_LIMIT {
+            p.set_capped(candidates.len());
+        }
     }
     if terms.is_empty() {
         return Vec::new();
     }
-    let candidates: Vec<PathBuf> = candidates.into_iter().take(5_000).collect();
+    let candidates: Vec<PathBuf> = candidates.into_iter().take(CONTENT_LIMIT).collect();
     // 병렬처리 옵션이 켜졌으면 후보를 코어에 나눠 읽는다. 결과 순서는 후보 순서 그대로다.
     // 이미 limit만큼 찾았으면 남은 파일은 읽지 않는다(순차 때와 같은 조기 종료).
     let found = std::sync::atomic::AtomicUsize::new(0);
@@ -216,7 +252,12 @@ pub fn search_contents_in_progress(
             .unwrap_or((0, 0));
         Some(SearchHit { path: path.clone(), is_dir: false, size, secs, snippet })
     });
-    results.into_iter().flatten().take(limit).collect()
+    let hits: Vec<SearchHit> = results.into_iter().flatten().take(limit).collect();
+    if candidates.len() >= 1_000 {
+        // 후보 경로와 추출한 글이 잡았던 메모리를 윈도우에 돌려준다.
+        crate::memtrim::trim();
+    }
+    hits
 }
 
 /// 폴더 아래 문서·글 파일 내용에서 찾는다 (백그라운드에서 부른다).
@@ -232,11 +273,27 @@ pub fn search_contents_walk_progress(
     limit: usize,
     progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
-    let mut candidates = Vec::new();
+    let candidates = collect_content_candidates(roots, progress);
+    search_contents_in_progress(candidates, query, limit, progress)
+}
+
+/// 폴더 아래 문서·글 파일 후보를 최근 수정한 순으로 모아 상한까지 자른다.
+/// 상한보다 많이 모으는 것은, 순회 순서대로 앞부분만 읽으면 엉뚱한 폴더만
+/// 뒤지는 일이 생기기 때문이다. 상한에 걸리면 진행 표시에 남긴다.
+pub(crate) fn collect_content_candidates(roots: &[PathBuf], progress: Option<&ContentProgress>) -> Vec<PathBuf> {
+    // 최근 수정한 상한만큼만 힙에 들고 있는다. 전부 모아 정렬하면 후보
+    // 경로 수만 개가 메모리를 잡았다가 검색 뒤에도 힙에 남는다.
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut heap: BinaryHeap<Reverse<(u64, usize, PathBuf)>> = BinaryHeap::new();
+    let mut seen = 0usize;
+    let mut seq = 0usize;
     let mut stack: Vec<PathBuf> = roots.to_vec();
     let mut visited = 0usize;
+    let mut more = false;
     while let Some(dir) = stack.pop() {
-        if candidates.len() >= 5_000 || visited > 300_000 || progress.is_some_and(|p| p.is_cancelled()) {
+        if visited > 300_000 || progress.is_some_and(|p| p.is_cancelled()) {
+            more = visited > 300_000;
             break;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -246,11 +303,33 @@ pub fn search_contents_walk_progress(
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 stack.push(path);
             } else if is_searchable_content(&path) {
-                candidates.push(path);
+                seen += 1;
+                seq += 1;
+                let secs = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                if heap.len() < CONTENT_LIMIT {
+                    heap.push(Reverse((secs, seq, path)));
+                } else if heap.peek().is_some_and(|Reverse((oldest, _, _))| secs > *oldest) {
+                    heap.pop();
+                    heap.push(Reverse((secs, seq, path)));
+                }
             }
         }
     }
-    search_contents_in_progress(candidates, query, limit, progress)
+    if let Some(p) = progress {
+        if more {
+            p.set_capped(usize::MAX);
+        } else if seen > CONTENT_LIMIT {
+            p.set_capped(seen);
+        }
+    }
+    let mut out: Vec<(u64, PathBuf)> = heap.into_iter().map(|Reverse((secs, _, p))| (secs, p)).collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
 #[cfg(test)]

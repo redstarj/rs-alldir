@@ -25,9 +25,7 @@ pub const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 /// 파일 하나에서 담는 글자 수 상한.
 pub const MAX_CHARS_PER_FILE: usize = 200_000;
 /// 한 번의 검색에서 읽는 후보 상한. `search.rs`의 기존 상한과 같다.
-const MAX_CANDIDATES: usize = 5_000;
-/// 폴더 순회에서 보는 항목 상한. `search.rs`의 기존 상한과 같다.
-const MAX_VISITED: usize = 300_000;
+const MAX_CANDIDATES: usize = crate::search::CONTENT_LIMIT;
 /// 글 파일에서 읽는 바이트 상한. `search.rs`의 기존 읽기와 같다.
 const MAX_TEXT_READ: u64 = 1024 * 1024;
 
@@ -134,6 +132,7 @@ impl ContentCache {
     /// 메모리 캐시를 비운다. 진행 중인 검색이 다시 담지 않게 세대를 올린다.
     fn reset(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
         self.total_bytes = 0;
         self.dirty = false;
         self.generation += 1;
@@ -317,6 +316,8 @@ pub fn clear() {
     // 검색도 세대(epoch)가 바뀌어 캐시에 다시 담지 않는다.
     let _save = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::remove_file(cache_path());
+    // 캐시가 잡았던 메모리(최대 32MB)를 윈도우에 돌려준다.
+    crate::memtrim::trim();
 }
 
 /// 파일 하나의 글. `search.rs`의 기존 추출과 같은 규칙이다:
@@ -373,6 +374,9 @@ fn search_in_with(
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
     if let Some(p) = progress {
         p.set_total(candidates.len().min(MAX_CANDIDATES));
+        if candidates.len() > MAX_CANDIDATES {
+            p.set_capped(candidates.len());
+        }
     }
     if terms.is_empty() || limit == 0 {
         return Vec::new();
@@ -420,30 +424,18 @@ fn search_in_with(
         found.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(SearchHit { path: path.clone(), is_dir: false, size, secs, snippet })
     });
-    results.into_iter().flatten().take(limit).collect()
+    let hits: Vec<SearchHit> = results.into_iter().flatten().take(limit).collect();
+    if candidates.len() >= 1_000 {
+        // 캐시에 남는 글(상한 32MB) 말고, 후보·추출 과정이 잡았던
+        // 메모리는 윈도우에 돌려준다.
+        crate::memtrim::trim();
+    }
+    hits
 }
 
-/// 폴더 아래 문서·글 파일 후보를 모은다. `search.rs`의 순회 상한과 같다.
+/// 폴더 아래 문서·글 파일 후보를 모은다. 최근 수정 순·상한은 `search.rs`와 같다.
 fn collect_candidates(roots: &[PathBuf], progress: Option<&ContentProgress>) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    let mut stack: Vec<PathBuf> = roots.to_vec();
-    let mut visited = 0usize;
-    while let Some(dir) = stack.pop() {
-        if candidates.len() >= MAX_CANDIDATES || visited > MAX_VISITED || progress.is_some_and(|p| p.is_cancelled()) {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for entry in rd.filter_map(|e| e.ok()) {
-            visited += 1;
-            let path = entry.path();
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                stack.push(path);
-            } else if crate::search::is_searchable_content(&path) {
-                candidates.push(path);
-            }
-        }
-    }
-    candidates
+    crate::search::collect_content_candidates(roots, progress)
 }
 
 /// 전역 캐시를 처음 쓸 때 디스크에서 한 번 읽어 온다.
@@ -471,6 +463,9 @@ pub fn search_contents_in_progress(
 ) -> Vec<SearchHit> {
     if let Some(p) = progress {
         p.set_total(candidates.len().min(MAX_CANDIDATES));
+        if candidates.len() > MAX_CANDIDATES {
+            p.set_capped(candidates.len());
+        }
     }
     if candidates.is_empty() || query.trim().is_empty() || limit == 0 {
         return Vec::new();

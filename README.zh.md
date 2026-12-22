@@ -59,7 +59,8 @@
 | Ctrl+C / X / V / A | 复制 / 剪切 / 粘贴 / 全选 |
 | F2 / Ctrl+F2 | 重命名 / 批量重命名 |
 | F4 | 编辑 |
-| F5 / F6 | 复制 / 移动到另一面板 |
+| F5 | 刷新 (Ctrl+R也可以) |
+| Ctrl+F5 / Ctrl+F6 | 复制 / 移动到另一面板 |
 | Delete / Shift+Delete | 删除（回收站） / 永久删除 |
 | Ctrl+Z | 撤销 |
 | Ctrl+Shift+N | 新建文件夹 |

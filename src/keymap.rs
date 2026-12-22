@@ -68,12 +68,12 @@ pub const ALL: &[(Action, &str, &str)] = &[
     (Action::Copy, "copy", "Ctrl+C"),
     (Action::Cut, "cut", "Ctrl+X"),
     (Action::Paste, "paste", "Ctrl+V"),
-    (Action::Refresh, "refresh", "Ctrl+R"),
+    (Action::Refresh, "refresh", "F5"),
     (Action::NewFolder, "new_folder", "Ctrl+Shift+N"),
     (Action::Preview, "preview", "Ctrl+P"),
     (Action::PathInput, "path_input", "Ctrl+L"),
-    (Action::CopyOther, "copy_other", "F5"),
-    (Action::MoveOther, "move_other", "F6"),
+    (Action::CopyOther, "copy_other", "Ctrl+F5"),
+    (Action::MoveOther, "move_other", "Ctrl+F6"),
     (Action::Edit, "edit", "F4"),
     (Action::NewFolderAlt, "new_folder_alt", "Ctrl+N"),
     (Action::PrevTab, "prev_tab", "Ctrl+Shift+Tab"),
@@ -293,10 +293,22 @@ impl Keymap {
 
     /// 눌린 키에 맞는 액션. 조합키는 정확히 같아야 한다.
     pub fn action_for(&self, ctrl: bool, alt: bool, shift: bool, key: &str) -> Option<Action> {
-        self.bindings
+        let found = self
+            .bindings
             .iter()
             .find(|(_, s)| s.as_ref().is_some_and(|s| s.matches(ctrl, alt, shift, key)))
-            .map(|(a, _)| *a)
+            .map(|(a, _)| *a);
+        if found.is_some() {
+            return found;
+        }
+        // 새로 고침은 윈도우처럼 F5가 기본이고, 옛 Ctrl+R도 함께 받는다
+        // (사용자가 새로 고침 키를 직접 바꿨으면 그 키만 쓴다).
+        if ctrl && !alt && !shift && normalize_key(key).as_deref() == Some("R")
+            && self.get(Action::Refresh) == Action::Refresh.default_shortcut().as_ref()
+        {
+            return Some(Action::Refresh);
+        }
+        None
     }
 
     /// 기본값과 다른 것만 `(액션 id, 표기)`로. 설정 파일에 그대로 저장한다.
@@ -325,6 +337,16 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f5_refreshes_and_ctrl_f5_f6_transfer() {
+        let map = Keymap::default();
+        assert_eq!(map.action_for(false, false, false, "F5"), Some(Action::Refresh));
+        assert_eq!(map.action_for(true, false, false, "R"), Some(Action::Refresh));
+        assert_eq!(map.action_for(false, false, false, "F6"), None);
+        assert_eq!(map.action_for(true, false, false, "F5"), Some(Action::CopyOther));
+        assert_eq!(map.action_for(true, false, false, "F6"), Some(Action::MoveOther));
+    }
 
     #[test]
     fn parse_and_display_round_trip() {

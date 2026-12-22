@@ -836,18 +836,26 @@ mod tests {
 
 }
 
-/// 문서 내부 검색 후보: 색인에서 문서·글 파일 경로만 상한까지 모은다.
+/// 문서 내부 검색 후보: 색인에서 문서·글 파일을 최근 수정한 순으로 상한까지 모은다.
+/// (문서 내용 전용 색인은 없어 후보를 하나씩 읽어야 한다. 색인 순서대로 앞부분만
+/// 읽으면 드라이브 앞쪽만 뒤지게 되므로 최근 것부터 읽는다.)
+/// 돌려주는 두 번째 값은 상한에 걸리기 전 후보 전체 수다.
 /// 실제 읽기는 잠금을 놓고 백그라운드에서 한다.
-pub fn content_candidates(index: &Index, limit: usize) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+pub fn content_candidates(index: &Index, limit: usize) -> (Vec<PathBuf>, usize) {
+    // 경로를 전부 만들지 않고 (수정 시각, 항목 번호)만 모은다. 색인이
+    // 100만 개면 문서 후보 경로만으로도 수십 MB를 잡았다가 힙에 남는다.
+    let mut all: Vec<(u64, u32)> = Vec::new();
     for item in index.items() {
-        if out.len() >= limit {
-            break;
-        }
         let Some(name) = item.name() else { continue };
         if crate::search::is_searchable_content(Path::new(name)) {
-            out.push(item.path());
+            all.push((item.secs(), item.id()));
         }
     }
-    out
+    let total = all.len();
+    if total > limit {
+        all.select_nth_unstable_by(limit, |a, b| b.0.cmp(&a.0));
+        all.truncate(limit);
+    }
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    (all.into_iter().map(|(_, id)| index.path_of(id)).collect(), total)
 }

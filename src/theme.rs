@@ -217,7 +217,7 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "보기",
         items: &[
-            ("새로 고침 (Ctrl+R)", "refresh"),
+            ("새로 고침 (F5)", "refresh"),
             ("목록 필터…", "filter"),
             ("필터 풀기", "filter_clear"),
             ("", ""),
@@ -350,8 +350,8 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("검색 창 크게 열기", "search_big"),
         ]),
         "submenu_other_panel" => Some(&[
-            ("반대 패널로 복사 (F5)", "copy_other"),
-            ("반대 패널로 이동 (F6)", "move_other"),
+            ("반대 패널로 복사 (Ctrl+F5)", "copy_other"),
+            ("반대 패널로 이동 (Ctrl+F6)", "move_other"),
         ]),
         "submenu_preview" => Some(&[
             ("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview"),
@@ -395,8 +395,8 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("복사 (Ctrl+C)", "copy"),
     ("잘라내기 (Ctrl+X)", "cut"),
     ("붙여넣기 (Ctrl+V)", "paste"),
-    ("반대 패널로 복사 (F5)", "copy_other"),
-    ("반대 패널로 이동 (F6)", "move_other"),
+    ("반대 패널로 복사 (Ctrl+F5)", "copy_other"),
+    ("반대 패널로 이동 (Ctrl+F6)", "move_other"),
     ("Zip 파일로 압축", "zip_create"),
     ("7z 파일로 압축", "archive_create_7z"),
     ("TAR 파일로 압축", "archive_create_tar"),
@@ -461,8 +461,8 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
     match id {
         "ctx_archive" => Some(ARCHIVE_ITEMS),
         "ctx_other_panel" => Some(&[
-            ("반대 패널로 복사 (F5)", "copy_other"),
-            ("반대 패널로 이동 (F6)", "move_other"),
+            ("반대 패널로 복사 (Ctrl+F5)", "copy_other"),
+            ("반대 패널로 이동 (Ctrl+F6)", "move_other"),
         ]),
         "ctx_location" => Some(&[
             ("즐겨찾기에 추가", "fav_add"),

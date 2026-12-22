@@ -86,6 +86,10 @@ pub struct Item<'a> {
 }
 
 impl<'a> Item<'a> {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
     fn entry(&self) -> &'a Entry {
         &self.index.entries[self.id as usize]
     }
@@ -299,6 +303,12 @@ impl Index {
         }
         self.push(dir, name, size, u32::try_from(secs).unwrap_or(u32::MAX), 0);
         true
+    }
+
+    /// 항목 번호로 경로를 만든다. 후보를 번호만 모아 두고 골라낸 뒤에만
+    /// 경로를 만들 때 쓴다 (전부 경로로 만들면 메모리를 크게 잡는다).
+    pub fn path_of(&self, id: u32) -> PathBuf {
+        Item { index: self, id }.path()
     }
 
     pub fn items(&self) -> impl Iterator<Item = Item<'_>> {

@@ -59,7 +59,8 @@ Rustと[GPUI](https://www.gpui.rs/)で作った高速なWindows用ファイル�
 | Ctrl+C / X / V / A | コピー / 切り取り / 貼り付け / すべて選択 |
 | F2 / Ctrl+F2 | 名前変更 / 一括名前変更 |
 | F4 | 編集 |
-| F5 / F6 | 反対パネルへコピー / 移動 |
+| F5 | 更新 (Ctrl+Rも可) |
+| Ctrl+F5 / Ctrl+F6 | 反対パネルへコピー / 移動 |
 | Delete / Shift+Delete | 削除（ごみ箱） / 完全削除 |
 | Ctrl+Z | 元に戻す |
 | Ctrl+Shift+N | 新規フォルダー |

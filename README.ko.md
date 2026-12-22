@@ -59,7 +59,8 @@ Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기�
 | Ctrl+E / Ctrl+M / Ctrl+I | 목록 필터 / 패턴으로 고르기 / 선택 반전 |
 | F2 / Ctrl+F2 | 이름 변경 / 일괄 이름 변경 |
 | F4 | 편집 |
-| F5 / F6 | 반대 패널로 복사 / 이동 |
+| F5 | 새로 고침 (Ctrl+R도 됨) |
+| Ctrl+F5 / Ctrl+F6 | 반대 패널로 복사 / 이동 |
 | Delete / Shift+Delete | 삭제(휴지통) / 영구 삭제 |
 | Ctrl+Z | 되돌리기 |
 | Ctrl+Shift+N (Ctrl+N) | 새 폴더 |
