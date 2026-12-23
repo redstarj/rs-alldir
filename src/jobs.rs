@@ -81,6 +81,45 @@ fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result
     result
 }
 
+/// `names` 가운데 `dest`에 이미 있는 것.
+fn existing_names(names: &[String], dest: &Path) -> Vec<String> {
+    names.iter().filter(|n| dest.join(n).symlink_metadata().is_ok()).cloned().collect()
+}
+
+/// 고른 항목을 `dest`에 바로 푼다. 겹치면 새 이름이 붙는다. (푼 개수, 첫 오류).
+fn extract_names(drag: &ArchiveDrag, dest: &Path) -> (usize, Option<String>) {
+    // 고른 항목 이름은 서로 달라 풀릴 자리가 겹치지 않는다.
+    let results = crate::parallel::map_ordered(&drag.names, |name| {
+        let inner_path = if drag.inner.is_empty() { name.clone() } else { format!("{}/{name}", drag.inner) };
+        archive::extract_to_pw(&drag.zip, &inner_path, dest, drag.pw.as_deref()).map(|_| ())
+    });
+    let done = results.iter().filter(|r| r.is_ok()).count();
+    (done, results.into_iter().find_map(Result::err))
+}
+
+/// 덮어쓰기·건너뛰기: 먼저 빈 임시 폴더에 풀고, 일반 복사와 같은 규칙으로 옮긴다.
+fn extract_merging(drag: &ArchiveDrag, dest: &Path, conflict: fs_ops::Conflict, style: fs_ops::NameStyle, control: Option<std::sync::Arc<ops::Control>>, owner: Option<isize>) -> Result<usize, String> {
+    let temp = fs_ops::unique_dest(dest, ".rsalldir-extract");
+    let result = (|| {
+        std::fs::create_dir_all(&temp).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
+        let made = drag.extract_to(&temp)?;
+        let items = fs_ops::plan_transfer(&made, dest, conflict, true, style)?;
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let report = ops::run_controlled(ops::Kind::Move, &items, true, control, owner);
+        if let Some(error) = report.error {
+            return Err(error);
+        }
+        if report.aborted {
+            return Err(crate::lang::tx("취소했거나 건너뛴 것이 있습니다").into());
+        }
+        Ok(items.len())
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
+
 impl App {
     pub(crate) fn run_job(&mut self, label: &str, work: impl FnOnce() -> JobDone + Send + 'static) -> bool {
         self.run_job_controlled(label, None, work)
@@ -308,49 +347,109 @@ impl App {
 
     /// 압축 안에서 고른 항목을 `dest`에 푼다.
     pub(crate) fn extract_entries(&mut self, dest: PathBuf) {
-        if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
-            self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
-            return;
-        }
         let a = self.active;
         let zip = self.panels[a].path().clone();
         let inner = self.panels[a].archive_inner().unwrap_or("").to_string();
         let names = self.panels[a].selected_names();
         let pw = password(&zip);
-        self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
-            // 고른 항목 이름은 서로 달라 풀릴 자리가 겹치지 않는다.
-            let results = crate::parallel::map_ordered(&names, |name| {
-                let inner_path = if inner.is_empty() { name.clone() } else { format!("{inner}/{name}") };
-                archive::extract_to_pw(&zip, &inner_path, &dest, pw.as_deref()).map(|_| ())
-            });
-            let mut done = 0;
-            let mut error = None;
-            for result in results {
-                match result {
-                    Ok(()) => done += 1,
-                    Err(e) => error = error.or(Some(e)),
-                }
-            }
-            JobDone::status(match error {
-                Some(e) => tf!("{done}개 압축 풀기 완료 · 오류: {e}"; done, e),
-                None => tf!("{done}개 압축 풀기 완료"; done),
-            })
-        });
+        self.extract_drag_to(ArchiveDrag { zip, inner, names, pw }, dest);
     }
 
     /// 압축 안에서 끌던 항목을 `dest`에 푼다 (다른 패널·폴더에 놓았을 때).
     pub(crate) fn extract_drag_to(&mut self, drag: ArchiveDrag, dest: PathBuf) {
+        self.extract_archive(drag, dest, None);
+    }
+
+    /// 압축 풀기도 일반 복사처럼 겹침 설정을 따른다. `chosen`은 겹침 확인 창에서 고른 것.
+    pub(crate) fn extract_archive(&mut self, drag: ArchiveDrag, dest: PathBuf, chosen: Option<fs_ops::Conflict>) {
         if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
             self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
             return;
         }
-        self.run_job(crate::lang::tx("압축 푸는 중…"), move || match drag.extract_to(&dest) {
-            Ok(made) => {
-                let done = made.len();
-                JobDone::status(tf!("{done}개 압축 풀기 완료"; done))
+        if drag.names.is_empty() {
+            self.status = crate::lang::tx("파일을 먼저 선택하세요").into();
+            return;
+        }
+        if drag.pw.is_none() && self.ask_archive_password(&drag.zip) {
+            return;
+        }
+        let conflict = chosen.unwrap_or_else(|| fs_ops::Conflict::parse(&self.settings.conflict));
+        let overlap = existing_names(&drag.names, &dest);
+        // 풀린 파일의 시각은 모두 "지금"이라 "더 새 것만"은 가를 수 없어 묻는다.
+        if chosen.is_none() && !overlap.is_empty() && matches!(conflict, fs_ops::Conflict::Ask | fs_ops::Conflict::Newer) {
+            self.pending_conflict = Some((Vec::new(), dest, false, overlap));
+            self.pending_archive_copy = Some(drag);
+            return;
+        }
+        let style = fs_ops::NameStyle::parse(&self.settings.copy_name);
+        // 겹치지 않거나 둘 다 남길 때는 바로 푼다 (겹치면 새 이름이 붙는다).
+        let direct = overlap.is_empty() || conflict == fs_ops::Conflict::KeepBoth;
+        // Windows의 덮어쓰기 확인·진행 창이 앱 뒤에 숨지 않게 주인 창을 넘긴다.
+        let control = ops::Control::new();
+        let owner = tray::main_window();
+        let job_control = control.clone();
+        self.run_job_controlled(crate::lang::tx("압축 푸는 중…"), (!direct).then_some(control), move || {
+            let (done, error) = if direct {
+                extract_names(&drag, &dest)
+            } else {
+                match extract_merging(&drag, &dest, conflict, style, Some(job_control), owner) {
+                    Ok(done) => (done, None),
+                    Err(e) => (0, Some(e)),
+                }
+            };
+            match error {
+                None => JobDone::status(format!("{} → {}", tf!("{done}개 압축 풀기 완료"; done), dest.display())),
+                Some(e) if done > 0 => JobDone::failed(tf!("{done}개 압축 풀기 완료 · 오류: {e}"; done, e)),
+                Some(e) => JobDone::failed(tf!("압축 해제 실패: {e}"; e)),
             }
-            Err(e) => JobDone::failed(tf!("압축 해제 실패: {e}"; e)),
         });
+    }
+
+    /// 암호가 필요한데 아직 모르면 묻고 true.
+    fn ask_archive_password(&mut self, zip: &Path) -> bool {
+        if password(zip).is_some() || !archive::needs_password(zip) {
+            return false;
+        }
+        self.pending_archive = Some(zip.to_path_buf());
+        self.input.clear();
+        self.input_mode = InputMode::Password;
+        self.status = crate::lang::tx("암호를 넣은 뒤 압축 풀기를 다시 하세요").into();
+        true
+    }
+
+    /// 압축 안 항목 복사: 임시 폴더에 풀어 그 파일들을 시스템 클립보드에 올린다.
+    /// 붙여넣기는 일반 파일과 똑같이 되고, Windows 탐색기에도 붙는다.
+    pub(crate) fn copy_from_archive(&mut self) {
+        let a = self.active;
+        let zip = self.panels[a].path().clone();
+        let inner = self.panels[a].archive_inner().unwrap_or("").to_string();
+        let names = self.panels[a].selected_names();
+        if names.is_empty() {
+            self.status = crate::lang::tx("파일을 먼저 선택하세요").into();
+            return;
+        }
+        if self.ask_archive_password(&zip) {
+            return;
+        }
+        let pw = password(&zip);
+        let drag = ArchiveDrag { zip, inner, names, pw };
+        let started = self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
+            let made = drag.extract_temp().and_then(|paths| {
+                let count = paths.len();
+                clipboard::write(&clipboard::Files { paths, cut: false }).map(|_| count).map_err(|e| e.to_string())
+            });
+            match made {
+                Ok(count) => JobDone::status(tf!("{}개 {} {}", count, crate::lang::tx("복사"), crate::lang::tx("(시스템 클립보드)"))),
+                Err(e) => JobDone::failed(tf!("압축 해제 실패: {e}"; e)),
+            }
+        });
+        // 푸는 동안 붙여넣으면 전에 복사한 것이 붙지 않게 비운다.
+        if started {
+            self.clipboard.clear();
+            self.clipboard_cut = false;
+            self.pending_cut = None;
+            let _ = clipboard::clear();
+        }
     }
 
     pub(crate) fn archive_create(&mut self, sources: Vec<PathBuf>, dest: PathBuf, options: archive::CreateOptions) {
@@ -480,5 +579,54 @@ impl App {
             Ok(actual) => JobDone::status(tf!("폴더 생성: {}", actual)),
             Err(e) => JobDone::status(e),
         });
+    }
+}
+
+#[cfg(test)]
+mod archive_copy_tests {
+    use super::{existing_names, extract_merging, ArchiveDrag};
+    use crate::fs_ops;
+    use std::path::PathBuf;
+    use std::io::Write;
+
+    fn sample(tag: &str) -> (PathBuf, ArchiveDrag) {
+        let root = std::env::temp_dir().join(format!("rsad-arccopy-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dest/A")).unwrap();
+        std::fs::write(root.join("dest/A/keep.txt"), "old").unwrap();
+        let zip = root.join("t.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        for name in ["A/new.txt", "B/c.txt"] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"x").unwrap();
+        }
+        z.finish().unwrap();
+        (root, ArchiveDrag { zip, inner: String::new(), names: vec!["A".into(), "B".into()], pw: None })
+    }
+
+    #[test]
+    fn only_names_already_in_the_folder_count_as_overlap() {
+        let (root, drag) = sample("overlap");
+        assert_eq!(existing_names(&drag.names, &root.join("dest")), vec!["A"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn overwrite_merges_into_the_existing_folder() {
+        let (root, drag) = sample("merge");
+        let dest = root.join("dest");
+        extract_merging(&drag, &dest, fs_ops::Conflict::Replace, fs_ops::NameStyle::Number, None, None).unwrap();
+        assert!(dest.join("A/new.txt").is_file() && dest.join("A/keep.txt").is_file() && dest.join("B/c.txt").is_file());
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2, "임시 폴더가 남았다");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn skip_leaves_the_existing_folder_alone() {
+        let (root, drag) = sample("skip");
+        let dest = root.join("dest");
+        extract_merging(&drag, &dest, fs_ops::Conflict::Skip, fs_ops::NameStyle::Number, None, None).unwrap();
+        assert!(!dest.join("A/new.txt").exists() && dest.join("B/c.txt").is_file());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

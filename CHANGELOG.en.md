@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.45 (2026-12-23)
+
+- Fixed: Taking items out of an archive did not ask about existing names and silently made `name (1)`. It now follows the conflict setting like a normal copy (skip, keep both, overwrite).
+- Fixed: Copy (Ctrl+C, the Copy button) did not work inside an archive. You can now copy there and paste into another panel or Windows Explorer.
+- Fixed: Dropping archive items onto another archive did nothing. It now says why it cannot be done.
+- Fixed: Extracting from an encrypted archive before entering its password now asks for the password.
+
 ## 0.21.44 (2026-12-23)
 
 Changed

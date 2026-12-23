@@ -701,6 +701,8 @@ struct App {
     confirm_archive_delete: Option<(PathBuf, Vec<String>)>,
     /// 이름이 겹쳐 어떻게 할지 묻는 중인 (원본들, 대상 폴더, 이동인지, 겹친 이름들).
     pending_conflict: Option<(Vec<PathBuf>, PathBuf, bool, Vec<String>)>,
+    /// 겹침 확인 창이 압축 풀기 때문에 떴으면 풀 것.
+    pending_archive_copy: Option<ArchiveDrag>,
     show_settings: bool,
     settings_page: usize,
     /// 첫 실행 안내 창을 보여 줄지.
@@ -1925,19 +1927,26 @@ impl App {
                         "conflict_skip" => fs_ops::Conflict::Skip,
                         _ => fs_ops::Conflict::KeepBoth,
                     };
-                    if !self.transfer_with(srcs, dest, moving, Some(chosen)) {
+                    if let Some(drag) = self.pending_archive_copy.take() {
+                        self.extract_archive(drag, dest, Some(chosen));
+                    } else if !self.transfer_with(srcs, dest, moving, Some(chosen)) {
                         self.pending_cut = None;
                     }
                 }
             }
             "conflict_cancel" => {
                 self.pending_conflict = None;
+                self.pending_archive_copy = None;
                 self.pending_cut = None;
                 self.status = tx("취소했습니다").into();
             }
             "copy" | "cut" => {
                 if self.panels[a].archive_inner().is_some() {
-                    self.status = tx("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요").into();
+                    if id == "copy" {
+                        self.copy_from_archive();
+                    } else {
+                        self.status = tx("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요").into();
+                    }
                 } else {
                     self.clipboard = self.panels[a].selected_paths();
                     self.clipboard_cut = id == "cut";
@@ -3276,11 +3285,11 @@ impl App {
                 }
             }
             "copy" | "cut" => {
-                if in_archive {
+                if in_archive && id == "cut" {
                     Some("압축 안 항목은 반대 패널로 복사하거나 압축 풀기로 꺼내세요")
                 } else if special_place {
                     Some("이 위치에서는 이 작업을 할 수 없습니다")
-                } else if !has_paths {
+                } else if if in_archive { !has_selection } else { !has_paths } {
                     Some("파일을 먼저 선택하세요")
                 } else {
                     None
@@ -4118,6 +4127,7 @@ fn main() {
                         confirm_delete: None,
                         confirm_archive_delete: None,
                         pending_conflict: None,
+                        pending_archive_copy: None,
                         show_settings: false,
                         settings_page: 0,
                         show_welcome,

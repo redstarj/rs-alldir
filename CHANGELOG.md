@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.45 (2026-12-23)
+
+### English
+
+- Fixed: Taking items out of an archive did not ask about existing names and silently made `name (1)`. It now follows the conflict setting like a normal copy (skip, keep both, overwrite).
+- Fixed: Copy (Ctrl+C, the Copy button) did not work inside an archive. You can now copy there and paste into another panel or Windows Explorer.
+- Fixed: Dropping archive items onto another archive did nothing. It now says why it cannot be done.
+- Fixed: Extracting from an encrypted archive before entering its password now asks for the password.
+
+### 한국어
+
+- 고친 것: 압축 파일에서 꺼낼 때 같은 이름이 있으면 묻지 않고 `이름 (1)`을 만들었습니다. 이제 일반 복사처럼 겹침 설정을 따라 건너뛰기·둘 다 남기기·덮어쓰기를 묻습니다.
+- 고친 것: 압축 파일 안에서는 복사(Ctrl+C, "복사" 단추)가 되지 않았습니다. 이제 복사해서 다른 패널이나 Windows 탐색기에 붙여넣을 수 있습니다.
+- 고친 것: 압축 안 항목을 다른 압축 파일 위에 놓으면 아무 반응이 없었습니다. 이제 안 되는 까닭을 알려 줍니다.
+- 고친 것: 암호를 아직 넣지 않은 압축 파일에서 꺼내면 암호 입력 창을 띄웁니다.
+
 ## 0.21.44 (2026-12-23)
 
 ### English

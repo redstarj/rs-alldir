@@ -202,6 +202,7 @@ fn drop_target_archive(d: Stateful<Div>, t: &Theme, zip: PathBuf, inner: String,
             if !this.opened_by_press && !paths.is_empty() {
                 this.add_to_archive(paths, zip.clone(), inner.clone(), false);
             }
+            this.refuse_archive_drop(drag, &zip);
             cx.notify();
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
@@ -1121,6 +1122,8 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
                     let zip = this.panels[idx].path().clone();
                     this.add_to_archive(paths, zip, inner, false);
                 }
+                let zip = this.panels[idx].path().clone();
+                this.refuse_archive_drop(drag, &zip);
             } else {
                 let dest = this.panels[idx].path().clone();
                 this.drop_drag(drag, dest, window.modifiers());
@@ -1199,6 +1202,13 @@ impl App {
         panel.tab = panel.tab.min(panel.tabs.len() - 1);
         if was_current {
             self.refresh_panel(idx);
+        }
+    }
+
+    /// 압축 안 항목을 다른 압축 파일에 놓으면 말없이 버리지 말고 까닭을 알린다.
+    fn refuse_archive_drop(&mut self, drag: &DragPaths, target: &std::path::Path) {
+        if !self.opened_by_press && drag.archive_drag(self).is_some_and(|d| d.zip != target) {
+            self.status = tx("압축 파일끼리는 바로 옮길 수 없습니다. 풀어서 넣으세요.").into();
         }
     }
 
