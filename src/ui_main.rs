@@ -213,16 +213,7 @@ impl App {
         };
         let checked = self.welcome_dont_show;
         Some(
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .occlude()
-                .bg(rgba(0x00000073))
-                .flex()
-                .items_center()
-                .justify_center()
+            modal_backdrop()
                 .bg(Rgba { a: 0.45, ..rgb(0x000000) })
                 .child(
                     div()
@@ -660,6 +651,8 @@ impl Render for App {
                 // 파일·폴더 메뉴에서도 바로 만들 수 있게 새로 만들기를 붙인다.
                 let mut items = self.context_items();
                 if panel.archive_inner().is_none() && !panel.is_mypc() && !network::is_server_path(panel.path()) && !items.iter().any(|(_, id)| id == "ctx_new") {
+                    // 새 폴더는 "새로 만들기" 안에 있으니 따로 두지 않는다.
+                    items.retain(|(_, id)| id != "new_folder");
                     items.push(("".into(), "".into()));
                     items.push(("새로 만들기".into(), "ctx_new".into()));
                 }
@@ -1015,42 +1008,45 @@ impl Render for App {
                     .py_1()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(danger, |d| d.bg(rgb(0xc62f3a)).hover(|s| s.bg(rgb(0xdc3a46))).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
                     .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                     .child(label)
             };
             // 뒤의 목록은 눌리지 않는다.
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .occlude()
-                .bg(rgba(0x00000073))
-                .flex()
-                .items_center()
-                .justify_center()
+            let title = if *permanent { tx("영구 삭제").to_string() } else { tf!("{}개를 휴지통으로 보낼까요?", paths.len()) };
+            modal_backdrop()
                 .child(
                     div()
-                        .w(px(if self.input_mode == InputMode::ZipName { 560. } else { 460. }))
+                        .w(px(500.))
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .p_3()
                         .rounded(px(12.))
                         .shadow_lg()
+                        .overflow_hidden()
                         .bg(t.menu_bg)
                         .border_2()
-                        .border_color(t.danger)
-                        .child(if *permanent {
-                            div().text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len()))
-                        } else {
-                            div().child(tf!("{}개를 휴지통으로 보낼까요?", paths.len()))
-                        })
-                        .children(names)
-                        .when(paths.len() > 8, |d| d.child(tf!("… 외 {}개", paths.len() - 8)))
-                        .child(div().flex().flex_row().justify_between().gap_2().pt_2().child(button("delete_cancel", tx("취소 (Esc)"), false, cx)).child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, *permanent, cx))),
+                        .border_color(if *permanent { t.danger } else { t.border })
+                        .child(danger_banner(&t, title, *permanent))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_4()
+                                .when(*permanent, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len()))))
+                                .child(div().flex().flex_col().gap_1().p_2().rounded(px(8.)).bg(t.input_bg).children(names).when(paths.len() > 8, |d| d.child(div().text_color(t.muted).child(tf!("… 외 {}개", paths.len() - 8)))))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .gap_2()
+                                        .pt_2()
+                                        .child(button("delete_cancel", tx("취소 (Esc)"), false, cx))
+                                        .child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, *permanent, cx)),
+                                ),
+                        ),
                 )
                 .into_any_element()
         });
@@ -1068,49 +1064,47 @@ impl Render for App {
                     .py_1()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(danger, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD))
+                    .when(danger, |d| d.bg(rgb(0xc62f3a)).hover(|s| s.bg(rgb(0xdc3a46))).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
                     .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                     .child(label)
             };
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .occlude()
-                .bg(rgba(0x00000073))
-                .flex()
-                .items_center()
-                .justify_center()
+            modal_backdrop()
                 .child(
                     div()
-                        .w(px(460.))
+                        .w(px(500.))
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .p_3()
                         .rounded(px(12.))
                         .shadow_lg()
+                        .overflow_hidden()
                         .bg(t.menu_bg)
                         .border_2()
                         .border_color(t.danger)
-                        .child(
-                            div()
-                                .text_color(t.danger)
-                                .child(tf!("압축 파일 안에서 {}개를 삭제할까요? 휴지통에 보관되지 않고 되돌릴 수 없습니다.", inners.len())),
-                        )
-                        .children(names)
-                        .when(inners.len() > 8, |d| d.child(tf!("… 외 {}개", inners.len() - 8)))
+                        .child(danger_banner(&t, tx("영구 삭제").to_string(), true))
                         .child(
                             div()
                                 .flex()
-                                .flex_row()
-                                .justify_between()
+                                .flex_col()
                                 .gap_2()
-                                .pt_2()
-                                .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
-                                .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
+                                .p_4()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.danger)
+                                        .child(tf!("압축 파일 안에서 {}개를 삭제할까요? 휴지통에 보관되지 않고 되돌릴 수 없습니다.", inners.len())),
+                                )
+                                .child(div().flex().flex_col().gap_1().p_2().rounded(px(8.)).bg(t.input_bg).children(names).when(inners.len() > 8, |d| d.child(div().text_color(t.muted).child(tf!("… 외 {}개", inners.len() - 8)))))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .gap_2()
+                                        .pt_2()
+                                        .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
+                                        .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
+                                ),
                         ),
                 )
                 .into_any_element()
@@ -1130,16 +1124,7 @@ impl Render for App {
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
                     .child(label)
             };
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .occlude()
-                .bg(rgba(0x00000073))
-                .flex()
-                .items_center()
-                .justify_center()
+            modal_backdrop()
                 .child(
                     div()
                         .w(px(500.))
@@ -1370,16 +1355,7 @@ impl Render for App {
                 );
                 div().flex().flex_col().gap_2().children(rows).into_any_element()
             });
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .size_full()
-                .occlude()
-                .bg(rgba(0x00000073))
-                .flex()
-                .items_center()
-                .justify_center()
+            modal_backdrop()
                 .child(
                     div()
                         .w(px(460.))
@@ -1872,4 +1848,26 @@ impl App {
         }
         area.into_any_element()
     }
+}
+
+/// 가운데 창 뒤를 덮는 어두운 막. 뒤의 화면은 눌리지 않는다. 모든 가운데 창이 같은 막을 쓴다.
+fn modal_backdrop() -> Div {
+    div().absolute().top(px(0.)).left(px(0.)).size_full().occlude().bg(rgba(0x000000b3)).flex().items_center().justify_center()
+}
+
+/// 삭제처럼 되돌리기 어려운 일을 묻는 창의 위쪽 띠. 영구 삭제는 빨간 바탕으로 한눈에 띄게 한다.
+fn danger_banner(t: &Theme, title: String, strong: bool) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .text_size(px(17.))
+        .font_weight(FontWeight::BOLD)
+        .when(strong, |d| d.bg(rgb(0xc62f3a)).text_color(rgb(0xffffff)))
+        .when(!strong, |d| d.bg(t.input_bg).text_color(t.text))
+        .when(strong, |d| d.child(div().child("⚠")))
+        .child(div().child(title))
 }

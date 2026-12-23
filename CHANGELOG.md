@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.44 (2026-12-23)
+
+### English
+
+Changed
+- The delete confirmation is much easier to notice. Permanent delete has a red banner with a warning sign and a solid red confirm button, the file names sit in their own box, and the window around it is darker. The dialog for deleting inside an archive looks the same
+- Every centered dialog (compress, new folder, name conflicts, delete) now dims the window behind it the same way. The compress dialog did not stand out before
+- Right-click menu: "New & rename" and the extra "New" at the bottom are one "New" submenu now (it includes New folder), and "Rename" and "Batch rename" are shown directly instead of inside a submenu
+
+### 한국어
+
+바꾼 것
+- 삭제 확인 창이 눈에 잘 띄게 바뀌었습니다. 영구 삭제는 경고 표시가 있는 빨간 띠와 진한 빨강 확정 단추로 보이고, 파일 이름은 따로 상자에 담기며, 뒤 화면이 더 어두워집니다. 압축 파일 안에서 지울 때 뜨는 창도 같은 모양입니다
+- 가운데에 뜨는 모든 창(압축, 새 폴더, 이름 충돌, 삭제)이 뒤 화면을 같은 방식으로 어둡게 덮습니다. 압축 창은 전에는 뒤와 구분이 잘 안 됐습니다
+- 우클릭 메뉴: "새로 만들기·이름"과 맨 아래 "새로 만들기"를 하나의 "새로 만들기" 하위 메뉴로 합쳤고(새 폴더도 그 안에 있음), "이름 변경"과 "일괄 이름 변경"은 하위 메뉴에 넣지 않고 바로 보입니다
+
 ## 0.21.43 (2026-12-22)
 
 ### English

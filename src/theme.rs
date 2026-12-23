@@ -447,7 +447,8 @@ pub fn context_parent(id: &str) -> Option<(&'static str, &'static str)> {
             Some(("압축", "ctx_archive"))
         }
         "fav_add" | "reveal" | "copy_path" => Some(("위치·즐겨찾기", "ctx_location")),
-        "new_folder" | "rename" | "batch_rename" => Some(("새로 만들기·이름", "ctx_rename")),
+        // 새 폴더는 아래의 "새로 만들기" 하위 메뉴에 들어 있다. 이름 변경은 자주 써서 접지 않는다.
+        "new_folder" => Some(("새로 만들기", "ctx_new")),
         "shell_verb_link" | "shell_verb_print" | "shell_verb_runas" | "shell_verb_pintohome" | "shell_verb_pintostartscreen" | "shell_verb_mount" => {
             Some(("Windows 기능", "ctx_windows"))
         }
@@ -468,11 +469,6 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
             ("즐겨찾기에 추가", "fav_add"),
             ("탐색기에서 위치 열기", "reveal"),
             ("경로 복사", "copy_path"),
-        ]),
-        "ctx_rename" => Some(&[
-            ("새 폴더 (Ctrl+N)", "new_folder"),
-            ("이름 변경 (F2)", "rename"),
-            ("일괄 이름 변경", "batch_rename"),
         ]),
         "ctx_windows" => Some(&[
             ("바로 가기 만들기", "shell_verb_link"),

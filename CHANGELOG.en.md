@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.44 (2026-12-23)
+
+Changed
+- The delete confirmation is much easier to notice. Permanent delete has a red banner with a warning sign and a solid red confirm button, the file names sit in their own box, and the window around it is darker. The dialog for deleting inside an archive looks the same
+- Every centered dialog (compress, new folder, name conflicts, delete) now dims the window behind it the same way. The compress dialog did not stand out before
+- Right-click menu: "New & rename" and the extra "New" at the bottom are one "New" submenu now (it includes New folder), and "Rename" and "Batch rename" are shown directly instead of inside a submenu
+
 ## 0.21.43 (2026-12-22)
 
 Fixed
