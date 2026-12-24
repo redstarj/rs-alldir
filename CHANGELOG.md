@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.46 (2026-12-24)
+
+### English
+
+- Fixed: The screen could freeze after minimizing the window, leaving the program running but nothing visibly reacting to clicks. It happened when Windows reported the minimize twice in a row.
+
+### 한국어
+
+- 고친 것: 창을 최소화한 뒤 화면이 멈춰, 프로그램은 켜져 있는데 눌러도 아무것도 바뀌지 않는 일이 있었습니다. Windows가 최소화를 연달아 두 번 알릴 때 생겼습니다.
+
 ## 0.21.45 (2026-12-23)
 
 ### English

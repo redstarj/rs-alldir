@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.46 (2026-12-24)
+
+- Fixed: The screen could freeze after minimizing the window, leaving the program running but nothing visibly reacting to clicks. It happened when Windows reported the minimize twice in a row.
+
 ## 0.21.45 (2026-12-23)
 
 - Fixed: Taking items out of an archive did not ask about existing names and silently made `name (1)`. It now follows the conflict setting like a normal copy (skip, keep both, overwrite).

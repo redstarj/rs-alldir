@@ -235,9 +235,11 @@ impl WindowsWindowInner {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
-            self.state
-                .restore_from_minimized
-                .set(self.state.callbacks.request_frame.take());
+            // R.S AllDir: 최소화 알림이 연달아 두 번 오면 두 번째에는 꺼낼 것이 없다. 그때
+            // 빈 값으로 덮어쓰면 그리기 함수가 사라져 화면이 영영 멈추므로, 있을 때만 옮긴다.
+            if let Some(request_frame) = self.state.callbacks.request_frame.take() {
+                self.state.restore_from_minimized.set(Some(request_frame));
+            }
             return Some(0);
         }
 
