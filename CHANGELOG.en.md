@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.47 (2026-12-24)
+
+- Changed: Column widths (date modified, type, size) are now kept separately for each panel. Resizing a column in one panel no longer moves the others. Your current widths carry over to every panel.
+
 ## 0.21.46 (2026-12-24)
 
 - Fixed: The screen could freeze after minimizing the window, leaving the program running but nothing visibly reacting to clicks. It happened when Windows reported the minimize twice in a row.

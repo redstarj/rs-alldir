@@ -43,8 +43,8 @@ pub struct Settings {
     pub col_date: bool,
     pub col_type: bool,
     pub col_size: bool,
-    /// 날짜·유형·크기 칸의 너비.
-    pub col_widths: [u32; 3],
+    /// 날짜·유형·크기 칸의 너비. 패널마다 따로다.
+    pub col_widths: [[u32; 3]; MAX_PANELS],
     pub sort: String,
     pub view: String,
     pub ntfs_index: bool,
@@ -176,7 +176,7 @@ impl Default for Settings {
             col_date: true,
             col_type: true,
             col_size: true,
-            col_widths: [104, 88, 68],
+            col_widths: [[104, 88, 68]; MAX_PANELS],
             sort: "name".into(),
             view: "list".into(),
             ntfs_index: false,
@@ -517,7 +517,11 @@ impl Settings {
         line("col_date", bool_text(self.col_date));
         line("col_type", bool_text(self.col_type));
         line("col_size", bool_text(self.col_size));
-        line("col_widths", &self.col_widths.map(|w| w.to_string()).join(","));
+        // 첫 패널은 예전 이름 그대로 적는다. 2번부터는 col_widths2, col_widths3…
+        for (i, widths) in self.col_widths.iter().enumerate() {
+            let key = if i == 0 { "col_widths".to_string() } else { format!("col_widths{}", i + 1) };
+            line(&key, &widths.map(|w| w.to_string()).join(","));
+        }
         line("sort", &self.sort);
         line("view", &self.view);
         line("ntfs_index", bool_text(self.ntfs_index));
@@ -752,13 +756,15 @@ impl Settings {
                 "col_date" => set_bool(&mut s.col_date, value),
                 "col_type" => set_bool(&mut s.col_type, value),
                 "col_size" => set_bool(&mut s.col_size, value),
+                // 예전 파일에는 col_widths 한 줄뿐이라 모든 패널에 적용하고, 뒤의 번호 붙은 줄이 덮는다.
                 "col_widths" => {
-                    for (slot, part) in s.col_widths.iter_mut().zip(value.split(',')) {
-                        if let Ok(w) = part.trim().parse::<u32>() {
-                            *slot = w.clamp(40, 400);
-                        }
-                    }
+                    let mut widths = s.col_widths[0];
+                    set_widths(&mut widths, value);
+                    s.col_widths = [widths; MAX_PANELS];
                 }
+                "col_widths2" => set_widths(&mut s.col_widths[1], value),
+                "col_widths3" => set_widths(&mut s.col_widths[2], value),
+                "col_widths4" => set_widths(&mut s.col_widths[3], value),
                 "sort" if !value.is_empty() => s.sort = value.into(),
                 "view" if !value.is_empty() => s.view = value.into(),
                 "ntfs_index" => set_bool(&mut s.ntfs_index, value),
@@ -813,6 +819,15 @@ fn bool_text(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
+/// "날짜,유형,크기" 너비를 읽는다. 읽지 못한 칸은 그대로 둔다.
+fn set_widths(slots: &mut [u32; 3], value: &str) {
+    for (slot, part) in slots.iter_mut().zip(value.split(',')) {
+        if let Ok(w) = part.trim().parse::<u32>() {
+            *slot = w.clamp(40, 400);
+        }
+    }
+}
+
 fn set_bool(slot: &mut bool, value: &str) {
     if let Some(parsed) = parse_bool(value) {
         *slot = parsed;
@@ -822,6 +837,17 @@ fn set_bool(slot: &mut bool, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_widths_are_kept_per_panel_and_an_old_line_covers_all() {
+        // 예전 파일은 한 줄뿐이라 모든 패널이 그 값으로 시작한다.
+        let old = Settings::parse("col_widths=120,90,70\n");
+        assert_eq!(old.col_widths, [[120, 90, 70]; MAX_PANELS]);
+        let new = Settings::parse("col_widths=120,90,70\ncol_widths2=200,50,9999\n");
+        assert_eq!(new.col_widths[0], [120, 90, 70]);
+        assert_eq!(new.col_widths[1], [200, 50, 400]);
+        assert_eq!(new.col_widths[2], [120, 90, 70]);
+    }
 
     #[test]
     fn recent_dirs_move_to_front_without_duplicates() {
@@ -863,7 +889,7 @@ mod tests {
             col_date: false,
             col_type: false,
             col_size: false,
-            col_widths: [120, 90, 70],
+            col_widths: [[120, 90, 70], [130, 100, 80], [104, 88, 68], [140, 60, 50]],
             sort: "modified".into(),
             view: "grid".into(),
             ntfs_index: false,

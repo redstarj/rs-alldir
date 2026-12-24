@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.47 (2026-12-24)
+
+### English
+
+- Changed: Column widths (date modified, type, size) are now kept separately for each panel. Resizing a column in one panel no longer moves the others. Your current widths carry over to every panel.
+
+### 한국어
+
+- 바뀐 것: 열 너비(수정한 날짜·유형·크기)를 패널마다 따로 저장합니다. 한 패널에서 열을 조절해도 다른 패널은 움직이지 않습니다. 지금 쓰던 너비는 모든 패널에 그대로 이어집니다.
+
 ## 0.21.46 (2026-12-24)
 
 ### English

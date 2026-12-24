@@ -559,7 +559,8 @@ struct App {
     /// 목록에서 글자를 쳐서 이름으로 찾아가는 입력(글자, 마지막으로 친 때).
     typeahead: (String, std::time::Instant),
     /// 너비를 바꾸는 중인 칸: (칸 번호, 누른 x, 그때 너비).
-    resizing: Option<(usize, f32, f32)>,
+    /// 열 너비를 끄는 중: (패널, 칸, 처음 x, 처음 너비).
+    resizing: Option<(usize, usize, f32, f32)>,
     /// 마지막으로 파일에 적은 패널·탭 목록.
     session_saved: String,
     /// 상태 줄의 남은 용량: (본 폴더, 값, 본 때).

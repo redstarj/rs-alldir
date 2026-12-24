@@ -1619,9 +1619,9 @@ impl Render for App {
                     }
                     cx.notify();
                 }
-                if let Some((column, from, width)) = this.resizing {
+                if let Some((panel, column, from, width)) = this.resizing {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        this.settings.col_widths[column] = (width + from - f32::from(event.position.x)).clamp(40., 400.) as u32;
+                        this.settings.col_widths[panel][column] = (width + from - f32::from(event.position.x)).clamp(40., 400.) as u32;
                     } else {
                         this.resizing = None;
                         this.save_settings();

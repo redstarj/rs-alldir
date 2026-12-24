@@ -878,7 +878,7 @@ fn grip(idx: usize, column: usize, width: f32, cx: &mut Context<App>) -> impl In
         .cursor_col_resize()
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
-            this.resizing = Some((column, f32::from(event.position.x), width));
+            this.resizing = Some((idx, column, f32::from(event.position.x), width));
         }))
 }
 
@@ -886,7 +886,7 @@ fn grip(idx: usize, column: usize, width: f32, cx: &mut Context<App>) -> impl In
 fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
     let t = &app.theme;
     let sort = app.panels[idx].effective_sort(&app.settings.sort).to_string();
-    let w = Widths::of(app.settings.col_widths);
+    let w = Widths::of(app.settings.col_widths[idx]);
     let shown = columns(app.panel_width(idx), app.wanted_columns(), w);
     let head = |key: &'static str, id: &'static str, label: &'static str, cx: &mut Context<App>| {
         let mark = sort_mark(&sort, key);
@@ -1307,7 +1307,7 @@ impl App {
         let (tile_w, tile_icon, thumb_w, thumb_h) = self.settings.tile();
         let is_active = self.active == idx;
         let t = self.theme.clone();
-        let w = Widths::of(self.settings.col_widths);
+        let w = Widths::of(self.settings.col_widths[idx]);
         let panel_width = self.panel_width(idx);
         let mut shown = columns(panel_width, self.wanted_columns(), w);
         if self.settings.view == "simple" {
