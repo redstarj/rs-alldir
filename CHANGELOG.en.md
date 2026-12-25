@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.49 (2026-12-25)
+
+- Fixed: In the English UI, backslashes in paths were drawn as the won sign (for example `R:₩Backup₩`). The English UI now uses Segoe UI, so they show as `\`.
+
 ## 0.21.48 (2026-12-25)
 
 - Fixed: In icon view, the "This PC" screen was broken: the drive list was cut off on the left and drive names were hidden. It now shows as a normal list.

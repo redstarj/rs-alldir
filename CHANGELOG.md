@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.49 (2026-12-25)
+
+### English
+
+- Fixed: In the English UI, backslashes in paths were drawn as the won sign (for example `R:₩Backup₩`). The English UI now uses Segoe UI, so they show as `\`.
+
+### 한국어
+
+- 고친 것: 영어 화면에서 경로의 `\`가 원화 기호(`₩`)로 보이던 문제를 고쳤습니다. 영어 화면은 Segoe UI 글꼴을 씁니다.
+
 ## 0.21.48 (2026-12-25)
 
 ### English
