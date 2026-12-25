@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::input::{Editor, EditorState, InputEvent};
 use gpui_component::{Root, Theme as ComponentTheme, ThemeMode};
@@ -257,6 +258,7 @@ impl Render for EditorView {
             }))
         });
         div()
+            .when_some(crate::ui_font(crate::lang::current()), |d, font| d.font_family(font))
             .size_full()
             .text_size(px(crate::settings::font_px()))
             .flex()

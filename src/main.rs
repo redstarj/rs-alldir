@@ -494,7 +494,9 @@ impl Render for DragPaths {
         if self.label.is_empty() {
             return div().size_0();
         }
-        div().px_2().py_1().bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
+        div()
+            .when_some(crate::ui_font(crate::lang::current()), |d, font| d.font_family(font))
+            .px_2().py_1().bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
     }
 }
 
@@ -506,7 +508,9 @@ pub(crate) struct DragMenuItem {
 }
 impl Render for DragMenuItem {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().px_3().py_1().rounded(px(6.)).bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
+        div()
+            .when_some(crate::ui_font(crate::lang::current()), |d, font| d.font_family(font))
+            .px_3().py_1().rounded(px(6.)).bg(rgb(0x313244)).text_color(rgb(0xcdd6f4)).child(self.label.clone())
     }
 }
 

@@ -1574,7 +1574,7 @@ impl Render for App {
 
         div()
             .id("root")
-            // 일본어·중국어는 그 언어의 글꼴을 써야 글자 간격과 자형이 맞는다.
+            // 영어·일본어·중국어는 그 언어의 글꼴을 써야 글자 모양과 간격이 맞는다.
             .when_some(ui_font(lang::current()), |d, font| d.font_family(font))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))

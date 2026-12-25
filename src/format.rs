@@ -138,9 +138,11 @@ pub(crate) fn side_text(side: &str) -> &'static str {
     }
 }
 
-/// 기본 글꼴 대신 쓸 글꼴. 한국어·영어는 기본 글꼴.
+/// 기본 글꼴 대신 쓸 글꼴. 한국어는 기본 글꼴.
+/// 영어는 한글 Windows의 기본 글꼴(맑은 고딕)이 `\`를 `₩`로 그려서 바꾼다.
 pub(crate) fn ui_font(language: lang::Lang) -> Option<&'static str> {
     match language {
+        lang::Lang::En => Some("Segoe UI"),
         lang::Lang::Ja => Some("Yu Gothic UI"),
         lang::Lang::Zh => Some("Microsoft YaHei UI"),
         _ => None,
@@ -151,6 +153,13 @@ pub(crate) fn ui_font(language: lang::Lang) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{fmt_count, fmt_elapsed};
+
+    /// 영어 화면은 `\`가 원화 기호로 보이지 않는 글꼴을 쓴다.
+    #[test]
+    fn english_ui_uses_a_font_with_a_real_backslash() {
+        assert_eq!(super::ui_font(crate::lang::Lang::En), Some("Segoe UI"));
+        assert_eq!(super::ui_font(crate::lang::Lang::Ko), None);
+    }
 
     #[test]
     fn counts_and_elapsed() {

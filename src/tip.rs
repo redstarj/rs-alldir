@@ -1,5 +1,6 @@
 //! 잘린 이름에 마우스를 올리면 전체를 보이는 작은 말풍선.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 pub struct Tip {
@@ -12,6 +13,7 @@ pub struct Tip {
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .when_some(crate::ui_font(crate::lang::current()), |d, font| d.font_family(font))
             .mt(px(16.))
             .px_2()
             .py_1()

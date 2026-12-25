@@ -756,6 +756,7 @@ impl Render for SearchView {
         let have = self.selected.is_some();
 
         div()
+            .when_some(crate::ui_font(crate::lang::current()), |d, font| d.font_family(font))
             .size_full()
             .text_size(px(crate::settings::font_px()))
             .flex()
