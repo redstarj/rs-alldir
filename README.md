@@ -6,7 +6,11 @@ A fast file explorer for Windows, written in Rust with [GPUI](https://www.gpui.r
 File explorer, image viewer, instant search and PDF viewer in one program —
 instead of opening four separate tools.
 
-![R.S AllDir screenshot](docs/screenshot.svg)
+> ⭐ If R.S AllDir is useful to you, please [star this repository](https://github.com/redstarj/rs-alldir). It helps other people find it.
+
+![R.S AllDir demo](docs/demo.gif)
+
+![R.S AllDir screenshot](docs/screenshot.png)
 
 ## Features
 
