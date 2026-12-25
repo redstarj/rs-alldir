@@ -949,7 +949,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     // 격자 기하를 패널에 적어 둔다 (방향키·네모 선택·굴리기가 같은 값을 쓴다).
     let (tile_w, _, _, thumb_h) = app.settings.tile();
     let cols = (((app.panel_width(idx) - 18.) / tile_w).floor() as usize).max(1);
-    app.panels[idx].grid_mode = grid && !app.panels[idx].is_mypc();
+    app.panels[idx].grid_mode = app.panels[idx].draws_grid(grid);
     app.panels[idx].grid_cols = cols;
     app.panels[idx].grid_tile = (tile_w, thumb_h + 44.);
     let list: AnyElement = if app.panels[idx].is_mypc() {
@@ -1089,7 +1089,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let tabs = tab_bar(app, idx, cx);
     let tools = tool_bar(app, idx, cx);
     let address = address_row(app, idx, cx);
-    let header = (!grid && !simple).then(|| column_headers(app, idx, cx));
+    let header = (!app.panels[idx].grid_mode && !simple).then(|| column_headers(app, idx, cx));
     let t = &app.theme;
 
     div()
@@ -1303,7 +1303,7 @@ impl App {
 
     /// 목록의 줄들. 상위 폴더가 있으면 0번이 ".." 줄이다.
     pub(crate) fn rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let grid = self.settings.is_grid();
+        let grid = self.panels[idx].draws_grid(self.settings.is_grid());
         let (tile_w, tile_icon, thumb_w, thumb_h) = self.settings.tile();
         let is_active = self.active == idx;
         let t = self.theme.clone();

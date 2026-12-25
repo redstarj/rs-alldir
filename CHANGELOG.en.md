@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.48 (2026-12-25)
+
+- Fixed: In icon view, the "This PC" screen was broken: the drive list was cut off on the left and drive names were hidden. It now shows as a normal list.
+
 ## 0.21.47 (2026-12-24)
 
 - Changed: Column widths (date modified, type, size) are now kept separately for each panel. Resizing a column in one panel no longer moves the others. Your current widths carry over to every panel.

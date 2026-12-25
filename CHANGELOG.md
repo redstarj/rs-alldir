@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.48 (2026-12-25)
+
+### English
+
+- Fixed: In icon view, the "This PC" screen was broken: the drive list was cut off on the left and drive names were hidden. It now shows as a normal list.
+
+### 한국어
+
+- 고친 것: 아이콘 보기에서 "내 PC" 화면이 깨져 드라이브 목록이 왼쪽으로 잘리고 이름이 보이지 않던 문제를 고쳤습니다. 이제 목록으로 제대로 보입니다.
+
 ## 0.21.47 (2026-12-24)
 
 ### English

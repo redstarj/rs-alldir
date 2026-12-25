@@ -385,6 +385,10 @@ impl Panel {
     pub(crate) fn is_mypc(&self) -> bool {
         mypc::is(self.path())
     }
+    /// 아이콘 보기 설정이 켜졌을 때 이 패널을 격자로 그릴지.
+    pub(crate) fn draws_grid(&self, icon_view: bool) -> bool {
+        icon_view && !self.is_mypc()
+    }
     pub(crate) fn display_path(&self) -> String {
         if self.is_mypc() {
             return tx("내 PC").to_string();
@@ -815,6 +819,15 @@ pub(crate) fn nearest_in_next_row(places: &[(f32, f32)], from: (f32, f32), down:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "내 PC"는 묶음 제목이 있는 줄 목록이라, 아이콘 보기에서도 칸 모양으로 그리지 않는다.
+    /// (칸 모양 줄을 세로 목록에 넣으면 드라이브 이름이 왼쪽으로 잘려 나갔다.)
+    #[test]
+    fn my_pc_is_never_drawn_as_a_grid() {
+        assert!(!Panel::new(mypc::path()).draws_grid(true));
+        assert!(Panel::new(std::env::temp_dir()).draws_grid(true));
+        assert!(!Panel::new(std::env::temp_dir()).draws_grid(false));
+    }
 
     /// 숨김 보기 켬 + ".." 줄 끔에서도 점 폴더가 목록에 남아야 한다.
     /// (증상: 두 설정을 그렇게 두면 .git 등이 전부 사라져 보였다.)
