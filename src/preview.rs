@@ -12,6 +12,9 @@ pub enum Preview {
     Pdf(PathBuf, usize, usize),
     /// 문서 구조 조각들 (제목·문단·목록·표·시트).
     Doc(Vec<crate::docview::Block>),
+    /// 영상·음성은 설명만 담는다. 재생 객체는 메인 미리보기 패널만 만든다.
+    #[allow(dead_code)]
+    Media(PathBuf, crate::media_preview::MediaKind),
     Text(String),
     None(String),
 }
@@ -31,6 +34,9 @@ pub fn ext_of(path: &Path) -> String {
 /// `rotate`는 시계 방향 90도 단위(0~3), `flip`은 좌우 반전(이미지만 쓴다).
 pub fn load_page(path: &Path, page: usize, rotate: u8, flip: bool) -> Preview {
     let ext = ext_of(path);
+    if let Some(kind) = crate::media_preview::kind_of(path) {
+        return Preview::Media(path.to_path_buf(), kind);
+    }
     if IMAGE_EXTS.contains(&ext.as_str()) {
         return Preview::Image(transformed_image(path, rotate, flip, false));
     }

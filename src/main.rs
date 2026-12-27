@@ -16,6 +16,7 @@ mod clipboard;
 mod fs_ops;
 mod mft;
 mod ntfs;
+mod media_preview;
 mod preview;
 mod search;
 mod content_index;
@@ -618,6 +619,14 @@ struct App {
     preview_scroll: gpui::ScrollHandle,
     /// 미리보기 끌기 중: (누른 자리, 그때의 스크롤 위치).
     preview_drag: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// 메인 미리보기 패널에서만 사는 재생 세션. 파일이 바뀌면 버려져 즉시 멈춘다.
+    media_session: Option<media_preview::MediaSession>,
+    media_focused: bool,
+    media_subtitles_on: bool,
+    media_ticker: u64,
+    media_panel: usize,
+    media_seek_handle: gpui::ScrollHandle,
+    media_volume_handle: gpui::ScrollHandle,
     input_mode: InputMode,
     input: input::TextInput,
     /// 입력을 시작할 때 고른 대상. 도중에 선택이 바뀌어도 이것만 바꾼다.
@@ -2810,6 +2819,20 @@ impl App {
                 return;
             }
         }
+        if key == "space" && !mods.alt && !mods.shift && !self.search_open && !self.tools_open {
+            if let Some(session) = &self.media_session {
+                session.toggle();
+                cx.notify();
+                return;
+            }
+        }
+        if self.media_focused && !mods.alt && !mods.shift && matches!(key, "left" | "right") {
+            if let Some(session) = &self.media_session {
+                session.seek_by(if key == "left" { -5.0 } else { 5.0 });
+                cx.notify();
+                return;
+            }
+        }
         match key {
             // 뒤로·앞으로·위로(Alt+방향키)와 속성(Alt+Enter)은 이제 단축키 표에 있다.
             "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => self.move_cursor(key, mods.shift, false),
@@ -3682,6 +3705,7 @@ impl App {
                 (_, Some((_, preview::Preview::Image(path)))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
                 (_, Some((_, preview::Preview::Pdf(png, _, _)))) => img(png.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
                 (_, Some((_, preview::Preview::Doc(blocks)))) => doc_element(blocks, &t, "hitpreviewdoc"),
+                (_, Some((_, preview::Preview::Media(_, _)))) => div().text_color(t.muted).child(tx("영상·음성은 메인 미리보기에서 재생할 수 있습니다")).into_any_element(),
                 (_, Some((_, preview::Preview::Text(text)))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
                 (_, Some((_, preview::Preview::None(msg)))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
             };
@@ -4072,6 +4096,13 @@ fn main() {
                         preview_flip: false,
                         preview_scroll: gpui::ScrollHandle::new(),
                         preview_drag: None,
+                        media_session: None,
+                        media_focused: false,
+                        media_subtitles_on: true,
+                        media_ticker: 0,
+                        media_panel: usize::MAX,
+                        media_seek_handle: gpui::ScrollHandle::new(),
+                        media_volume_handle: gpui::ScrollHandle::new(),
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
                         input_targets: vec![],
@@ -4186,6 +4217,7 @@ fn main() {
                     app.weak = Some(cx.weak_entity());
                     // 끝낼 때 아직 안 쓴 색인 변화를 적는다.
                     cx.on_app_quit(|app: &mut App, _| {
+                        app.media_session = None;
                         app.indexing.flush();
                         async {}
                     })

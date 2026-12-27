@@ -489,6 +489,7 @@ impl SearchView {
                 self.preview_scroller("pv_pdf", body, cx)
             }
             Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
+            Slot::Ready(Preview::Media(_, _)) => div().text_color(t.muted).child(tx("영상·음성은 메인 미리보기에서 재생할 수 있습니다")).into_any_element(),
             Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
             Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
         };

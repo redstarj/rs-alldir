@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.50 (2026-12-28)
+
+- Added: Video and audio preview inside the main preview panel, using only Windows' built-in Media Foundation. Play/pause, seek, ±10 seconds, volume and mute are included; autoplay is off by default. A same-name external `.srt` or `.vtt` subtitle is shown as one line in the panel. No separate player window, codec pack, FFmpeg or libVLC is added.
+
 ## 0.21.49 (2026-12-25)
 
 - Fixed: In the English UI, backslashes in paths were drawn as the won sign (for example `R:₩Backup₩`). The English UI now uses Segoe UI, so they show as `\`.

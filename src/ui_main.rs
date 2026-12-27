@@ -3,6 +3,359 @@
 use super::*;
 
 impl App {
+    fn stop_media(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.media_ticker += 1;
+        self.media_panel = usize::MAX;
+        self.media_focused = false;
+        if let Some(mut session) = self.media_session.take() {
+            if let Some(frame) = session.frame.take() {
+                cx.drop_image(frame, window);
+            }
+        }
+    }
+
+    fn sync_media(
+        &mut self,
+        desired: Option<(PathBuf, media_preview::MediaKind)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.media_session, &desired) {
+            (Some(session), Some((path, _))) => {
+                session.path == *path && self.media_panel == self.active
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.stop_media(Some(window), cx);
+        let Some((path, kind)) = desired else { return };
+        self.media_panel = self.active;
+        self.media_session = Some(media_preview::MediaSession::start(
+            path,
+            kind,
+            self.settings.media_autoplay,
+            self.settings.media_volume.min(100) as f32 / 100.0,
+            self.settings.media_muted,
+        ));
+        self.media_ticker += 1;
+        let ticker = self.media_ticker;
+        cx.spawn(async move |this, cx| {
+            let mut idle_ticks = 0u32;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(33))
+                    .await;
+                let keep = this
+                    .update(cx, |this: &mut App, cx| {
+                        let keep = this.media_ticker == ticker && this.media_session.is_some();
+                        if keep {
+                            let playing = this
+                                .media_session
+                                .as_ref()
+                                .is_some_and(|session| session.snapshot().playing);
+                            idle_ticks = if playing { 0 } else { idle_ticks + 1 };
+                            if playing || idle_ticks % 10 == 1 {
+                                cx.notify();
+                            }
+                        }
+                        keep
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn media_element(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(session) = self.media_session.as_mut() else {
+            return div().text_color(t.muted).child(tx("미리보기 없음")).into_any_element();
+        };
+        if let Some(old) = session.take_frame() {
+            cx.drop_image(old, Some(window));
+        }
+        let snapshot = session.snapshot();
+        let kind = session.kind;
+        let frame = session.frame.clone();
+        let (frame_w, frame_h) = (session.frame_width, session.frame_height);
+        let subtitle = if self.media_subtitles_on {
+            session.subtitle_at(snapshot.position)
+        } else {
+            None
+        };
+        let has_subtitles = session.has_subtitles();
+        let hover = t.hover_bg;
+        let button = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .flex_none()
+                .whitespace_nowrap()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.header_bg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(label)
+        };
+        let ratio = if snapshot.duration > 0.0 {
+            (snapshot.position / snapshot.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let duration = snapshot.duration;
+        let seek = div()
+            .id("media-seek")
+            .flex_1()
+            .min_w(px(40.))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .track_scroll(&self.media_seek_handle)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(5.))
+                    .rounded(px(3.))
+                    .bg(t.border)
+                    .child(div().w(relative(ratio)).h_full().rounded(px(3.)).bg(t.accent)),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if duration > 0.0 {
+                    let bounds = this.media_seek_handle.bounds();
+                    let x = f32::from(event.position().x - bounds.left());
+                    let width = f32::from(bounds.size.width).max(1.0);
+                    if let Some(session) = &this.media_session {
+                        session.seek(duration * f64::from((x / width).clamp(0.0, 1.0)));
+                    }
+                    this.media_focused = true;
+                    cx.notify();
+                }
+            }));
+        let volume = self.settings.media_volume.min(100);
+        let volume_ratio = volume as f32 / 100.0;
+        let volume_bar = div()
+            .id("media-volume")
+            .w(px(64.))
+            .h(px(18.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .track_scroll(&self.media_volume_handle)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(5.))
+                    .rounded(px(3.))
+                    .bg(t.border)
+                    .child(div().w(relative(volume_ratio)).h_full().rounded(px(3.)).bg(t.accent)),
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                let bounds = this.media_volume_handle.bounds();
+                let x = f32::from(event.position().x - bounds.left());
+                let width = f32::from(bounds.size.width).max(1.0);
+                let value = ((x / width).clamp(0.0, 1.0) * 100.0).round() as u32;
+                this.settings.media_volume = value;
+                this.settings.media_muted = false;
+                if let Some(session) = &this.media_session {
+                    session.set_volume(value as f32 / 100.0);
+                    session.set_muted(false);
+                }
+                this.save_settings();
+                this.media_focused = true;
+                cx.notify();
+            }));
+
+        let stage: AnyElement = if let Some(error) = &snapshot.error {
+            let message = match error {
+                media_preview::MediaError::Unsupported => {
+                    tx("이 파일은 Windows 내장 재생기로 열 수 없습니다. 코덱이 없거나 지원하지 않는 형식입니다. 전문 플레이어로 열어 보세요.")
+                }
+                media_preview::MediaError::Failed(_) => {
+                    tx("미리보기 재생에 실패했습니다. 파일이 손상됐거나 지원하지 않는 코덱일 수 있습니다. 전문 플레이어로 열어 보세요.")
+                }
+            };
+            div()
+                .w_full()
+                .min_h(px(120.))
+                .p_3()
+                .rounded(px(8.))
+                .bg(t.header_bg)
+                .border_1()
+                .border_color(t.border)
+                .text_color(t.muted)
+                .child(message)
+                .into_any_element()
+        } else if kind == media_preview::MediaKind::Audio {
+            div()
+                .w_full()
+                .min_h(px(120.))
+                .rounded(px(8.))
+                .bg(t.header_bg)
+                .border_1()
+                .border_color(t.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(42.))
+                .text_color(t.muted)
+                .child("♪")
+                .into_any_element()
+        } else if let Some(frame) = frame {
+            let width = 320.0f32;
+            let height = if frame_w > 0 {
+                (width * frame_h as f32 / frame_w as f32).clamp(90.0, 220.0)
+            } else {
+                180.0
+            };
+            div()
+                .w(px(width))
+                .h(px(height))
+                .max_w_full()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(t.header_bg)
+                .child(img(frame).size_full())
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_h(px(150.))
+                .rounded(px(8.))
+                .bg(t.header_bg)
+                .border_1()
+                .border_color(t.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.muted)
+                .child(tx("읽는 중…"))
+                .into_any_element()
+        };
+
+        div()
+            .id("media-preview")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.media_focused = true;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.media_focused = false;
+            }))
+            .child(stage)
+            .when(subtitle.is_some(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(t.header_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_center()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(subtitle.unwrap_or_default()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(button("media-back", "−10".into()).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = &this.media_session { session.seek_by(-10.0); }
+                        this.media_focused = true;
+                        cx.notify();
+                    })))
+                    .child(
+                        button(
+                            "media-toggle",
+                            if snapshot.playing { tx("일시정지").into() } else { tx("재생").into() },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(session) = &this.media_session { session.toggle(); }
+                            this.media_focused = true;
+                            cx.notify();
+                        })),
+                    )
+                    .child(button("media-forward", "+10".into()).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = &this.media_session { session.seek_by(10.0); }
+                        this.media_focused = true;
+                        cx.notify();
+                    })))
+                    .child(seek)
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(t.muted)
+                            .child(format!(
+                                "{} / {}",
+                                media_preview::format_time(snapshot.position),
+                                media_preview::format_time(snapshot.duration)
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        button(
+                            "media-mute",
+                            if self.settings.media_muted { tx("음소거 해제").into() } else { tx("음소거").into() },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.media_muted = !this.settings.media_muted;
+                            if let Some(session) = &this.media_session {
+                                session.set_muted(this.settings.media_muted);
+                            }
+                            this.save_settings();
+                            this.media_focused = true;
+                            cx.notify();
+                        })),
+                    )
+                    .child(volume_bar)
+                    .child(div().flex_none().text_color(t.muted).child(format!("{volume}%")))
+                    .when(has_subtitles, |d| {
+                        d.child(
+                            button(
+                                "media-subtitles",
+                                if self.media_subtitles_on { tx("자막 끄기").into() } else { tx("자막 켜기").into() },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.media_subtitles_on = !this.media_subtitles_on;
+                                this.media_focused = true;
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// 그림·PDF 미리보기 스크롤 칸. 내용은 왼쪽 위에 붙이고(확대해도 아래로
     /// 치우치지 않게), 휠로 굴리고 끌어서 옮길 수 있다.
     fn preview_scroller(&self, id: &'static str, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
@@ -790,6 +1143,22 @@ impl Render for App {
         let search_overlay = self.search_overlay(window, cx);
         let tools_overlay = self.tools_overlay(window, cx);
 
+        // 영상·음성은 메인 미리보기 패널에서만 산다. 패널이 닫히면 바로 멈춘다.
+        let media_desired = if self.settings.preview && self.settings.preview_side != "off" {
+            let panel = &self.panels[self.active];
+            if panel.archive_inner().is_some() {
+                None
+            } else {
+                panel.cursor.and_then(|i| panel.entries.get(i)).filter(|e| !e.is_dir).and_then(|e| {
+                    let path = panel.path().join(&e.name);
+                    media_preview::kind_of(&path).map(|kind| (path, kind))
+                })
+            }
+        } else {
+            None
+        };
+        self.sync_media(media_desired, window, cx);
+
         // 미리보기 (오른쪽/아래/끔)
         let preview_panel: Option<AnyElement> = if self.settings.preview && self.settings.preview_side != "off" {
             let a = self.active;
@@ -855,6 +1224,8 @@ impl Render for App {
                     }
                     if !ready {
                         div().text_color(t.muted).child(tx("읽는 중…")).into_any_element()
+                    } else if matches!(self.preview_cache.as_ref().map(|(_, p)| p), Some(preview::Preview::Media(_, _))) {
+                        self.media_element(&t, window, cx)
                     } else {
                     match &self.preview_cache.as_ref().unwrap().1 {
                         preview::Preview::Image(path) => {
@@ -892,6 +1263,7 @@ impl Render for App {
                             let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
                             self.preview_scroller("previewpdf", body, cx)
                         }
+                        preview::Preview::Media(_, _) => div().into_any_element(),
                         preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
                         preview::Preview::Text(text) => div()
                             .id("previewtext")

@@ -1,6 +1,6 @@
 [package]
 name = "rs-alldir-gpui"
-version = "0.21.49"
+version = "0.21.50"
 edition = "2021"
 
 # 0.17.1의 업데이트는 `rs-alldir.exe`가 든 압축만 설치한다.
@@ -60,6 +60,12 @@ windows = { version = "0.61", features = [
     "Data_Pdf",
     "Storage_Streams",
     "Win32_System_WinRT",
+    # 영상·음성 미리보기(media_preview.rs): Windows 내장 Media Foundation만 쓴다.
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
 ] }
 
 [build-dependencies]

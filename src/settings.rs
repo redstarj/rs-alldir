@@ -85,6 +85,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub global_hotkey: String,
     pub compare_preview: bool,
+    pub media_autoplay: bool,
+    /// 0~100.
+    pub media_volume: u32,
+    pub media_muted: bool,
     /// 파일 이름 뒤의 확장명을 보일지.
     pub show_ext: bool,
     /// 한 번 눌러서 열지(끄면 두 번).
@@ -205,6 +209,9 @@ impl Default for Settings {
             close_to_tray: true,
             global_hotkey: "Ctrl+Alt+Space".into(),
             compare_preview: false,
+            media_autoplay: false,
+            media_volume: 70,
+            media_muted: false,
             show_ext: true,
             single_click: false,
             show_parent_row: true,
@@ -540,6 +547,9 @@ impl Settings {
         line("close_to_tray", bool_text(self.close_to_tray));
         line("global_hotkey", &self.global_hotkey);
         line("compare_preview", bool_text(self.compare_preview));
+        line("media_autoplay", bool_text(self.media_autoplay));
+        line("media_volume", &self.media_volume.min(100).to_string());
+        line("media_muted", bool_text(self.media_muted));
         line("show_ext", bool_text(self.show_ext));
         line("single_click", bool_text(self.single_click));
         line("show_parent_row", bool_text(self.show_parent_row));
@@ -788,6 +798,13 @@ impl Settings {
                 "close_to_tray" => set_bool(&mut s.close_to_tray, value),
                 "global_hotkey" => s.global_hotkey = value.into(),
                 "compare_preview" => set_bool(&mut s.compare_preview, value),
+                "media_autoplay" => set_bool(&mut s.media_autoplay, value),
+                "media_volume" => {
+                    if let Ok(n) = value.parse::<u32>() {
+                        s.media_volume = n.min(100);
+                    }
+                }
+                "media_muted" => set_bool(&mut s.media_muted, value),
                 "show_ext" => set_bool(&mut s.show_ext, value),
                 "single_click" => set_bool(&mut s.single_click, value),
                 "show_parent_row" => set_bool(&mut s.show_parent_row, value),
@@ -918,6 +935,9 @@ mod tests {
             close_to_tray: false,
             global_hotkey: "Ctrl+Alt+F".into(),
             compare_preview: true,
+            media_autoplay: true,
+            media_volume: 35,
+            media_muted: true,
             show_ext: false,
             single_click: true,
             show_parent_row: false,

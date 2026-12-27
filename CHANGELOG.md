@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.50 (2026-12-28)
+
+### English
+
+- Added: Video and audio preview inside the main preview panel, using only Windows' built-in Media Foundation. Play/pause, seek, ±10 seconds, volume and mute are included; autoplay is off by default. A same-name external `.srt` or `.vtt` subtitle is shown as one line in the panel. No separate player window, codec pack, FFmpeg or libVLC is added.
+
+### 한국어
+
+- 추가: 메인 미리보기 패널 안에서 영상·음성을 재생합니다. Windows 내장 Media Foundation만 쓰며 재생/일시정지, 탐색, ±10초, 음량, 음소거를 넣었습니다. 자동 재생은 기본 꺼짐입니다. 같은 이름의 외부 `.srt`/`.vtt` 자막은 패널 안에 한 줄로 보입니다. 별도 재생 창, 코덱 팩, FFmpeg, libVLC는 넣지 않았습니다.
+
 ## 0.21.49 (2026-12-25)
 
 ### English

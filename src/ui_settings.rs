@@ -1116,6 +1116,7 @@ impl App {
                             row(&t, tx("패널 크기 초기화"), tx("패널 경계를 끌어 크기를 바꿉니다"), button(&t, tx("패널 크기 초기화"), "panel_size_reset", cx)),
                             row(&t, tx("미리보기 위치"), tx("이미지·PDF를 보여 주는 곳"), choices(&t, sides.to_vec(), cx)),
                             row(&t, tx("비교 미리보기 (2개 선택)"), "", switch(&t, "compare_preview", s.compare_preview, cx)),
+                            row(&t, tx("영상·음성 자동 재생"), tx("기본 꺼짐. 미리보기에서 파일을 고르면 바로 재생합니다"), switch(&t, "media_autoplay", s.media_autoplay, cx)),
                         ],
                     ),
                     card(
@@ -1856,6 +1857,7 @@ impl App {
                 "update" => self.update_clicked(),
                 "close_to_tray" => self.settings.close_to_tray = !self.settings.close_to_tray,
                 "compare_preview" => self.settings.compare_preview = !self.settings.compare_preview,
+                "media_autoplay" => self.settings.media_autoplay = !self.settings.media_autoplay,
                 "panel_size_reset" => {
                     self.settings.panel_col_weights.clear();
                     self.settings.panel_row_weights.clear();
