@@ -717,6 +717,8 @@ struct App {
     pending_conflict: Option<(Vec<PathBuf>, PathBuf, bool, Vec<String>)>,
     /// 겹침 확인 창이 압축 풀기 때문에 떴으면 풀 것.
     pending_archive_copy: Option<ArchiveDrag>,
+    /// 겹침 확인 창이 폴더 없이 풀기 때문에 떴으면 풀 압축 파일들.
+    pending_flat_extract: Option<Vec<PathBuf>>,
     show_settings: bool,
     settings_page: usize,
     /// 첫 실행 안내 창을 보여 줄지.
@@ -1943,6 +1945,8 @@ impl App {
                     };
                     if let Some(drag) = self.pending_archive_copy.take() {
                         self.extract_archive(drag, dest, Some(chosen));
+                    } else if let Some(archives) = self.pending_flat_extract.take() {
+                        self.extract_archives(dest, true, archives, Some(chosen));
                     } else if !self.transfer_with(srcs, dest, moving, Some(chosen)) {
                         self.pending_cut = None;
                     }
@@ -1951,6 +1955,7 @@ impl App {
             "conflict_cancel" => {
                 self.pending_conflict = None;
                 self.pending_archive_copy = None;
+                self.pending_flat_extract = None;
                 self.pending_cut = None;
                 self.status = tx("취소했습니다").into();
             }
@@ -3161,23 +3166,41 @@ struct Columns {
     size: bool,
 }
 
-/// 날짜·유형·크기 칸의 너비.
+/// 이름·날짜·유형·크기 칸의 너비.
 #[derive(Clone, Copy)]
 struct Widths {
+    name: f32,
     date: f32,
     kind: f32,
     size: f32,
 }
 
 impl Widths {
-    fn of(w: [u32; 3]) -> Self {
-        Widths { date: w[0] as f32, kind: w[1] as f32, size: w[2] as f32 }
+    fn of(w: [u32; 4]) -> Self {
+        Widths { name: w[0] as f32, date: w[1] as f32, kind: w[2] as f32, size: w[3] as f32 }
     }
+}
+
+/// 경계를 끈 뒤의 칸 너비. 오른쪽으로 끌면 그 칸이 넓어지고 왼쪽으로 끌면 좁아진다.
+fn dragged_width(column: usize, start_width: f32, from_x: f32, x: f32) -> u32 {
+    let min = settings::MIN_COL_WIDTHS[column.min(3)] as f32;
+    let max = settings::MAX_COL_WIDTHS[column.min(3)] as f32;
+    (start_width + x - from_x).clamp(min, max) as u32
+}
+
+/// 패널이 저장된 이름 너비보다 좁을 때 실제로 그릴 이름 너비.
+fn effective_name_width(panel_width: f32, widths: Widths, shown: Columns) -> f32 {
+    let others = [(shown.date, widths.date), (shown.kind, widths.kind), (shown.size, widths.size)]
+        .iter()
+        .filter(|c| c.0)
+        .map(|c| c.1 + COLUMN_GAP)
+        .sum::<f32>();
+    widths.name.min((panel_width - 34. - others).max(NAME_WIDTH))
 }
 
 /// 설정에서 켠 칸 가운데 이 패널 폭에 들어가는 것. 좁으면 유형, 날짜, 크기 순서로 감춘다.
 fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
-    let mut room = panel_width - 34. - NAME_WIDTH;
+    let mut room = panel_width - 34. - widths.name.max(NAME_WIDTH);
     let mut fits = |wanted: bool, width: f32| {
         let fits = wanted && room >= width + COLUMN_GAP;
         if fits {
@@ -4164,6 +4187,7 @@ fn main() {
                         confirm_archive_delete: None,
                         pending_conflict: None,
                         pending_archive_copy: None,
+                        pending_flat_extract: None,
                         show_settings: false,
                         settings_page: 0,
                         show_welcome,
@@ -4337,9 +4361,9 @@ mod sort_tests {
 
 #[cfg(test)]
 mod column_tests {
-    use super::{Widths, columns, fmt_local, Columns};
+    use super::{dragged_width, effective_name_width, Widths, columns, fmt_local, Columns};
 
-    const STD: Widths = Widths { date: 104., kind: 88., size: 68. };
+    const STD: Widths = Widths { name: 160., date: 112., kind: 72., size: 64. };
     const ALL: Columns = Columns { date: true, kind: true, size: true };
 
     #[test]
@@ -4349,17 +4373,34 @@ mod column_tests {
             (c.date, c.kind, c.size)
         };
         assert_eq!(shown(470.), (true, true, true));
-        assert_eq!(shown(313.), (true, false, true));
-        assert_eq!(shown(235.), (false, false, true));
-        assert_eq!(shown(150.), (false, false, false));
+        assert_eq!(shown(400.), (true, false, true));
+        assert_eq!(shown(350.), (false, true, true));
+        assert_eq!(shown(235.), (false, false, false));
     }
 
     #[test]
     fn a_column_switched_off_leaves_room_for_the_others() {
-        let c = columns(313., Columns { size: false, ..ALL }, STD);
-        assert_eq!((c.date, c.kind, c.size), (true, false, false));
+        let c = columns(400., Columns { size: false, ..ALL }, STD);
+        assert_eq!((c.date, c.kind, c.size), (true, true, false));
         let c = columns(470., Columns { date: false, ..ALL }, STD);
         assert_eq!((c.date, c.kind, c.size), (false, true, true));
+    }
+
+    #[test]
+    fn dragging_a_boundary_right_widens_the_column_on_its_left() {
+        assert_eq!(dragged_width(0, 160., 300., 340.), 200);
+        assert_eq!(dragged_width(0, 160., 300., 260.), 120);
+        assert_eq!(dragged_width(1, 112., 300., 200.), 112);
+        assert_eq!(dragged_width(3, 64., 300., 900.), 400);
+    }
+
+    #[test]
+    fn a_wide_name_column_shrinks_to_the_panel_instead_of_overlapping() {
+        let wide = Widths { name: 600., ..STD };
+        let shown = columns(470., ALL, wide);
+        assert_eq!((shown.date, shown.kind, shown.size), (false, false, false));
+        assert_eq!(effective_name_width(470., wide, shown), 436.);
+        assert_eq!(effective_name_width(470., STD, ALL), 160.);
     }
 
     #[test]

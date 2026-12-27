@@ -866,16 +866,17 @@ pub(crate) fn view_popup(app: &App, cx: &mut Context<App>) -> Option<AnyElement>
     )
 }
 
-/// 칸 왼쪽 가장자리의 손잡이. 왼쪽으로 끌면 그 칸이 넓어진다.
+/// 칸 오른쪽 경계의 손잡이. 오른쪽으로 끌면 경계 왼쪽 칸이 넓어진다.
 fn grip(idx: usize, column: usize, width: f32, cx: &mut Context<App>) -> impl IntoElement {
     div()
         .id(("grip", idx * 10 + column))
         .absolute()
-        .left(px(-8.))
+        .right(px(-4.))
         .top(px(0.))
         .w(px(8.))
         .h_full()
         .cursor_col_resize()
+        .hover(|s| s.bg(rgba(0x88888833)))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.resizing = Some((idx, column, f32::from(event.position.x), width));
@@ -892,6 +893,11 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
         let mark = sort_mark(&sort, key);
         div()
             .id((id, idx))
+            .w_full()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
             .cursor_pointer()
             .text_color(if mark.is_some() { t.text } else { t.muted })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -907,7 +913,7 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
     };
     if app.panels[idx].is_mypc() {
         // 내 PC는 정렬하지 않는다. 같은 칸에 다른 뜻의 값이 들어간다.
-        let plain = |label: &'static str| div().text_color(t.muted).child(label);
+        let plain = |label: &'static str| div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(label);
         return div()
             .flex()
             .flex_row()
@@ -917,6 +923,7 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
             .text_size(px(12.5))
             .child(div().flex_1().flex().child(plain(tx("이름"))));
     }
+    let name_w = effective_name_width(app.panel_width(idx), w, shown);
     div()
         .flex()
         .flex_row()
@@ -924,19 +931,22 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
         .h(px(20.))
         .px(px(7.))
         .text_size(px(12.5))
-        .child(div().flex_1().flex().child(head("name", "colname", tx("이름"), cx)))
+        .overflow_hidden()
+        // 이름 머리글 칸은 아이콘 자리까지 포함해 아래 행의 이름 오른쪽 경계와 맞춘다.
+        .child(div().relative().flex_none().w(px(name_w + 25.)).pl(px(25.)).child(grip(idx, 0, w.name, cx)).child(head("name", "colname", tx("이름"), cx)))
         .when(shown.date, |d| {
             let cell = head("date", "coldate", tx("수정한 날짜"), cx);
-            d.child(div().relative().w(px(w.date)).child(grip(idx, 0, w.date, cx)).child(cell))
+            d.child(div().relative().flex_none().w(px(w.date)).child(grip(idx, 1, w.date, cx)).child(cell))
         })
         .when(shown.kind, |d| {
             let cell = head("ext", "colkind", tx("유형"), cx);
-            d.child(div().relative().w(px(w.kind)).child(grip(idx, 1, w.kind, cx)).child(cell))
+            d.child(div().relative().flex_none().w(px(w.kind)).child(grip(idx, 2, w.kind, cx)).child(cell))
         })
         .when(shown.size, |d| {
             let cell = head("size", "colsize", tx("크기"), cx);
-            d.child(div().relative().w(px(w.size)).flex().justify_end().child(grip(idx, 2, w.size, cx)).child(cell))
+            d.child(div().relative().flex_none().w(px(w.size)).text_right().child(grip(idx, 3, w.size, cx)).child(cell))
         })
+        .child(div().flex_1().min_w(px(0.)))
 }
 
 pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
@@ -1314,6 +1324,7 @@ impl App {
             // 간단히: 이름만 보인다.
             shown = Columns { date: false, kind: false, size: false };
         }
+        let name_w = effective_name_width(panel_width, w, shown);
         let offset = self.panels[idx].parent_offset();
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
@@ -1454,7 +1465,9 @@ impl App {
             };
             let name: AnyElement = if renaming {
                 div()
-                    .flex_1()
+                    .when(grid, |d| d.flex_1())
+                    .when(!grid, |d| d.flex_none().w(px(name_w)))
+                    .min_w(px(0.))
                     .overflow_hidden()
                     .px_1()
                     .rounded(px(4.))
@@ -1466,7 +1479,8 @@ impl App {
                     .into_any_element()
             } else {
                 div()
-                    .flex_1()
+                    .when(grid, |d| d.flex_1())
+                    .when(!grid, |d| d.flex_none().w(px(name_w)))
                     .min_w(px(0.))
                     .flex()
                     .flex_row()
@@ -1474,12 +1488,7 @@ impl App {
                     // 아이콘 보기에서는 칸 폭 안에서 가운데에 두고, 넘치면 줄인다.
                     .when(grid, |d| d.w_full().justify_center())
                     .child({
-                        let room = if grid {
-                            tile_w - 18.
-                        } else {
-                            let cells = [(shown.date, w.date), (shown.kind, w.kind), (shown.size, w.size)];
-                            panel_width - 64. - cells.iter().filter(|c| c.0).map(|c| c.1 + 8.).sum::<f32>()
-                        };
+                        let room = if grid { tile_w - 18. } else { name_w };
                         let full_name = tip::overflows(&shown_name, crate::settings::font_px(), room).then(|| SharedString::from(shown_name.clone()));
                         let (bg, fg, border) = (t.menu_bg, t.text, t.border);
                         div()
@@ -1677,7 +1686,7 @@ impl App {
                     None => name,
                 })
                 .when(!grid && drive_item.is_none(), |d| {
-                    let cell = |width: f32| div().w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
+                    let cell = |width: f32| div().flex_none().min_w(px(0.)).w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
                     d.when(shown.date, |d| d.child(cell(w.date).child(date_text)))
                         .when(shown.kind, |d| d.child(cell(w.kind).child(kind_text)))
                         .when(shown.size, |d| d.child(cell(w.size).flex().justify_end().child(size_text)))

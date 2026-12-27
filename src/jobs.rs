@@ -52,22 +52,25 @@ fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str, control: Option<std
     JobDone { status, undo, ok }
 }
 
-fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result<(), String> {
+fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>, conflict: fs_ops::Conflict, style: fs_ops::NameStyle, control: Option<std::sync::Arc<ops::Control>>, owner: Option<isize>) -> Result<(), String> {
     if !flat {
         return archive::extract_to_pw(path, "", dest, pw).map(|_| ());
     }
-    // 먼저 빈 임시 폴더에 풀고 옮긴다. 이름이 겹치면 Windows가 묻는다.
+    // 먼저 빈 임시 폴더에 풀고, 일반 이동과 같은 겹침 계획으로 옮긴다.
+    // 결정은 설정·자체 확인 창에서 이미 끝났으므로 Windows 확인창은 다시 뜨지 않는다.
     let temp = fs_ops::unique_dest(dest, ".rsalldir-extract");
     let result = archive::extract_to_pw(path, "", &temp, pw).and_then(|made| {
-        let items: Vec<ops::Item> = std::fs::read_dir(&made)
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&made)
             .map_err(|e| e.to_string())?
             .flatten()
-            .map(|e| ops::Item { from: e.path(), to_dir: dest.to_path_buf(), name: None })
+            .map(|e| e.path())
             .collect();
+        children.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+        let items = fs_ops::plan_transfer(&children, dest, conflict, true, style)?;
         if items.is_empty() {
             return Ok(());
         }
-        let report = ops::run(ops::Kind::Move, &items, true);
+        let report = ops::run_controlled(ops::Kind::Move, &items, true, control, owner);
         if let Some(error) = report.error {
             return Err(error);
         }
@@ -79,6 +82,22 @@ fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>) -> Result
     });
     let _ = std::fs::remove_dir_all(&temp);
     result
+}
+
+/// 폴더 없이 풀 때 겹치는 맨 위 이름들. 대상에 이미 있거나, 여러 압축 파일끼리 겹치는 경우다.
+fn flat_extract_overlap(archives: &[PathBuf], dest: &Path) -> Result<Vec<String>, String> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut overlap = Vec::new();
+    for archive in archives {
+        for item in archive::list_pw(archive, "", password(archive).as_deref())? {
+            let key = item.name.to_lowercase();
+            if (dest.join(&item.name).symlink_metadata().is_ok() || seen.contains(&key)) && !overlap.contains(&item.name) {
+                overlap.push(item.name.clone());
+            }
+            seen.insert(key);
+        }
+    }
+    Ok(overlap)
 }
 
 /// `names` 가운데 `dest`에 이미 있는 것.
@@ -304,12 +323,16 @@ impl App {
 
     /// 고른 압축 파일들을 푼다. `flat`이면 폴더 없이 바로, 아니면 압축 파일 이름 폴더에.
     pub(crate) fn extract_selected(&mut self, dest: PathBuf, flat: bool) {
+        let a = self.active;
+        let archives: Vec<PathBuf> = self.panels[a].selected_paths().into_iter().filter(|p| p.is_file() && archive::is_archive(p)).collect();
+        self.extract_archives(dest, flat, archives, None);
+    }
+
+    pub(crate) fn extract_archives(&mut self, dest: PathBuf, flat: bool, archives: Vec<PathBuf>, chosen: Option<fs_ops::Conflict>) {
         if crate::network::is_server_path(&dest) || crate::mypc::is(&dest) {
             self.status = crate::lang::tx("공유 폴더 목록에서는 이 작업을 할 수 없습니다").into();
             return;
         }
-        let a = self.active;
-        let archives: Vec<PathBuf> = self.panels[a].selected_paths().into_iter().filter(|p| p.is_file() && archive::is_archive(p)).collect();
         if archives.is_empty() {
             self.status = crate::lang::tx("압축 파일을 선택하세요").into();
             return;
@@ -321,14 +344,34 @@ impl App {
             self.status = crate::lang::tx("암호를 넣은 뒤 압축 풀기를 다시 하세요").into();
             return;
         }
-        self.run_job(crate::lang::tx("압축 푸는 중…"), move || {
-            // 병렬처리: 폴더 없이 풀기(flat)는 이름 겹침을 윈도우가 물어 차례로 하고,
+        let conflict = chosen.unwrap_or_else(|| fs_ops::Conflict::parse(&self.settings.conflict));
+        if flat && chosen.is_none() && matches!(conflict, fs_ops::Conflict::Ask | fs_ops::Conflict::Newer) {
+            // 풀린 파일 시각은 "지금"이라 Newer도 가릴 수 없어 자체 창에서 묻는다.
+            match flat_extract_overlap(&archives, &dest) {
+                Ok(overlap) if !overlap.is_empty() => {
+                    self.pending_conflict = Some((Vec::new(), dest, false, overlap));
+                    self.pending_flat_extract = Some(archives);
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.status = e;
+                    return;
+                }
+            }
+        }
+        let style = fs_ops::NameStyle::parse(&self.settings.copy_name);
+        let control = ops::Control::new();
+        let owner = tray::main_window();
+        let job_control = control.clone();
+        self.run_job_controlled(crate::lang::tx("압축 푸는 중…"), flat.then_some(control), move || {
+            // 병렬처리: 폴더 없이 풀기(flat)는 겹침 계획을 차례로 세워야 해서 차례로 하고,
             // 압축 파일마다 자기 폴더에 푸는 경우만 나눠 돌린다. 폴더 이름이 겹치면 차례로.
             let stems: std::collections::HashSet<String> = archives.iter().map(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()).collect();
             let results = if !flat && stems.len() == archives.len() {
-                crate::parallel::map_ordered(&archives, |path| extract_one(path, &dest, flat, password(path).as_deref()))
+                crate::parallel::map_ordered(&archives, |path| extract_one(path, &dest, flat, password(path).as_deref(), conflict, style, None, None))
             } else {
-                archives.iter().map(|path| extract_one(path, &dest, flat, password(path).as_deref())).collect()
+                archives.iter().map(|path| extract_one(path, &dest, flat, password(path).as_deref(), conflict, style, Some(job_control.clone()), owner)).collect()
             };
             let mut done = 0;
             let mut error = None;
@@ -384,7 +427,7 @@ impl App {
         let style = fs_ops::NameStyle::parse(&self.settings.copy_name);
         // 겹치지 않거나 둘 다 남길 때는 바로 푼다 (겹치면 새 이름이 붙는다).
         let direct = overlap.is_empty() || conflict == fs_ops::Conflict::KeepBoth;
-        // Windows의 덮어쓰기 확인·진행 창이 앱 뒤에 숨지 않게 주인 창을 넘긴다.
+        // Windows 진행 창이 앱 뒤에 숨지 않게 주인 창을 넘긴다.
         let control = ops::Control::new();
         let owner = tray::main_window();
         let job_control = control.clone();

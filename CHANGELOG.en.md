@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.51 (2026-12-28)
+
+- Fixed: After choosing overwrite in R.S AllDir, Windows no longer shows its own replace/skip dialog again for copy, move, or archive extraction. The Windows progress window, administrator elevation prompt, and permanent-delete warning when the Recycle Bin cannot be used remain.
+- Fixed: “Replace only if newer” now checks files inside merged folders one by one, so an older inner file is not overwritten just because its folder overlaps. Extracting without a folder now follows the same conflict setting and in-app dialog.
+
+- Fixed: Name, date modified, type, and size columns can each be resized from their right boundary; dragging right widens the column on the left. Headers and cells are clipped with an ellipsis instead of overlapping, and minimum widths keep the date readable.
+
 ## 0.21.50 (2026-12-28)
 
 - Added: Video and audio preview inside the main preview panel, using only Windows' built-in Media Foundation. Play/pause, seek, ±10 seconds, volume and mute are included; autoplay is off by default. A same-name external `.srt` or `.vtt` subtitle is shown as one line in the panel. No separate player window, codec pack, FFmpeg or libVLC is added.

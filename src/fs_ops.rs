@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Conflict {
     KeepBoth, // 이름 (1)
-    Replace,  // 덮어쓰기: Windows가 확인 창을 띄운다.
+    Replace,  // 덮어쓰기: 앱 설정·자체 확인 창에서 이미 정한 결정이다.
     Skip,     // 건너뛰기
-    Newer,    // 원본이 더 새 파일일 때만 덮어쓴다. 덮어쓰기 전에 Windows가 확인한다.
+    Newer,    // 원본이 더 새 파일일 때만 덮어쓴다. 폴더 안쪽 파일까지 하나씩 가른다.
     Ask,      // 겹치면 사용자에게 묻는다 (탐색기 기본).
 }
 
@@ -97,6 +97,69 @@ pub fn conflict_names(srcs: &[PathBuf], dest: &Path) -> Vec<String> {
     names
 }
 
+
+fn is_real_dir(path: &Path) -> bool {
+    path.symlink_metadata().map(|m| m.file_type().is_dir()).unwrap_or(false)
+}
+
+fn target_key(path: &Path) -> String {
+    native(path).to_string_lossy().to_lowercase()
+}
+
+fn item_target(item: &Item) -> PathBuf {
+    match &item.name {
+        Some(name) => item.to_dir.join(name),
+        None => item.to_dir.join(item.from.file_name().unwrap_or_default()),
+    }
+}
+
+/// "더 새 파일이면 바꾸기"를 항목 하나로 계획한다. 폴더끼리 겹치면 안쪽까지 내려가
+/// 파일마다 시각을 비교하므로, 오래된 안쪽 파일이 폴더째 덮어쓰기로 사라지지 않는다.
+fn plan_newer_one(src: &Path, dest: &Path, items: &mut Vec<Item>, planned_paths: &mut std::collections::HashSet<String>) -> Result<(), String> {
+    let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Err(tf!("드라이브 전체는 복사하거나 옮길 수 없습니다: {}", src.display()));
+    };
+    let target = dest.join(&name);
+    if is_real_dir(src) && is_real_dir(&target) {
+        let mut children: Vec<PathBuf> = std::fs::read_dir(src)
+            .map_err(|e| format!("{}: {e}", src.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        children.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+        for child in &children {
+            plan_newer_one(child, &target, items, planned_paths)?;
+        }
+        return Ok(());
+    }
+    if planned_paths.contains(&target_key(&target)) {
+        let Some(idx) = items.iter().position(|item| target_key(&item_target(item)) == target_key(&target)) else {
+            return Ok(());
+        };
+        if is_real_dir(src) || is_real_dir(&items[idx].from) {
+            // 대상 폴더가 아직 없어 폴더째로 잡힌 항목과 안쪽 파일을 안전하게 비교할 수 없다.
+            // 조용히 덮지 말고 따로 하라고 알린다.
+            return Err(crate::lang::tx("같은 이름 폴더가 한꺼번에 겹쳐 더 새 파일만 가릴 수 없습니다. 폴더를 따로 복사하거나 이동하세요.").into());
+        }
+        if is_newer(src, &items[idx].from) {
+            items[idx].from = native(src);
+        }
+        return Ok(());
+    }
+    if target.symlink_metadata().is_ok() {
+        // 파일과 폴더처럼 종류가 다르면 "더 새 것"으로 안전하게 바꿀 수 없어 건너뛴다.
+        if is_real_dir(src) != is_real_dir(&target) {
+            return Ok(());
+        }
+        if !is_real_dir(src) && !is_newer(src, &target) {
+            return Ok(());
+        }
+    }
+    planned_paths.insert(target_key(&target));
+    items.push(Item { from: native(src), to_dir: native(dest), name: None });
+    Ok(())
+}
+
 /// 복사·이동 요청을 Windows 작업 목록으로 만든다. 원본을 잃을 수 있는 요청은 여기서 거른다.
 pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: bool, style: NameStyle) -> Result<Vec<Item>, String> {
     if !dest.is_dir() {
@@ -106,6 +169,7 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
     // 같은 배치에서 이미 잡힌 대상 이름(소문자). 서로 다른 폴더의 같은 이름 파일을
     // 한꺼번에 복사하면 디스크에는 아직 없어서, 이걸 보지 않으면 정책(둘 다 두기·건너뛰기)이 깨진다.
     let mut planned: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut planned_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     for src in srcs {
         let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return Err(tf!("드라이브 전체는 복사하거나 옮길 수 없습니다: {}", src.display()));
@@ -118,6 +182,14 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
             continue;
         }
         let target = dest.join(&name);
+        if conflict == Conflict::Newer && !same_folder {
+            if target.symlink_metadata().is_ok() && is_within(src, &target) {
+                return Err(tf!("원본이 들어 있는 항목은 덮어쓸 수 없습니다: {}", target.display()));
+            }
+            plan_newer_one(src, dest, &mut items, &mut planned_paths)?;
+            planned.insert(name.to_lowercase());
+            continue;
+        }
         let mut new_name = None;
         if planned.contains(&name.to_lowercase()) && !same_folder && matches!(conflict, Conflict::Skip) {
             continue;
@@ -155,9 +227,9 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
                 match conflict {
                     Conflict::KeepBoth | Conflict::Ask => new_name = keep_both(),
                     Conflict::Skip => continue,
-                    // 폴더는 합쳐지는 안쪽까지 여기서 가를 수 없어 Windows의 확인에 맡긴다.
-                    Conflict::Newer if !src.is_dir() && !target.is_dir() && !is_newer(src, &target) => continue,
-                    Conflict::Replace | Conflict::Newer => {
+                    // 같은 폴더 복사는 위에서 복사본 이름으로 갈라진다. 여기 오는 Newer는 그 경우뿐이다.
+                    Conflict::Newer => new_name = keep_both(),
+                    Conflict::Replace => {
                         if is_within(src, &target) {
                             return Err(tf!("원본이 들어 있는 항목은 덮어쓸 수 없습니다: {}", target.display()));
                         }
@@ -166,6 +238,7 @@ pub fn plan_transfer(srcs: &[PathBuf], dest: &Path, conflict: Conflict, moving: 
             }
         }
         planned.insert(new_name.as_deref().unwrap_or(&name).to_lowercase());
+        planned_paths.insert(target_key(&dest.join(new_name.as_deref().unwrap_or(&name))));
         items.push(Item { from: native(src), to_dir: native(dest), name: new_name });
     }
     Ok(items)
@@ -413,6 +486,60 @@ mod audit_tests {
         assert_eq!(conflict_names(&[d.join("a/f.txt")], &d.join("dest")), vec!["f.txt"]);
         assert!(conflict_names(&[d.join("dest/f.txt")], &d.join("dest")).is_empty());
         assert_eq!(Conflict::parse("ask"), Conflict::Ask);
+    }
+
+    fn set_modified(path: &Path, secs: u64) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn newer_folder_merge_checks_each_inner_file() {
+        let d = temp("newer-folder");
+        std::fs::create_dir_all(d.join("a/folder/sub")).unwrap();
+        std::fs::create_dir_all(d.join("dest/folder/sub")).unwrap();
+        for (path, secs) in [
+            ("a/folder/new.txt", 3_000_000),
+            ("dest/folder/new.txt", 2_000_000),
+            ("a/folder/old.txt", 1_000_000),
+            ("dest/folder/old.txt", 2_000_000),
+            ("a/folder/sub/deep.txt", 1_000_000),
+            ("dest/folder/sub/deep.txt", 2_000_000),
+        ] {
+            std::fs::write(d.join(path), path).unwrap();
+            set_modified(&d.join(path), secs);
+        }
+        std::fs::write(d.join("a/folder/only-src.txt"), "src").unwrap();
+        let plan = plan_transfer(&[d.join("a/folder")], &d.join("dest"), Conflict::Newer, false, NameStyle::Number).unwrap();
+        let targets: Vec<PathBuf> = plan.iter().map(item_target).collect();
+        assert_eq!(targets, vec![d.join("dest/folder/new.txt"), d.join("dest/folder/only-src.txt")]);
+    }
+
+    #[test]
+    fn newer_same_name_files_in_one_batch_keep_only_the_newest() {
+        let d = temp("newer-dup");
+        std::fs::write(d.join("a/f.txt"), "a").unwrap();
+        std::fs::write(d.join("b/f.txt"), "b").unwrap();
+        set_modified(&d.join("a/f.txt"), 2_000_000);
+        set_modified(&d.join("b/f.txt"), 1_000_000);
+        let plan = plan_transfer(&[d.join("a/f.txt"), d.join("b/f.txt")], &d.join("dest"), Conflict::Newer, false, NameStyle::Number).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].from, d.join("a/f.txt"));
+        set_modified(&d.join("b/f.txt"), 3_000_000);
+        let plan = plan_transfer(&[d.join("a/f.txt"), d.join("b/f.txt")], &d.join("dest"), Conflict::Newer, false, NameStyle::Number).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].from, d.join("b/f.txt"));
+    }
+
+    #[test]
+    fn newer_type_mismatch_is_skipped_not_replaced() {
+        let d = temp("newer-mismatch");
+        std::fs::create_dir_all(d.join("a/thing")).unwrap();
+        std::fs::write(d.join("dest/thing"), "file").unwrap();
+        std::fs::write(d.join("a/other"), "file").unwrap();
+        std::fs::create_dir_all(d.join("dest/other")).unwrap();
+        let plan = plan_transfer(&[d.join("a/thing"), d.join("a/other")], &d.join("dest"), Conflict::Newer, false, NameStyle::Number).unwrap();
+        assert!(plan.is_empty());
     }
 
     #[test]

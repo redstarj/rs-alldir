@@ -1,5 +1,5 @@
 //! 복사·이동·삭제: 탐색기와 같은 Windows 파일 작업(IFileOperation).
-//! 진행창, 남은 시간, 일시 중지, 취소, 같은 이름 확인은 Windows가 띄운다.
+//! 진행창, 남은 시간, 일시 중지, 취소는 Windows가 띄운다. 같은 이름 결정은 앱이 먼저 한다.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,6 +67,12 @@ pub enum Kind {
     Delete,
 }
 
+/// 앱이 이미 결정한 작업이라 Windows 확인창을 다시 띄우지 않는다.
+/// 복사·이동은 겹침 계획, 삭제는 앱 확인을 거친 뒤에만 여기로 온다.
+pub fn suppresses_confirmation(_kind: Kind) -> bool {
+    true
+}
+
 /// 파일 작업 하나. (Windows가 아니면 필드를 읽을 일이 없다.)
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug)]
@@ -74,7 +80,7 @@ pub struct Item {
     pub from: PathBuf,
     /// 넣을 폴더. 삭제에서는 쓰지 않는다.
     pub to_dir: PathBuf,
-    /// 새 이름. 없으면 원래 이름 (겹치면 Windows가 묻는다).
+    /// 새 이름. 없으면 원래 이름 (겹침 결정은 호출 쪽 계획에서 끝낸다).
     pub name: Option<String>,
 }
 
@@ -138,7 +144,7 @@ pub fn restore(originals: &[PathBuf]) -> Report {
 
 #[cfg(windows)]
 mod sys {
-    use super::{Control, Done, Item, Kind, Report};
+    use super::{suppresses_confirmation, Control, Done, Item, Kind, Report};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use windows::core::{Error, Ref, HRESULT, HSTRING, PCWSTR};
@@ -274,11 +280,16 @@ mod sys {
 
     fn flags(kind: Kind, ui: bool) -> FILEOPERATION_FLAGS {
         let mut flags = FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT;
+        if suppresses_confirmation(kind) {
+            // 겹침·삭제는 앱이 이미 정했다. Windows가 같은 것을 다시 묻지 않게 한다.
+            // 관리자 권한 승격과 휴지통 불가 시 영구 삭제 경고는 아래 플래그로 남긴다.
+            flags |= FOF_NOCONFIRMATION;
+        }
         flags |= match kind {
             Kind::Copy | Kind::Move => FOF_ALLOWUNDO,
-            // 앱이 이미 확인했다. 휴지통에 못 넣어 영구 삭제가 될 때만 Windows가 다시 묻는다.
-            Kind::Trash => FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING,
-            Kind::Delete => FOF_NOCONFIRMATION,
+            // 휴지통에 못 넣어 영구 삭제가 될 때만 Windows가 다시 묻는다.
+            Kind::Trash => FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING,
+            Kind::Delete => FILEOPERATION_FLAGS(0),
         };
         if !ui {
             flags |= FOF_NO_UI;
@@ -466,7 +477,7 @@ mod tests {
 
 #[cfg(test)]
 mod control_tests {
-    use super::Control;
+    use super::{suppresses_confirmation, Control, Kind};
 
     #[test]
     fn percent_is_clamped_and_unknown_without_total() {
@@ -479,6 +490,13 @@ mod control_tests {
         assert_eq!(c.progress(), (100_000, 300_000, 0));
         c.set_work(300_000, 999_999);
         assert_eq!(c.percent(), Some(100));
+    }
+
+    #[test]
+    fn decided_jobs_do_not_ask_windows_again() {
+        for kind in [Kind::Copy, Kind::Move, Kind::Trash, Kind::Delete] {
+            assert!(suppresses_confirmation(kind), "{kind:?}");
+        }
     }
 
     #[test]

@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.51 (2026-12-28)
+
+### English
+
+- Fixed: After choosing overwrite in R.S AllDir, Windows no longer shows its own replace/skip dialog again for copy, move, or archive extraction. The Windows progress window, administrator elevation prompt, and permanent-delete warning when the Recycle Bin cannot be used remain.
+- Fixed: “Replace only if newer” now checks files inside merged folders one by one, so an older inner file is not overwritten just because its folder overlaps. Extracting without a folder now follows the same conflict setting and in-app dialog.
+
+- Fixed: Name, date modified, type, and size columns can each be resized from their right boundary; dragging right widens the column on the left. Headers and cells are clipped with an ellipsis instead of overlapping, and minimum widths keep the date readable.
+
+### 한국어
+
+- 고친 것: R.S AllDir에서 덮어쓰기를 고른 뒤 복사·이동·압축 풀기에서 Windows 파일 바꾸기/건너뛰기 창이 다시 뜨지 않습니다. Windows 진행창, 관리자 권한 승격, 휴지통을 쓸 수 없을 때의 영구 삭제 경고는 그대로 둡니다.
+- 고친 것: “더 새 파일이면 바꾸기”가 합쳐지는 폴더 안쪽 파일까지 하나씩 비교합니다. 폴더가 겹친다는 이유만으로 오래된 안쪽 파일이 덮이지 않습니다. 폴더 없이 풀기도 같은 겹침 설정과 앱 확인 창을 따릅니다.
+
+- 고친 것: 이름·수정한 날짜·유형·크기 칸을 각각 오른쪽 경계에서 조절할 수 있습니다. 오른쪽으로 끌면 경계 왼쪽 칸이 넓어집니다. 머리글과 셀은 겹치지 않게 말줄임으로 자르고, 날짜가 읽히는 최소 너비를 보장합니다.
+
 ## 0.21.50 (2026-12-28)
 
 ### English

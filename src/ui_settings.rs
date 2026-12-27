@@ -1170,7 +1170,7 @@ impl App {
                         &t,
                         tx("복사 및 이동"),
                         vec![
-                            row(&t, tx("이름이 겹칠 때"), tx("바꾸기 전에는 Windows가 한 번 더 확인합니다"), choices(&t, conflicts.to_vec(), cx)),
+                            row(&t, tx("이름이 겹칠 때"), tx("앱에서 정한 대로 처리하고 Windows 확인 창은 다시 띄우지 않습니다"), choices(&t, conflicts.to_vec(), cx)),
                             row(&t, tx("둘 다 남길 때 새 이름"), "", choices(&t, names.to_vec(), cx)),
                         ],
                     ),

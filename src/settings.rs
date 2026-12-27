@@ -14,6 +14,11 @@ use std::path::PathBuf;
 
 /// 패널은 최대 4개까지만 연다. 설정·메뉴·단축키가 모두 이 값을 따른다.
 pub const MAX_PANELS: usize = 4;
+/// 이름·날짜·유형·크기 칸의 기본 너비와 최소·최대 너비.
+/// 날짜 최소값은 "2026-12-28 08:31"이 겹치지 않는 폭이다.
+pub const DEFAULT_COL_WIDTHS: [u32; 4] = [160, 112, 72, 64];
+pub const MIN_COL_WIDTHS: [u32; 4] = [90, 112, 64, 56];
+pub const MAX_COL_WIDTHS: [u32; 4] = [600, 400, 400, 400];
 
 /// 최근 폴더 목록에 남길 최대 개수.
 pub const RECENT_DIRS_MAX: usize = 15;
@@ -43,8 +48,8 @@ pub struct Settings {
     pub col_date: bool,
     pub col_type: bool,
     pub col_size: bool,
-    /// 날짜·유형·크기 칸의 너비. 패널마다 따로다.
-    pub col_widths: [[u32; 3]; MAX_PANELS],
+    /// 이름·날짜·유형·크기 칸의 너비. 패널마다 따로다.
+    pub col_widths: [[u32; 4]; MAX_PANELS],
     pub sort: String,
     pub view: String,
     pub ntfs_index: bool,
@@ -180,7 +185,7 @@ impl Default for Settings {
             col_date: true,
             col_type: true,
             col_size: true,
-            col_widths: [[104, 88, 68]; MAX_PANELS],
+            col_widths: [DEFAULT_COL_WIDTHS; MAX_PANELS],
             sort: "name".into(),
             view: "list".into(),
             ntfs_index: false,
@@ -836,11 +841,15 @@ fn bool_text(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-/// "날짜,유형,크기" 너비를 읽는다. 읽지 못한 칸은 그대로 둔다.
-fn set_widths(slots: &mut [u32; 3], value: &str) {
-    for (slot, part) in slots.iter_mut().zip(value.split(',')) {
+/// "이름,날짜,유형,크기" 너비를 읽는다. 예전 "날짜,유형,크기" 세 값도 받아
+/// 이름 칸은 기본값으로 둔다. 읽지 못한 칸은 그대로 둔다.
+fn set_widths(slots: &mut [u32; 4], value: &str) {
+    let parts: Vec<&str> = value.split(',').collect();
+    let offset = if parts.len() == 3 { 1 } else { 0 };
+    for (i, part) in parts.into_iter().enumerate() {
+        let Some(slot) = slots.get_mut(i + offset) else { break };
         if let Ok(w) = part.trim().parse::<u32>() {
-            *slot = w.clamp(40, 400);
+            *slot = w.clamp(MIN_COL_WIDTHS[i + offset], MAX_COL_WIDTHS[i + offset]);
         }
     }
 }
@@ -858,12 +867,15 @@ mod tests {
     #[test]
     fn column_widths_are_kept_per_panel_and_an_old_line_covers_all() {
         // 예전 파일은 한 줄뿐이라 모든 패널이 그 값으로 시작한다.
+        // 예전 세 값은 날짜·유형·크기로 읽고 이름 칸은 기본값으로 채운다.
         let old = Settings::parse("col_widths=120,90,70\n");
-        assert_eq!(old.col_widths, [[120, 90, 70]; MAX_PANELS]);
-        let new = Settings::parse("col_widths=120,90,70\ncol_widths2=200,50,9999\n");
-        assert_eq!(new.col_widths[0], [120, 90, 70]);
-        assert_eq!(new.col_widths[1], [200, 50, 400]);
-        assert_eq!(new.col_widths[2], [120, 90, 70]);
+        assert_eq!(old.col_widths, [[160, 120, 90, 70]; MAX_PANELS]);
+        let new = Settings::parse("col_widths=120,90,70\ncol_widths2=260,200,50,9999\n");
+        assert_eq!(new.col_widths[0], [160, 120, 90, 70]);
+        assert_eq!(new.col_widths[1], [260, 200, 64, 400]);
+        assert_eq!(new.col_widths[2], [160, 120, 90, 70]);
+        // 너무 좁게 저장된 날짜 칸도 글자가 겹치지 않는 최소값으로 올린다.
+        assert_eq!(Settings::parse("col_widths=40,40,40,40\n").col_widths[0], MIN_COL_WIDTHS);
     }
 
     #[test]
@@ -906,7 +918,7 @@ mod tests {
             col_date: false,
             col_type: false,
             col_size: false,
-            col_widths: [[120, 90, 70], [130, 100, 80], [104, 88, 68], [140, 60, 50]],
+            col_widths: [[180, 120, 90, 70], [190, 130, 100, 80], [160, 112, 72, 64], [200, 140, 64, 56]],
             sort: "modified".into(),
             view: "grid".into(),
             ntfs_index: false,
