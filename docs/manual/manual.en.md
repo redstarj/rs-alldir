@@ -1,6 +1,6 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.67 -->
+<!-- manual-version: 0.21.68 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
@@ -176,7 +176,8 @@ Mockup image (not a real screenshot)
 - One file per group is recommended to keep, with a plain-language reason. Nothing is selected right after checking; press Select recommendations to select the rest. Selecting the last remaining file in a group is blocked.
 - Selected files go to the basket or the Recycle Bin. The Recycle Bin button first opens a confirmation with count, size, check scope, and sample paths; 100 or more items also require typing the count. Each group has its own This group only button. Nothing is permanently deleted; job history and undo are reused. Windows will not ask again, but a file that cannot go to the Recycle Bin may trigger a Windows permanent-delete question—cancel there if unsure.
 - Only the first 40 groups render at first, with Show more, so thumbnails are made only for visible groups.
-- Checking differs from the index. The index knows names, sizes, and dates, so it gathers candidates quickly, but proving files identical requires reading their contents. Only same-size candidates are read; large files are first compared by their opening part, and only remaining candidates are read in full. Regardless of the parallel setting, checks read with up to 4 workers locally and 2 on network paths, showing stage, count, speed, and estimated time left.
+- Checking differs from the index. The index knows names, sizes, and dates, so it gathers candidates quickly, but proving files identical requires reading their contents. Only same-size candidates are read; large files are first compared by their opening part, and only remaining candidates are read in full. After collecting, the plan is shown first (step 1 prefix count, then step 2 content check up to a maximum), so the count growing at the step change is expected. Progress and time left are based on bytes read, not file count, and speed counts only recent actual reading. Cache hits do not inflate speed, the cache count is shown per step, and time left shows as estimating until there are enough samples. Regardless of the parallel setting, SSD and unknown drives use up to 4 workers, network/HDD/USB up to 2, and candidates are read in path order.
+- Right before sending to the Recycle Bin, exact-duplicate selections and the files to keep are read again without the cache to confirm they are truly identical. Files that differ are excluded and reported, and the confirmation reopens with the remaining count. The re-check shows progress and can be cancelled. Putting files in the basket is not deletion, so it is not re-checked.
 
 ## Photo cleanup
 <!-- actions: photo_cleanup -->
@@ -197,6 +198,7 @@ Mockup image (not a real screenshot)
 ![Scan scope mockup](images/scan-scope-mockup.png)
 Mockup image (not a real screenshot)
 
+- At the top of the scope screen you can pick a minimum size (All, 100KB and up, 1MB and up). The default is All. Small duplicates save little space but make up most of the count, so raising the minimum makes whole-drive checks much faster. It applies to both duplicate finder and photo cleanup (exact, similar, and candidates) and is shown in the result scope.
 - Duplicate finder and photo cleanup first ask for a check scope: current folder (the folder you are viewing), folder selected in the list, pick a folder yourself, whole current drive, or all fixed drives. Each card shows the real path. Picking a folder yourself checks only the folder chosen in the Windows folder picker.
 - Whole-drive checks exclude system folders such as Windows, Program Files, and AppData. The result header states the scope, roots, whether the index was used, and what was excluded.
 - When the index covers the chosen drives, candidates are collected quickly from indexed files; otherwise a direct scan runs with progress and cancel. Index-based checks do not see files missing from the index or folders excluded from it.
@@ -214,7 +216,7 @@ Mockup image (not a real screenshot)
 <!-- actions: -->
 
 - Settings cover theme, view, columns, shortcuts, autoplay, volume, and parallel processing. Parallel processing is off by default and helps most on many-core PCs with an SSD. Duplicate and photo checks read in parallel automatically within safe limits, regardless of this option.
-- The check cache is on by default. It stores file path, size, and modified time with hashes and photo fingerprints in scan-cache.txt in the settings folder, up to 50,000 entries, so the same file is not read again on the next check. Least-recently-used entries are removed first. If you do not want file paths stored, turn the check cache off in Settings or press Clear check cache. Turning it off stops new records; clearing deletes all stored paths, hashes, and fingerprints.
+- The check cache is on by default. It stores file path, size, and modified time with hashes and photo fingerprints in scan-cache.txt in the settings folder, up to 50,000 entries, so the same file is not read again on the next check. Least-recently-used entries are removed first. Long checks save periodically, and cancelling still saves the hashes and fingerprints computed so far for the next check. If you do not want file paths stored, turn the check cache off in Settings or press Clear check cache. Turning it off stops new records; clearing deletes all stored paths, hashes, and fingerprints.
 - Updates are checked at startup and hourly. When a new version exists, click the badge right of the menu bar to install. This manual is built into the app and changes with the same version.
 - Version and update history are under Settings > Info and the Help menu.
 

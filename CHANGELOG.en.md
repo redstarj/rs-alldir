@@ -2,6 +2,30 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.68 (2026-12-28)
+
+### English
+
+- Duplicate and photo checks now show the plan after collecting (step 1 prefix count, then step 2 content check up to a maximum), so the count growing at the step change is expected instead of looking like the time suddenly exploded.
+- Progress and time left are based on bytes read, not file count. Speed counts only recent actual reading; cache hits no longer inflate it, the cache count is shown per step, and time left stays at estimating until there are enough samples.
+- Added a minimum-size choice on the scope screen (All / 100KB and up / 1MB and up, default All). It applies to duplicate finder and photo cleanup and is shown in the result scope. Raising it makes whole-drive checks much faster because small files are most of the count.
+- Cancelling a check now saves the hashes and photo fingerprints computed so far, and long checks save periodically, so the next check picks up where the last one stopped.
+- Safety: right before sending exact duplicates to the Recycle Bin, the selected files and the files to keep are read again without the cache to confirm they are truly identical. Files that differ are excluded and reported, and the confirmation reopens with the remaining count. The re-check can be cancelled. Similar photos and cleanup candidates are visual choices, not identity claims, so they are not hash-checked; the basket is not deletion and is not re-checked.
+- The Open location button now sits at the same height on every duplicate and photo card; badge rows and date lines have fixed height.
+- Workers: SSD and unknown drives up to 4, network/HDD/USB up to 2, and candidates are read in path order so disk positions scatter less.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 중복·그림 검사는 수집이 끝나면 검사 계획(1단계 앞부분 개수 → 2단계 내용 비교 최대 개수)을 먼저 표시합니다. 단계가 바뀔 때 개수가 늘어나는 것이 예고된 일이라 남은 시간이 갑자기 폭증한 것처럼 보이지 않습니다.
+- 진행률과 남은 시간은 개수가 아니라 읽은 용량 기준입니다. 속도는 최근 구간 실제 읽기만 세고, 캐시 적중은 속도를 부풀리지 않으며, 캐시 개수는 단계마다 따로 표시합니다. 표본이 적으면 남은 시간은 계산 중으로 표시합니다.
+- 범위 화면에 크기 하한 선택지(전체·100KB 이상·1MB 이상, 기본 전체)를 넣었습니다. 중복 찾기와 그림 정리 모두에 적용되고 결과 범위에 표시됩니다. 작은 파일이 개수의 대부분이라 하한을 올리면 드라이브 전체 검사가 크게 빨라집니다.
+- 검사를 취소해도 그때까지 계산한 해시·그림 지문을 저장하고, 긴 검사는 주기적으로 저장해 다음 검사가 이어받습니다.
+- 안전: 완전히 같은 파일을 휴지통으로 보내기 직전에 선택 파일과 남길 파일을 캐시 없이 새로 읽어 정말 같은지 다시 확인합니다. 내용이 다르면 제외하고 알려 주며 남은 개수 확인창이 다시 열립니다. 재확인은 취소할 수 있습니다. 비슷한 그림·정리 후보는 눈으로 고른 것이라 해시로 따지지 않고, 바구니는 삭제가 아니라 재확인하지 않습니다.
+- 위치 열기 버튼이 중복·그림 카드마다 같은 높이에 옵니다. 배지 줄과 날짜 줄 높이를 고정했습니다.
+- 일꾼 수: SSD·알 수 없는 드라이브 최대 4개, 네트워크·HDD·USB 최대 2개로 읽고, 후보는 경로순으로 읽어 디스크 위치가 덜 흩어집니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
 ## 0.21.67 (2026-12-28)
 
 - Fixed: Button labels no longer clip at the top or bottom or look squeezed. Target, tab, choice, delete, overwrite, and settings buttons now use roomier height and line height that follow the font-size setting, labels never shrink, and the selection check sits in a fixed-width slot so spacing stays steady.

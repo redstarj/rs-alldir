@@ -76,11 +76,14 @@ pub struct ScanScope {
     pub roots: Vec<PathBuf>,
     /// 색인에 있는 파일로 후보를 모았는지. 전체 스캔과 제외 범위가 달라 화면에 적는다.
     pub from_index: bool,
+    /// 크기 하한(bytes). 0이면 전체. 작은 파일 중복은 회수 용량이 미미한데
+    /// 개수는 대부분이라, 하한을 올리면 검사가 크게 빨라진다.
+    pub min_size: u64,
 }
 
 impl ScanScope {
     pub fn new(kind: ScopeKind, roots: Vec<PathBuf>) -> Self {
-        Self { kind, roots, from_index: false }
+        Self { kind, roots, from_index: false, min_size: 0 }
     }
 
     pub fn roots_text(&self) -> String {
@@ -100,6 +103,7 @@ pub struct ScopeChoice {
     pub picked: Option<PathBuf>,
     pub drive: Option<PathBuf>,
     pub all_fixed: Vec<PathBuf>,
+    pub min_size: u64,
 }
 
 impl ScopeChoice {
@@ -167,7 +171,7 @@ pub fn collect_from_index(
         if seen % 4096 == 0 && cancel.load(Ordering::Relaxed) {
             return None;
         }
-        if item.is_known_dir() || item.size() == 0 {
+        if item.is_known_dir() || item.size() == 0 || item.size() < scope.min_size {
             continue;
         }
         // 드라이브 글자로 먼저 거르면 다른 드라이브 경로를 만들지 않는다.
@@ -240,6 +244,7 @@ mod tests {
             picked: Some(PathBuf::from(r"D:\Photos")),
             drive: Some(PathBuf::from(r"C:\")),
             all_fixed: vec![PathBuf::from(r"C:\"), PathBuf::from(r"D:\")],
+            min_size: 0,
         };
         assert_eq!(choice.roots_for(ScopeKind::Selected).len(), 0);
         assert_eq!(choice.roots_for(ScopeKind::Picked), vec![PathBuf::from(r"D:\Photos")]);

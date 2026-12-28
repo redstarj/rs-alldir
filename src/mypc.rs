@@ -133,6 +133,28 @@ pub fn drive_roots() -> Vec<String> {
     }
 }
 
+/// 경로가 있는 드라이브 종류. 검사 일꾼 수를 정할 때 쓴다.
+/// 네트워크 경로나 알 수 없으면 Unknown이다.
+pub fn drive_kind_of(path: &Path) -> DriveKind {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+                let (bus, seek, product) = probe(letter);
+                classify(bus, seek, &product, false)
+            }
+            _ => DriveKind::Unknown,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        DriveKind::Unknown
+    }
+}
+
 /// 모든 고정 드라이브 뿌리. 네트워크·이동식·광학 드라이브는 전체 검사에 넣지 않는다.
 pub fn fixed_drive_roots() -> Vec<PathBuf> {
     #[cfg(windows)]

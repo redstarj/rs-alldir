@@ -221,6 +221,7 @@ fn candidate_kinds(file: &DupFile, now: u64) -> Vec<CandidateKind> {
 fn walk_images(
     roots: &[PathBuf],
     exclude_system: bool,
+    min_size: u64,
     cancel: &AtomicBool,
     progress: &PhotoProgress,
 ) -> Option<Vec<DupFile>> {
@@ -247,6 +248,9 @@ fn walk_images(
                 stack.push(path);
             } else if kind.is_file() && crate::thumbs::is_image(&path) {
                 if let Ok(md) = entry.metadata() {
+                    if md.len() < min_size {
+                        continue;
+                    }
                     let modified = md
                         .modified()
                         .ok()
@@ -393,7 +397,7 @@ pub fn scan_photo_cleanup_scope(
     progress: &PhotoProgress,
     cache_enabled: bool,
 ) -> Option<PhotoCleanupState> {
-    let files = walk_images(&scope.roots, scope.kind.excludes_system(), cancel, progress)?;
+    let files = walk_images(&scope.roots, scope.kind.excludes_system(), scope.min_size, cancel, progress)?;
     scan_photo_cleanup_files(scope, files, cancel, progress, cache_enabled)
 }
 
@@ -407,11 +411,16 @@ pub fn scan_photo_cleanup_files(
     cache_enabled: bool,
 ) -> Option<PhotoCleanupState> {
     let root = scope.first_root();
+    // 크기 하한은 그림 정리 전체(같은 그림·비슷한 그림·정리 후보)에 적용한다.
+    // 하한보다 작은 그림은 이번 검사에서 보지 않는다는 뜻이라 범위에 표시한다.
+    let files = crate::duplicates::filter_min_size(files, scope.min_size);
     let scanned = files.len();
     progress.scan.scanned.store(scanned, Ordering::Relaxed);
     let cache = std::sync::Mutex::new(crate::scan_cache::ScanCache::load_default(cache_enabled));
-    let raw_exact = crate::duplicates::exact_groups(&files, cancel, &progress.scan, &cache)?;
+    let raw_exact = crate::duplicates::exact_groups(&files, cancel, &progress.scan, &cache);
+    // 취소해도 그때까지 계산한 해시는 저장한다.
     cache.lock().unwrap_or_else(|e| e.into_inner()).save();
+    let raw_exact = raw_exact?;
     let mut exact = DuplicateState::new(root.clone(), scanned, raw_exact);
     exact.scope = scope.clone();
 
@@ -471,7 +480,8 @@ pub fn scan_similar(
 ) -> Option<(Vec<SimilarGroup>, usize)> {
     progress.similar_total.store(representatives.len(), Ordering::Relaxed);
     progress.similar.store(0, Ordering::Relaxed);
-    progress.scan.set_stage(crate::scan_cache::STAGE_SIMILAR, representatives.len());
+    let similar_bytes: u64 = representatives.iter().map(|f| f.size).sum();
+    progress.scan.set_stage_bytes(crate::scan_cache::STAGE_SIMILAR, representatives.len(), similar_bytes);
     let workers = crate::scan_cache::scan_workers(representatives.iter().map(|f| f.path.as_path()));
     progress.scan.workers.store(workers, Ordering::Relaxed);
     let cache = std::sync::Mutex::new(crate::scan_cache::ScanCache::load_default(cache_enabled));
@@ -480,21 +490,23 @@ pub fn scan_similar(
             return None;
         }
         if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).dhash(file) {
-            progress.scan.cached.fetch_add(1, Ordering::Relaxed);
+            progress.scan.add_cached(file.size);
             progress.similar.fetch_add(1, Ordering::Relaxed);
             progress.scan.hashed.fetch_add(1, Ordering::Relaxed);
             return cached;
         }
         let result = if file.size <= 100 * 1024 * 1024 { dhash(&file.path) } else { None };
         cache.lock().unwrap_or_else(|e| e.into_inner()).put_dhash(file, result);
+        progress.scan.add_read(file.size);
         progress.similar.fetch_add(1, Ordering::Relaxed);
         progress.scan.hashed.fetch_add(1, Ordering::Relaxed);
         result
     });
+    // 취소해도 그때까지 계산한 지문은 저장한다.
+    cache.lock().unwrap_or_else(|e| e.into_inner()).save();
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    cache.lock().unwrap_or_else(|e| e.into_inner()).save();
     let mut similar_items = Vec::new();
     for (file, result) in representatives.into_iter().zip(decoded) {
         if let Some((hash, aspect)) = result {
@@ -576,7 +588,7 @@ mod tests {
             std::fs::copy(&path, dir.join(format!("img-{i:03}-copy.png"))).unwrap();
         }
         let scope = ScanScope::new(crate::scan_scope::ScopeKind::Current, vec![dir.clone()]);
-        let files = walk_images(&[dir.clone()], false, &AtomicBool::new(false), &PhotoProgress::default()).unwrap();
+        let files = walk_images(&[dir.clone()], false, 0, &AtomicBool::new(false), &PhotoProgress::default()).unwrap();
         println!("bench files={}", files.len());
 
         // 옛 방식 근사: 같은 크기 전체 해시 순차 + 대표 그림 열기 순차, 캐시 없음.

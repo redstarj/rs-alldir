@@ -892,6 +892,12 @@ impl App {
                         .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(t.danger).child(confirm.title.clone()))
                         .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).child(tf!("{}개 · {}를 휴지통으로 보냅니다", count, fmt_size(size))))
                         .child(div().text_size(px(12.5)).text_color(t.muted).child(confirm.scope.clone()))
+                        .when_some(confirm.notice.clone(), |d, notice| {
+                            d.child(div().p_2().rounded(px(8.)).border_1().border_color(t.danger).bg(t.header_bg).font_weight(FontWeight::BOLD).child(notice))
+                        })
+                        .when(!confirm.verify_pairs.is_empty() && !confirm.verified, |d| {
+                            d.child(div().text_size(px(12.5)).child(tx("보내기 전에 선택 파일과 남길 파일을 새로 확인해 내용이 정말 같은지 봅니다. 다르면 그 파일은 제외하고 알려 드립니다")))
+                        })
                         .child(div().text_size(px(12.5)).child(tx("영구 삭제는 하지 않습니다. 휴지통에서 되돌릴 수 있습니다. Windows 확인창은 다시 뜨지 않지만, 휴지통에 넣을 수 없는 파일이 있으면 Windows가 영구 삭제 여부를 물을 수 있습니다")))
                         .when(needs_input, |d| {
                             d.child(div().p_2().rounded(px(8.)).border_1().border_color(t.danger).bg(t.header_bg).font_weight(FontWeight::BOLD).text_color(t.danger)
@@ -912,6 +918,50 @@ impl App {
                                 .child(button("cleanup_trash_confirm", tf!("{}개 휴지통으로 보내기 (Enter)", count), true, typed_ok, 1, cx)),
                         )
                         .child(div().text_size(px(12.)).text_color(t.muted).child(tx("방향키·Tab으로 선택 박스를 옮기고 Enter로 실행, Esc로 취소합니다"))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn cleanup_verify_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let progress = self.cleanup_verify_progress.as_ref()?;
+        let snap = progress.snapshot();
+        Some(
+            modal_backdrop()
+                .child(
+                    div()
+                        .w(px(560.))
+                        .max_w(relative(0.94))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_2()
+                        .border_color(t.accent)
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("보내기 전에 같은 파일인지 다시 확인 중…")))
+                        .child(div().text_color(t.muted).child(tf!(
+                            "{} / {}개 · {}% · 캐시를 쓰지 않고 새로 읽어 확인합니다",
+                            snap.done,
+                            snap.total,
+                            snap.percent
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .child(
+                                    ui_panel::small_button(t, "cleanup_verify_cancel")
+                                        .child(tx("작업 취소"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.action("cleanup_verify_cancel", cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -2859,6 +2909,7 @@ impl Render for App {
             .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.jobs_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.cleanup_confirm_overlay(&t, cx), |d, p| d.child(p))
+            .when_some(self.cleanup_verify_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.manual_overlay(&t, cx), |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))

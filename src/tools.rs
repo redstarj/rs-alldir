@@ -326,7 +326,7 @@ pub fn find_duplicates_roots(
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
-    find_duplicates_roots_cached(roots, exclude_system, cancel, progress, true)
+    find_duplicates_roots_cached(roots, exclude_system, cancel, progress, true, 0)
 }
 
 pub fn find_duplicates_roots_cached(
@@ -335,6 +335,7 @@ pub fn find_duplicates_roots_cached(
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
     cache_enabled: bool,
+    min_size: u64,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
     use std::sync::atomic::Ordering;
     let mut size_counts: HashMap<u64, usize> = HashMap::new();
@@ -342,17 +343,17 @@ pub fn find_duplicates_roots_cached(
     walk_files(roots, exclude_system, cancel, &mut |file| {
         scanned += 1;
         progress.scanned.store(scanned, Ordering::Relaxed);
-        if file.size > 0 {
+        if file.size > 0 && file.size >= min_size {
             *size_counts.entry(file.size).or_default() += 1;
         }
     })?;
     let mut candidates = Vec::new();
     walk_files(roots, exclude_system, cancel, &mut |file| {
-        if file.size > 0 && size_counts.get(&file.size).copied().unwrap_or(0) > 1 {
+        if file.size >= min_size && size_counts.get(&file.size).copied().unwrap_or(0) > 1 {
             candidates.push(file);
         }
     })?;
-    find_duplicates_files_cached(candidates, scanned, cancel, progress, cache_enabled)
+    find_duplicates_files_cached(candidates, scanned, cancel, progress, cache_enabled, min_size)
 }
 
 /// 색인이나 전체 스캔으로 이미 모은 같은 크기 후보의 내용을 비교한다.
@@ -364,7 +365,7 @@ pub fn find_duplicates_files(
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
-    find_duplicates_files_cached(files, scanned, cancel, progress, true)
+    find_duplicates_files_cached(files, scanned, cancel, progress, true, 0)
 }
 
 pub fn find_duplicates_files_cached(
@@ -373,13 +374,16 @@ pub fn find_duplicates_files_cached(
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
     cache_enabled: bool,
+    min_size: u64,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
     use std::sync::atomic::Ordering;
     progress.scanned.store(scanned, Ordering::Relaxed);
+    let files = crate::duplicates::filter_min_size(files, min_size);
     let cache = std::sync::Mutex::new(crate::scan_cache::ScanCache::load_default(cache_enabled));
-    let groups = crate::duplicates::exact_groups(&files, cancel, progress, &cache)?;
+    let groups = crate::duplicates::exact_groups(&files, cancel, progress, &cache);
+    // 취소해도 그때까지 계산한 해시는 저장한다. 다음 검사가 이어받는다.
     cache.lock().unwrap_or_else(|e| e.into_inner()).save();
-    Some((groups, scanned))
+    groups.map(|groups| (groups, scanned))
 }
 
 /// 뿌리 아래 파일을 하나씩 넘긴다. 심링크 폴더는 따라가지 않는다.

@@ -672,6 +672,8 @@ struct App {
     job_detail_id: Option<u64>,
     job_retry_confirm: Option<u64>,
     cleanup_confirm: Option<tooljobs::CleanupConfirm>,
+    /// 삭제 직전 재검증 진행. Some이면 확인창 대신 진행·취소를 보여 준다.
+    cleanup_verify_progress: Option<std::sync::Arc<scan_cache::ScanProgress>>,
     /// 네트워크 접속을 기다리는 중이면 그 채널(netjobs.rs).
     net: Option<netjobs::NetWait>,
     /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
@@ -2392,6 +2394,14 @@ impl App {
             }
             "cleanup_trash_confirm" => self.confirm_cleanup_trash(),
             "cleanup_trash_cancel" => self.cancel_cleanup_confirm(),
+            "cleanup_verify_cancel" => self.cancel_tools(),
+            _ if id.starts_with("scan_min_size:") => {
+                if let Some(value) = id["scan_min_size:".len()..].parse::<u64>().ok() {
+                    if let Some(choice) = &mut self.scan_choice {
+                        choice.min_size = value;
+                    }
+                }
+            }
             "scan_scope_pick" => {
                 self.pick(true, tx("검사할 폴더 고르기"), cx, move |this, path| {
                     if let Some(choice) = &mut this.scan_choice {
@@ -5422,6 +5432,7 @@ fn main() {
                         job_detail_id: None,
                         job_retry_confirm: None,
                         cleanup_confirm: None,
+                        cleanup_verify_progress: None,
                         net: None,
                         tools_open: false,
                         tools_title: String::new(),
