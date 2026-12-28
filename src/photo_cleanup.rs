@@ -1,0 +1,475 @@
+//! 그림 정리 모드의 검사와 선택 상태.
+//!
+//! 세팅 없이 폴더 하나를 검사한다. 완전히 같은 그림만 기본 선택하고,
+//! 비슷한 그림과 큰·오래된·복사본·임시 폴더 그림은 후보로만 보여 준다.
+
+use crate::duplicates::{copy_like_name, recommend_keep, temporary_like_path, DupFile, DuplicateState};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+const MAX_IMAGES: usize = 200_000;
+const MAX_SIMILAR_CHECKS: usize = 6_000;
+const MAX_CANDIDATES: usize = 500;
+const LARGE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const OLD_IMAGE_SECONDS: u64 = 3 * 365 * 24 * 60 * 60;
+const SIMILAR_DISTANCE: u32 = 6;
+
+#[derive(Default)]
+pub struct PhotoProgress {
+    pub scanned: AtomicUsize,
+    pub hashed: AtomicUsize,
+    pub hash_total: AtomicUsize,
+    pub similar: AtomicUsize,
+    pub similar_total: AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CandidateKind {
+    Large,
+    Old,
+    CopyName,
+    TempDownload,
+}
+
+impl CandidateKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Large => "큰 그림",
+            Self::Old => "오래된 그림",
+            Self::CopyName => "복사본 이름",
+            Self::TempDownload => "임시·다운로드 폴더",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PhotoCandidate {
+    pub file: DupFile,
+    pub kinds: Vec<CandidateKind>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SimilarGroup {
+    pub files: Vec<DupFile>,
+    pub keep: usize,
+    pub keep_reason: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct PhotoCleanupState {
+    pub root: PathBuf,
+    pub scanned: usize,
+    pub exact: DuplicateState,
+    pub similar: Vec<SimilarGroup>,
+    pub similar_selected: HashSet<PathBuf>,
+    pub candidates: Vec<PhotoCandidate>,
+    pub candidate_total: usize,
+    pub candidate_selected: HashSet<PathBuf>,
+    pub similar_checked: usize,
+    pub similar_limited: bool,
+    pub shown_exact: usize,
+    pub shown_similar: usize,
+    pub shown_candidates: usize,
+}
+
+impl PhotoCleanupState {
+    pub fn selected_files(&self) -> Vec<DupFile> {
+        let mut by_path: HashMap<PathBuf, DupFile> = HashMap::new();
+        for file in self.exact.selected_files() {
+            by_path.insert(file.path.clone(), file);
+        }
+        for group in &self.similar {
+            for file in &group.files {
+                if self.similar_selected.contains(&file.path) {
+                    by_path.entry(file.path.clone()).or_insert_with(|| file.clone());
+                }
+            }
+        }
+        for candidate in &self.candidates {
+            if self.candidate_selected.contains(&candidate.file.path) {
+                by_path.entry(candidate.file.path.clone()).or_insert_with(|| candidate.file.clone());
+            }
+        }
+        let mut files: Vec<DupFile> = by_path.into_values().collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected_files().len()
+    }
+
+    pub fn selected_size(&self) -> u64 {
+        self.selected_files().iter().map(|f| f.size).sum()
+    }
+
+    pub fn clear_all_selection(&mut self) {
+        self.exact.clear_selection();
+        self.similar_selected.clear();
+        self.candidate_selected.clear();
+    }
+
+    pub fn apply_exact_recommendations(&mut self) {
+        self.exact.apply_recommendations();
+    }
+
+    /// 비슷한 그림은 자동 선택하지 않는다. 사용자가 고를 때도 마지막 한 개는 남긴다.
+    pub fn toggle_similar(&mut self, group_index: usize, file_index: usize) -> bool {
+        let Some(group) = self.similar.get(group_index) else { return false };
+        let Some(file) = group.files.get(file_index) else { return false };
+        if self.similar_selected.remove(&file.path) {
+            return true;
+        }
+        let selected = group.files.iter().filter(|f| self.similar_selected.contains(&f.path)).count();
+        if selected + 1 >= group.files.len() {
+            return false;
+        }
+        self.similar_selected.insert(file.path.clone());
+        true
+    }
+
+    pub fn toggle_candidate(&mut self, index: usize) {
+        let Some(candidate) = self.candidates.get(index) else { return };
+        if !self.candidate_selected.remove(&candidate.file.path) {
+            self.candidate_selected.insert(candidate.file.path.clone());
+        }
+    }
+
+    pub fn select_candidate_kind(&mut self, kind: CandidateKind) {
+        for candidate in &self.candidates {
+            if candidate.kinds.contains(&kind) {
+                self.candidate_selected.insert(candidate.file.path.clone());
+            }
+        }
+    }
+
+    pub fn remove_paths(&mut self, paths: &HashSet<PathBuf>) {
+        self.exact.remove_paths(paths);
+        for group in &mut self.similar {
+            group.files.retain(|f| !paths.contains(&f.path));
+            if !group.files.is_empty() {
+                let (keep, reason) = recommend_keep(&self.root, &group.files);
+                group.keep = keep;
+                group.keep_reason = reason;
+            }
+        }
+        self.similar.retain(|g| g.files.len() > 1);
+        self.candidates.retain(|c| !paths.contains(&c.file.path));
+        self.similar_selected.retain(|p| !paths.contains(p));
+        self.candidate_selected.retain(|p| !paths.contains(p));
+        self.shown_exact = self.shown_exact.min(self.exact.groups.len().max(20));
+        self.shown_similar = self.shown_similar.min(self.similar.len().max(20));
+        self.shown_candidates = self.shown_candidates.min(self.candidates.len().max(60));
+    }
+}
+
+fn candidate_kinds(file: &DupFile, now: u64) -> Vec<CandidateKind> {
+    let mut kinds = Vec::new();
+    if file.size >= LARGE_IMAGE_BYTES {
+        kinds.push(CandidateKind::Large);
+    }
+    if file.modified != 0 && now.saturating_sub(file.modified) >= OLD_IMAGE_SECONDS {
+        kinds.push(CandidateKind::Old);
+    }
+    if copy_like_name(&file.path) {
+        kinds.push(CandidateKind::CopyName);
+    }
+    if temporary_like_path(&file.path) {
+        kinds.push(CandidateKind::TempDownload);
+    }
+    kinds
+}
+
+fn walk_images(root: &Path, cancel: &AtomicBool, progress: &PhotoProgress) -> Option<Vec<DupFile>> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() && crate::thumbs::is_image(&entry.path()) {
+                if let Ok(md) = entry.metadata() {
+                    let modified = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    out.push(DupFile { path: entry.path(), size: md.len(), modified });
+                    progress.scanned.store(out.len(), Ordering::Relaxed);
+                    if out.len() >= MAX_IMAGES {
+                        return Some(out);
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn exact_groups(
+    files: &[DupFile],
+    cancel: &AtomicBool,
+    progress: &PhotoProgress,
+) -> Option<Vec<(u64, Vec<DupFile>)>> {
+    let mut by_size: HashMap<u64, Vec<DupFile>> = HashMap::new();
+    for file in files {
+        if file.size > 0 {
+            by_size.entry(file.size).or_default().push(file.clone());
+        }
+    }
+    let hash_total: usize = by_size.values().filter(|v| v.len() > 1).map(Vec::len).sum();
+    progress.hash_total.store(hash_total, Ordering::Relaxed);
+    let mut groups = Vec::new();
+    for (size, same_size) in by_size {
+        if same_size.len() < 2 {
+            continue;
+        }
+        let mut by_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
+        for file in same_size {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(hash) = crate::tools::hash_file(&file.path) {
+                by_hash.entry(hash).or_default().push(file);
+            }
+            progress.hashed.fetch_add(1, Ordering::Relaxed);
+        }
+        for (_, mut grouped) in by_hash {
+            if grouped.len() > 1 {
+                grouped.sort_by(|a, b| a.path.cmp(&b.path));
+                groups.push((size, grouped));
+            }
+        }
+    }
+    groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1[0].path.cmp(&b.1[0].path)));
+    Some(groups)
+}
+
+#[derive(Clone)]
+struct SimilarItem {
+    file: DupFile,
+    hash: u64,
+    aspect: f64,
+}
+
+fn dhash(path: &Path) -> Option<(u64, f64)> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp") {
+        return None;
+    }
+    let (width, height) = image::image_dimensions(path).ok()?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 80_000_000 {
+        return None;
+    }
+    let img = image::open(path).ok()?;
+    let small = img.thumbnail_exact(9, 8).to_luma8();
+    let pixels: Vec<u8> = small.pixels().map(|p| p[0]).collect();
+    let min = *pixels.iter().min()?;
+    let max = *pixels.iter().max()?;
+    // 단색 그림은 모두 같은 해시가 되므로 비슷한 그림 후보에서 뺀다.
+    if max.saturating_sub(min) < 16 {
+        return None;
+    }
+    let mut hash = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            hash <<= 1;
+            if pixels[y * 9 + x] > pixels[y * 9 + x + 1] {
+                hash |= 1;
+            }
+        }
+    }
+    Some((hash, f64::from(width) / f64::from(height)))
+}
+
+fn similar_groups(root: &Path, items: Vec<SimilarItem>) -> Vec<SimilarGroup> {
+    let mut parent: Vec<usize> = (0..items.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..items.len() {
+        for j in i + 1..items.len() {
+            let distance = (items[i].hash ^ items[j].hash).count_ones();
+            let aspect_diff = (items[i].aspect / items[j].aspect).ln().abs();
+            if distance <= SIMILAR_DISTANCE && aspect_diff <= 0.03 {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                if a != b {
+                    parent[b] = a;
+                }
+            }
+        }
+    }
+    let mut grouped: HashMap<usize, Vec<DupFile>> = HashMap::new();
+    for (i, item) in items.into_iter().enumerate() {
+        let root_index = find(&mut parent, i);
+        grouped.entry(root_index).or_default().push(item.file);
+    }
+    let mut groups: Vec<SimilarGroup> = grouped
+        .into_values()
+        .filter(|files| files.len() > 1)
+        .map(|mut files| {
+            files.sort_by(|a, b| a.path.cmp(&b.path));
+            let (keep, keep_reason) = recommend_keep(root, &files);
+            SimilarGroup { files, keep, keep_reason }
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        b.files
+            .len()
+            .cmp(&a.files.len())
+            .then_with(|| a.files[0].path.cmp(&b.files[0].path))
+    });
+    groups
+}
+
+pub fn scan_photo_cleanup(
+    root: &Path,
+    cancel: &AtomicBool,
+    progress: &PhotoProgress,
+) -> Option<PhotoCleanupState> {
+    let files = walk_images(root, cancel, progress)?;
+    let scanned = files.len();
+    let raw_exact = exact_groups(&files, cancel, progress)?;
+    let exact = DuplicateState::new(root.to_path_buf(), scanned, raw_exact);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut candidates: Vec<PhotoCandidate> = files
+        .iter()
+        .filter_map(|file| {
+            let kinds = candidate_kinds(file, now);
+            (!kinds.is_empty()).then(|| PhotoCandidate { file: file.clone(), kinds })
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.file.size.cmp(&a.file.size).then_with(|| a.file.path.cmp(&b.file.path)));
+    let candidate_total = candidates.len();
+    candidates.truncate(MAX_CANDIDATES);
+
+    // 완전히 같은 묶음은 남기기 추천 한 장만 비슷한 그림 검사에 넣는다.
+    let exact_paths: HashSet<PathBuf> = exact.groups.iter().flat_map(|g| g.files.iter().map(|f| f.path.clone())).collect();
+    let mut representatives: Vec<DupFile> = files.iter().filter(|f| !exact_paths.contains(&f.path)).cloned().collect();
+    representatives.extend(exact.groups.iter().map(|g| g.files[g.keep].clone()));
+    representatives.sort_by(|a, b| a.path.cmp(&b.path));
+    let similar_limited = representatives.len() > MAX_SIMILAR_CHECKS;
+    representatives.truncate(MAX_SIMILAR_CHECKS);
+    progress.similar_total.store(representatives.len(), Ordering::Relaxed);
+
+    let mut similar_items = Vec::new();
+    for file in representatives {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if file.size <= 100 * 1024 * 1024 {
+            if let Some((hash, aspect)) = dhash(&file.path) {
+                similar_items.push(SimilarItem { file, hash, aspect });
+            }
+        }
+        progress.similar.fetch_add(1, Ordering::Relaxed);
+    }
+    let similar_checked = similar_items.len();
+    let similar = similar_groups(root, similar_items);
+
+    Some(PhotoCleanupState {
+        root: root.to_path_buf(),
+        scanned,
+        exact,
+        similar,
+        similar_selected: HashSet::new(),
+        candidates,
+        candidate_total,
+        candidate_selected: HashSet::new(),
+        similar_checked,
+        similar_limited,
+        shown_exact: 20,
+        shown_similar: 20,
+        shown_candidates: 60,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, size: u64, modified: u64) -> DupFile {
+        DupFile { path: PathBuf::from(path), size, modified }
+    }
+
+    #[test]
+    fn candidate_kinds_cover_large_old_copy_and_temp() {
+        let now = 2_000_000_000;
+        let kinds = candidate_kinds(
+            &file("/photos/Downloads/가족 - 복사본.jpg", LARGE_IMAGE_BYTES, now - OLD_IMAGE_SECONDS),
+            now,
+        );
+        assert_eq!(
+            kinds,
+            vec![CandidateKind::Large, CandidateKind::Old, CandidateKind::CopyName, CandidateKind::TempDownload]
+        );
+    }
+
+    #[test]
+    fn similar_selection_is_manual_and_keeps_one() {
+        let root = PathBuf::from("/photos");
+        let files = vec![file("/photos/a.jpg", 100, 1), file("/photos/b.jpg", 90, 2)];
+        let (keep, keep_reason) = recommend_keep(&root, &files);
+        let mut state = PhotoCleanupState {
+            root: root.clone(),
+            scanned: 2,
+            exact: DuplicateState::new(root, 2, vec![]),
+            similar: vec![SimilarGroup { files, keep, keep_reason }],
+            similar_selected: HashSet::new(),
+            candidates: vec![],
+            candidate_total: 0,
+            candidate_selected: HashSet::new(),
+            similar_checked: 2,
+            similar_limited: false,
+            shown_exact: 20,
+            shown_similar: 20,
+            shown_candidates: 60,
+        };
+        assert_eq!(state.selected_count(), 0);
+        assert!(state.toggle_similar(0, keep));
+        assert!(!state.toggle_similar(0, 1 - keep));
+        assert_eq!(state.selected_count(), 1);
+    }
+
+    #[test]
+    fn scan_finds_exact_and_similar_images() {
+        let dir = std::env::temp_dir().join(format!("rs-alldir-photo-cleanup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |path: &Path, width: u32, height: u32| {
+            let img = image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([((x * 255) / width.max(1)) as u8, ((y * 255) / height.max(1)) as u8, 80])
+            });
+            img.save(path).unwrap();
+        };
+        make(&dir.join("a.png"), 90, 80);
+        std::fs::copy(dir.join("a.png"), dir.join("a - 복사본.png")).unwrap();
+        make(&dir.join("small.png"), 45, 40);
+        let progress = PhotoProgress::default();
+        let state = scan_photo_cleanup(&dir, &AtomicBool::new(false), &progress).unwrap();
+        assert_eq!(state.scanned, 3);
+        assert_eq!(state.exact.groups.len(), 1);
+        assert_eq!(state.exact.selected_count(), 1);
+        assert_eq!(state.similar.len(), 1);
+        assert!(state.similar_selected.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

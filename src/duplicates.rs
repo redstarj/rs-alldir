@@ -143,7 +143,7 @@ impl DuplicateState {
     }
 }
 
-fn copy_like_name(path: &Path) -> bool {
+pub(crate) fn copy_like_name(path: &Path) -> bool {
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     stem.contains("복사본")
         || stem.contains("copy")
@@ -157,7 +157,7 @@ fn copy_like_name(path: &Path) -> bool {
         || stem.contains(" copy")
 }
 
-fn temporary_like_path(path: &Path) -> bool {
+pub(crate) fn temporary_like_path(path: &Path) -> bool {
     path.components().any(|c| {
         let text = c.as_os_str().to_string_lossy().to_lowercase();
         matches!(text.as_str(), "temp" | "tmp" | "cache" | "downloads" | "download" | "다운로드" | "임시")

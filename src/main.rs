@@ -73,6 +73,7 @@ mod classify;
 mod command_palette;
 mod space;
 mod duplicates;
+mod photo_cleanup;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -667,6 +668,10 @@ struct App {
     duplicate_state: Option<duplicates::DuplicateState>,
     duplicate_progress: Option<std::sync::Arc<tools::DuplicateProgress>>,
     duplicate_scanning: bool,
+    /// 그림 정리 모드 결과와 선택 상태. 비슷한 그림은 자동 선택하지 않는다.
+    photo_state: Option<photo_cleanup::PhotoCleanupState>,
+    photo_progress: Option<std::sync::Arc<photo_cleanup::PhotoProgress>>,
+    photo_scanning: bool,
     tools_rx: Option<Receiver<tooljobs::Done>>,
     /// 도구 작업 취소 표시. 새 작업마다 새로 만든다.
     tools_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2150,6 +2155,7 @@ impl App {
             && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh" | "flat_toggle" | "flat_close" | "flat_cancel" | "saved_search_save" | "tag_close")
             && !id.starts_with("space_")
             && !id.starts_with("dup_")
+            && !id.starts_with("photo_")
             && !id.starts_with("basket_")
             && !id.starts_with("workspace_restore:")
             && !id.starts_with("settings_page:")
@@ -2323,6 +2329,72 @@ impl App {
                     if let Some(file) = self.duplicate_state.as_ref().and_then(|s| s.groups.get(g)).and_then(|g| g.files.get(f)) {
                         fs_ops::reveal(&file.path);
                     }
+                }
+            }
+            "photo_cleanup" => self.open_photo_cleanup(),
+            "photo_apply" => {
+                if let Some(state) = &mut self.photo_state { state.apply_exact_recommendations(); }
+            }
+            "photo_clear" => {
+                if let Some(state) = &mut self.photo_state { state.clear_all_selection(); }
+            }
+            "photo_basket" => self.photo_to_basket(),
+            "photo_trash" => self.photo_to_trash(),
+            "photo_more_exact" => {
+                if let Some(state) = &mut self.photo_state {
+                    state.shown_exact = (state.shown_exact + 20).min(state.exact.groups.len());
+                }
+            }
+            "photo_more_similar" => {
+                if let Some(state) = &mut self.photo_state {
+                    state.shown_similar = (state.shown_similar + 20).min(state.similar.len());
+                }
+            }
+            "photo_more_candidates" => {
+                if let Some(state) = &mut self.photo_state {
+                    state.shown_candidates = (state.shown_candidates + 60).min(state.candidates.len());
+                }
+            }
+            _ if id.starts_with("photo_exact_toggle:") => {
+                let mut parts = id.trim_start_matches("photo_exact_toggle:").split(':');
+                if let (Some(g), Some(f)) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| v.parse::<usize>().ok())) {
+                    if let Some(state) = &mut self.photo_state {
+                        if !state.exact.toggle(g, f) {
+                            self.status = tx("한 묶음에서 최소 한 개는 남겨야 합니다").into();
+                        }
+                    }
+                }
+            }
+            _ if id.starts_with("photo_similar_toggle:") => {
+                let mut parts = id.trim_start_matches("photo_similar_toggle:").split(':');
+                if let (Some(g), Some(f)) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| v.parse::<usize>().ok())) {
+                    if let Some(state) = &mut self.photo_state {
+                        if !state.toggle_similar(g, f) {
+                            self.status = tx("한 묶음에서 최소 한 개는 남겨야 합니다").into();
+                        }
+                    }
+                }
+            }
+            _ if id.starts_with("photo_candidate_toggle:") => {
+                if let Some(i) = id.trim_start_matches("photo_candidate_toggle:").parse::<usize>().ok() {
+                    if let Some(state) = &mut self.photo_state { state.toggle_candidate(i); }
+                }
+            }
+            _ if id.starts_with("photo_candidate_kind:") => {
+                let kind = match id.trim_start_matches("photo_candidate_kind:") {
+                    "large" => Some(photo_cleanup::CandidateKind::Large),
+                    "old" => Some(photo_cleanup::CandidateKind::Old),
+                    "copy" => Some(photo_cleanup::CandidateKind::CopyName),
+                    "temp" => Some(photo_cleanup::CandidateKind::TempDownload),
+                    _ => None,
+                };
+                if let (Some(kind), Some(state)) = (kind, &mut self.photo_state) {
+                    state.select_candidate_kind(kind);
+                }
+            }
+            _ if id.starts_with("photo_reveal:") => {
+                if let Some(path) = self.photo_reveal_path(id) {
+                    fs_ops::reveal(&path);
                 }
             }
             "compare_folders" => self.compare_folders(),
@@ -5046,6 +5118,9 @@ fn main() {
                         duplicate_state: None,
                         duplicate_progress: None,
                         duplicate_scanning: false,
+                        photo_state: None,
+                        photo_progress: None,
+                        photo_scanning: false,
                         tools_cancel: Default::default(),
                         dir_size_running: 0,
                         net_inflight: Default::default(),

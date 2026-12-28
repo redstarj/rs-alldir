@@ -2,6 +2,20 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.58 (2026-12-28)
+
+### English
+
+- Added: Photo cleanup mode with no setup. Open it from Tools, the command palette, or the tools window card; it checks the selected folder or the current folder, including subfolders, with progress and cancel. Exact duplicate photos are shown first as thumbnail groups, reusing the duplicate recommendation and selection rules: one keeper is recommended with a plain-language reason and the rest are selected by default, while at least one file in each group must remain.
+- Added: Similar-photo candidates are shown separately using a lightweight perceptual hash. Resized or slightly edited photos are never selected automatically; the user must check them visually and choose, and the last photo in a similar group cannot be selected. Similar checking is capped at 6,000 representative photos and the screen says when that cap applies.
+- Added: Cleanup candidates for large photos (10 MiB or more), old photos (3 years or more), copy-style names, and temp/download folders. They are not selected automatically, can be selected by category, and selected photos from all sections can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. The summary shows checked photos, exact groups, similar groups, cleanup candidates, selected count, and selected size.
+
+### 한국어
+
+- 추가: 세팅 없는 그림 정리 모드를 넣었습니다. 도구 메뉴, 명령 팔레트, 도구 창 카드에서 열면 고른 폴더 또는 지금 폴더를 하위 폴더까지 진행 표시와 취소로 검사합니다. 완전히 같은 그림을 섬네일 묶음으로 먼저 보여 주고 중복 추천·선택 규칙을 재사용합니다. 남길 파일 하나를 쉬운 말 이유와 함께 추천하고 나머지는 기본 선택되지만, 묶음마다 최소 한 개는 남겨야 합니다.
+- 추가: 가벼운 지각 해시로 비슷한 그림 후보를 따로 보여 줍니다. 크기가 다르거나 조금 편집된 그림은 자동으로 선택하지 않으며, 눈으로 확인한 뒤 직접 골라야 하고 비슷한 묶음의 마지막 한 개는 선택할 수 없습니다. 비슷한 그림 검사는 대표 그림 6,000개까지만 확인하고, 상한에 걸리면 화면에 알려 줍니다.
+- 추가: 큰 그림(10MiB 이상), 오래된 그림(3년 이상), 복사본 이름, 임시·다운로드 폴더 그림을 정리 후보로 보여 줍니다. 자동으로 선택하지 않고 종류별로 고를 수 있으며, 모든 구역에서 고른 그림을 바구니에 담거나 휴지통 작업에 넣을 수 있습니다. 영구 삭제는 하지 않고 기존 작업 대기열·작업 기록·되돌리기를 그대로 씁니다. 요약에는 검사한 그림, 같은 그림 묶음, 비슷한 그림 묶음, 정리 후보, 선택 개수와 크기가 보입니다.
+
 ## 0.21.57 (2026-12-28)
 
 ### English

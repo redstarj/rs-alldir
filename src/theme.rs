@@ -271,6 +271,7 @@ pub const MENUS: &[MenuDef] = &[
             ("라벨·태그…", "tag_edit"),
             ("", ""),
             ("중복 파일 찾기", "find_duplicates"),
+            ("그림 정리", "photo_cleanup"),
             ("디스크 사용량 지도", "space_map"),
             ("큰 파일 목록", "space_large"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
@@ -510,6 +511,7 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
         "ctx_tools" => Some(&[
             ("목록 내보내기 CSV", "export_csv"),
             ("중복 파일 찾기", "find_duplicates"),
+            ("그림 정리", "photo_cleanup"),
             ("디스크 사용량 지도", "space_map"),
             ("큰 파일 목록", "space_large"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),

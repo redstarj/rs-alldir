@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
     Duplicates(PathBuf, Vec<(u64, Vec<tools::DupFile>)>, usize),
+    PhotoCleanup(Box<photo_cleanup::PhotoCleanupState>),
     Compared(PathBuf, PathBuf, tools::CompareReport),
     Space(space::SpaceReport),
     Cancelled,
@@ -58,7 +59,7 @@ impl App {
         if self.space_open && self.space_progress.is_some() {
             changed = true;
         }
-        if self.tools_open && self.duplicate_scanning {
+        if self.tools_open && (self.duplicate_scanning || self.photo_scanning) {
             changed = true;
         }
         let Some(rx) = &self.tools_rx else { return changed };
@@ -358,6 +359,88 @@ impl App {
         self.status = tx("고른 중복 파일을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
     }
 
+    /// 그림 정리 모드: 세팅 없이 고른 폴더 또는 지금 폴더를 바로 검사한다.
+    pub(crate) fn open_photo_cleanup(&mut self) {
+        if self.tools_busy() {
+            return;
+        }
+        let panel = &self.panels[self.active];
+        if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
+            self.status = tx("이 위치에서는 그림 정리를 할 수 없습니다").into();
+            return;
+        }
+        let selected_dirs: Vec<PathBuf> = panel.selected_paths().into_iter().filter(|p| p.is_dir()).collect();
+        let root = if selected_dirs.len() == 1 {
+            selected_dirs[0].clone()
+        } else {
+            panel.path().clone()
+        };
+        self.tools_title = tx("그림 정리").into();
+        self.tools_lines.clear();
+        self.tools_open = true;
+        self.duplicate_state = None;
+        self.duplicate_scanning = false;
+        self.photo_state = None;
+        self.photo_scanning = true;
+        let progress = std::sync::Arc::new(photo_cleanup::PhotoProgress::default());
+        self.photo_progress = Some(progress.clone());
+        let label = tx("그림 정리 검사 중…").into();
+        self.start_tools(
+            move |cancel| match photo_cleanup::scan_photo_cleanup(&root, cancel, &progress) {
+                Some(state) => Done::PhotoCleanup(Box::new(state)),
+                None => Done::Cancelled,
+            },
+            label,
+        );
+    }
+
+    pub(crate) fn photo_to_basket(&mut self) {
+        let Some(state) = &self.photo_state else { return };
+        let files = state.selected_files();
+        if files.is_empty() {
+            self.status = tx("담을 그림을 먼저 고르세요").into();
+            return;
+        }
+        self.add_paths_to_basket(files.into_iter().map(|f| (f.path, f.size, false)).collect());
+    }
+
+    pub(crate) fn photo_to_trash(&mut self) {
+        let Some(state) = &self.photo_state else { return };
+        let files = state.selected_files();
+        if files.is_empty() {
+            self.status = tx("휴지통으로 보낼 그림을 먼저 고르세요").into();
+            return;
+        }
+        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path).collect();
+        let path_set: std::collections::HashSet<PathBuf> = paths.iter().cloned().collect();
+        // 영구 삭제는 하지 않는다. 기존 대기열·작업 기록·되돌리기를 그대로 쓴다.
+        self.delete(paths, false);
+        if let Some(state) = &mut self.photo_state {
+            state.remove_paths(&path_set);
+        }
+        self.status = tx("고른 그림을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
+    }
+
+    pub(crate) fn photo_reveal_path(&self, id: &str) -> Option<PathBuf> {
+        let state = self.photo_state.as_ref()?;
+        let rest = id.strip_prefix("photo_reveal:")?;
+        let mut parts = rest.split(':');
+        let kind = parts.next()?;
+        let first = parts.next()?.parse::<usize>().ok()?;
+        match kind {
+            "exact" => {
+                let second = parts.next()?.parse::<usize>().ok()?;
+                state.exact.groups.get(first)?.files.get(second).map(|f| f.path.clone())
+            }
+            "similar" => {
+                let second = parts.next()?.parse::<usize>().ok()?;
+                state.similar.get(first)?.files.get(second).map(|f| f.path.clone())
+            }
+            "candidate" => state.candidates.get(first).map(|c| c.file.path.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn compare_folders(&mut self) {
         if self.tools_busy() {
             return;
@@ -395,6 +478,8 @@ impl App {
                 self.space_progress = None;
                 self.duplicate_scanning = false;
                 self.duplicate_progress = None;
+                self.photo_scanning = false;
+                self.photo_progress = None;
                 self.status = tx("도구 작업을 취소했습니다").into();
                 self.tools_lines = vec![tx("취소했습니다").into()];
             }
@@ -422,6 +507,29 @@ impl App {
                 self.tools_lines.clear();
                 self.tools_open = true;
                 self.status = tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, group_count, fmt_size(wasted));
+            }
+            Done::PhotoCleanup(state) => {
+                let scanned = state.scanned;
+                let exact_groups = state.exact.groups.len();
+                let similar_groups = state.similar.len();
+                let candidate_total = state.candidate_total;
+                let selected_count = state.selected_count();
+                let selected_size = state.selected_size();
+                self.photo_state = Some(*state);
+                self.photo_scanning = false;
+                self.photo_progress = None;
+                self.tools_title = tx("그림 정리").into();
+                self.tools_lines.clear();
+                self.tools_open = true;
+                self.status = tf!(
+                    "그림 {}개 검사 · 같은 그림 {}묶음 · 비슷한 그림 {}묶음 · 정리 후보 {}개 · 선택 {}개 · {}",
+                    scanned,
+                    exact_groups,
+                    similar_groups,
+                    candidate_total,
+                    selected_count,
+                    fmt_size(selected_size)
+                );
             }
             Done::Compared(left, right, report) => {
                 let mut lines = vec![
@@ -1148,6 +1256,397 @@ impl App {
         )
     }
 
+    fn photo_card(
+        &mut self,
+        t: &Theme,
+        file: &duplicates::DupFile,
+        checked: bool,
+        is_keep: bool,
+        badges: Vec<String>,
+        toggle: String,
+        reveal: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parent = file.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let visual: AnyElement = match self.thumb_path(&file.path.clone(), file.modified, file.size, thumbs::THUMB_SIZE, cx) {
+            Some(path) => img(path).w(px(132.)).h(px(88.)).rounded(px(7.)).into_any_element(),
+            None => div()
+                .w(px(132.))
+                .h(px(88.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui_panel::icon(winicons::Kind::of_path(&file.path, false), 42.))
+                .into_any_element(),
+        };
+        let mut card = div()
+            .w(px(148.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .p_2()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(if checked { t.danger } else if is_keep { t.accent } else { t.border })
+            .bg(if checked { t.hover_bg } else { t.panel_bg })
+            .child(visual)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(format!("photo-check-{toggle}"))
+                            .w(px(20.))
+                            .h(px(20.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if checked { t.danger } else { t.border })
+                            .bg(if checked { t.danger } else { t.button_bg })
+                            .text_color(rgb(0xffffff))
+                            .cursor_pointer()
+                            .child(if checked { "✓" } else { "" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&toggle, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name)),
+            );
+        if is_keep {
+            card = card.child(div().px_1().rounded(px(4.)).bg(t.accent).text_color(rgb(0xffffff)).text_size(px(11.5)).font_weight(FontWeight::BOLD).child(tx("남기기 추천")));
+        }
+        if checked {
+            card = card.child(div().px_1().rounded(px(4.)).bg(t.danger).text_color(rgb(0xffffff)).text_size(px(11.5)).font_weight(FontWeight::BOLD).child(tx("정리 선택됨")));
+        }
+        for badge in badges {
+            card = card.child(div().px_1().rounded(px(4.)).bg(t.header_bg).border_1().border_color(t.border).text_size(px(11.5)).child(badge));
+        }
+        card.child(div().text_size(px(12.)).text_color(t.muted).child(tf!("{} · {}", fmt_size(file.size), fmt_date(file.modified))))
+            .child(div().text_size(px(11.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(parent))
+            .child(
+                ui_panel::small_button(t, format!("photo-reveal-{reveal}"))
+                    .child(tx("위치 열기"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.action(&reveal, cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn photo_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.photo_scanning {
+            let (scanned, hashed, hash_total, similar, similar_total) = self.photo_progress.as_ref().map_or((0, 0, 0, 0, 0), |p| {
+                (
+                    p.scanned.load(std::sync::atomic::Ordering::Relaxed),
+                    p.hashed.load(std::sync::atomic::Ordering::Relaxed),
+                    p.hash_total.load(std::sync::atomic::Ordering::Relaxed),
+                    p.similar.load(std::sync::atomic::Ordering::Relaxed),
+                    p.similar_total.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            });
+            let stage = if similar_total > 0 {
+                tf!("비슷한 그림 후보 확인 중… {} / {}", similar, similar_total)
+            } else if hash_total > 0 {
+                tf!("같은 크기 그림 내용 비교 중… {} / {}", hashed, hash_total)
+            } else {
+                tf!("그림 {}개 확인 중…", scanned)
+            };
+            return Some(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("그림 정리 검사 중…")))
+                    .child(div().text_color(t.muted).child(stage))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("하위 폴더까지 검사합니다. 세팅 없이 바로 시작했고, 취소할 수 있습니다")))
+                    .child(ui_panel::small_button(t, "photo_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_tools();
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+        let state = self.photo_state.as_ref()?;
+        let root = state.root.display().to_string();
+        let scanned = state.scanned;
+        let exact_count = state.exact.groups.len();
+        let similar_count = state.similar.len();
+        let candidate_total = state.candidate_total;
+        let selected_count = state.selected_count();
+        let selected_size = state.selected_size();
+        let reclaimable = state.exact.reclaimable();
+        let similar_limited = state.similar_limited;
+        let similar_checked = state.similar_checked;
+        let shown_exact = state.shown_exact.min(exact_count);
+        let shown_similar = state.shown_similar.min(similar_count);
+        let shown_candidates = state.shown_candidates.min(state.candidates.len());
+        let exact_groups: Vec<duplicates::DupGroup> = state.exact.groups.iter().take(shown_exact).cloned().collect();
+        let exact_selected = state.exact.selected.clone();
+        let similar_groups: Vec<photo_cleanup::SimilarGroup> = state.similar.iter().take(shown_similar).cloned().collect();
+        let similar_selected = state.similar_selected.clone();
+        let candidates: Vec<photo_cleanup::PhotoCandidate> = state.candidates.iter().take(shown_candidates).cloned().collect();
+        let candidate_selected = state.candidate_selected.clone();
+
+        let action_button = |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
+            ui_panel::small_button(t, id)
+                .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
+                .child(tx(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if enabled {
+                        this.action(id, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let mut body: Vec<AnyElement> = Vec::new();
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p_3()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.header_bg)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("그림 정리")))
+                        .child(div().text_color(t.muted).child(tf!(
+                            "그림 {}개 검사 · 같은 그림 {}묶음 · 비슷한 그림 {}묶음 · 정리 후보 {}개",
+                            scanned,
+                            exact_count,
+                            similar_count,
+                            candidate_total
+                        )))
+                        .child(div().flex_1())
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.accent).child(tf!("선택 {}개 · {}", selected_count, fmt_size(selected_size)))),
+                )
+                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("완전히 같은 그림에서 아낄 수 있는 공간 {}", fmt_size(reclaimable))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action_button("photo_apply", "같은 그림 추천대로 선택", exact_count > 0, cx))
+                        .child(action_button("photo_clear", "선택 해제", selected_count > 0, cx))
+                        .child(action_button("photo_basket", "선택 파일 바구니에 담기", selected_count > 0, cx))
+                        .child(
+                            ui_panel::small_button(t, "photo_trash")
+                                .when(selected_count == 0, |d| d.text_color(t.disabled).cursor_default())
+                                .when(selected_count > 0, |d| d.bg(t.danger).text_color(rgb(0xffffff)))
+                                .child(tx("선택 파일 휴지통으로"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if selected_count > 0 {
+                                        this.action("photo_trash", cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("영구 삭제는 하지 않습니다. 휴지통에서 되돌릴 수 있습니다"))),
+                )
+                .into_any_element(),
+        );
+
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("완전히 같은 그림")))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("내용이 같은 그림입니다. 남기기 추천을 뺀 나머지가 기본 선택됩니다")))
+                .into_any_element(),
+        );
+        if exact_groups.is_empty() {
+            body.push(div().p_3().rounded(px(10.)).border_1().border_color(t.border).text_color(t.muted).child(tx("완전히 같은 그림이 없습니다")).into_any_element());
+        }
+        for (group_index, group) in exact_groups.iter().enumerate() {
+            let mut cards = Vec::new();
+            for (file_index, file) in group.files.iter().enumerate() {
+                cards.push(self.photo_card(
+                    t,
+                    file,
+                    exact_selected.contains(&file.path),
+                    file_index == group.keep,
+                    vec![],
+                    format!("photo_exact_toggle:{group_index}:{file_index}"),
+                    format!("photo_reveal:exact:{group_index}:{file_index}"),
+                    cx,
+                ));
+            }
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::BOLD).child(tf!("{} · {}개", fmt_size(group.size), group.files.len())))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(group.keep_reason))),
+                    )
+                    .child(div().flex().flex_row().flex_wrap().gap_2().children(cards))
+                    .into_any_element(),
+            );
+        }
+        if shown_exact < exact_count {
+            body.push(div().flex().justify_center().py_2().child(ui_panel::small_button(t, "photo_more_exact").child(tf!("같은 그림 더 보기 ({} / {})", shown_exact, exact_count)).on_click(cx.listener(|this, _, _, cx| {
+                this.action("photo_more_exact", cx);
+                cx.notify();
+            }))).into_any_element());
+        }
+
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("비슷한 그림 후보")))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("크기가 다르거나 조금 편집된 그림일 수 있어 자동으로 선택하지 않습니다. 눈으로 확인한 뒤 직접 고르세요")))
+                .when(similar_limited, |d| {
+                    d.child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("비슷한 그림 검사는 먼저 {}개까지만 확인했습니다", similar_checked)))
+                })
+                .into_any_element(),
+        );
+        if similar_groups.is_empty() {
+            body.push(div().p_3().rounded(px(10.)).border_1().border_color(t.border).text_color(t.muted).child(tx("비슷한 그림 후보가 없습니다")).into_any_element());
+        }
+        for (group_index, group) in similar_groups.iter().enumerate() {
+            let mut cards = Vec::new();
+            for (file_index, file) in group.files.iter().enumerate() {
+                cards.push(self.photo_card(
+                    t,
+                    file,
+                    similar_selected.contains(&file.path),
+                    file_index == group.keep,
+                    vec![tx("비슷한 그림 후보").to_string()],
+                    format!("photo_similar_toggle:{group_index}:{file_index}"),
+                    format!("photo_reveal:similar:{group_index}:{file_index}"),
+                    cx,
+                ));
+            }
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::BOLD).child(tf!("비슷한 그림 {}개", group.files.len())))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(group.keep_reason))),
+                    )
+                    .child(div().flex().flex_row().flex_wrap().gap_2().children(cards))
+                    .into_any_element(),
+            );
+        }
+        if shown_similar < similar_count {
+            body.push(div().flex().justify_center().py_2().child(ui_panel::small_button(t, "photo_more_similar").child(tf!("비슷한 그림 더 보기 ({} / {})", shown_similar, similar_count)).on_click(cx.listener(|this, _, _, cx| {
+                this.action("photo_more_similar", cx);
+                cx.notify();
+            }))).into_any_element());
+        }
+
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("정리 후보")))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("큰 그림, 오래된 그림, 복사본 이름, 임시·다운로드 폴더 그림입니다. 자동으로 선택하지 않습니다")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action_button("photo_candidate_kind:large", "큰 그림 모두 선택", candidate_total > 0, cx))
+                        .child(action_button("photo_candidate_kind:old", "오래된 그림 모두 선택", candidate_total > 0, cx))
+                        .child(action_button("photo_candidate_kind:copy", "복사본 이름 모두 선택", candidate_total > 0, cx))
+                        .child(action_button("photo_candidate_kind:temp", "임시·다운로드 모두 선택", candidate_total > 0, cx)),
+                )
+                .into_any_element(),
+        );
+        if candidates.is_empty() {
+            body.push(div().p_3().rounded(px(10.)).border_1().border_color(t.border).text_color(t.muted).child(tx("정리 후보가 없습니다")).into_any_element());
+        } else {
+            let mut cards = Vec::new();
+            for (index, candidate) in candidates.iter().enumerate() {
+                cards.push(self.photo_card(
+                    t,
+                    &candidate.file,
+                    candidate_selected.contains(&candidate.file.path),
+                    false,
+                    candidate.kinds.iter().map(|kind| tx(kind.label()).to_string()).collect(),
+                    format!("photo_candidate_toggle:{index}"),
+                    format!("photo_reveal:candidate:{index}"),
+                    cx,
+                ));
+            }
+            body.push(div().flex().flex_row().flex_wrap().gap_2().children(cards).into_any_element());
+        }
+        if shown_candidates < candidate_total {
+            body.push(div().flex().justify_center().py_2().child(ui_panel::small_button(t, "photo_more_candidates").child(tf!("정리 후보 더 보기 ({} / {})", shown_candidates, candidate_total)).on_click(cx.listener(|this, _, _, cx| {
+                this.action("photo_more_candidates", cx);
+                cx.notify();
+            }))).into_any_element());
+        }
+
+        Some(
+            div()
+                .id("photobody")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&self.tools_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(body)
+                .into_any_element(),
+        )
+    }
+
     // ------------------------------------------------------------ 도구 창
 
     pub(crate) fn tools_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1158,8 +1657,10 @@ impl App {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 40.).clamp(520., 980.);
         let height = (f32::from(size.height) - 90.).clamp(340., 700.);
-        let duplicate_body = self.duplicate_body(&t, cx);
-        let showing_duplicates = duplicate_body.is_some();
+        let photo_body = self.photo_body(&t, cx);
+        let showing_photo = photo_body.is_some();
+        let duplicate_body = if showing_photo { None } else { self.duplicate_body(&t, cx) };
+        let showing_duplicates = duplicate_body.is_some() || showing_photo;
         // 설정창과 같은 카드 모양: 이름·설명 왼쪽, 조작 오른쪽.
         let card = |title: &'static str, desc: &'static str, control: AnyElement| {
             div()
@@ -1255,6 +1756,15 @@ impl App {
                         "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
                         ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
                             this.find_duplicates();
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                    card(
+                        "그림 정리",
+                        "세팅 없이 지금 폴더 그림의 중복·비슷한 그림·정리 후보를 찾습니다",
+                        ui_panel::small_button(&t, "tools_photo").child(tx("검사 시작")).on_click(cx.listener(|this, _, _, cx| {
+                            this.open_photo_cleanup();
                             cx.notify();
                         })).into_any_element(),
                     )
@@ -1427,6 +1937,7 @@ impl App {
                     }))),
             )
             .when(!showing_duplicates, |d| d.child(actions))
+            .when_some(photo_body, |d, body| d.child(body))
             .when_some(duplicate_body, |d, body| d.child(body))
             .when(!showing_duplicates, |d| {
                 d.child(
