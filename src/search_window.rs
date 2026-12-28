@@ -125,6 +125,7 @@ struct SearchView {
     /// 문서 내용 검색 진행 숫자(본 파일/전체).
     progress: Option<std::sync::Arc<crate::search::ContentProgress>>,
     _changes: Subscription,
+    thumbs: crate::thumbs::ThumbCache,
 }
 
 impl SearchView {
@@ -180,6 +181,7 @@ impl SearchView {
             searching: false,
             progress: None,
             _changes: changes,
+            thumbs: crate::thumbs::ThumbCache::default(),
         };
         view.refresh(cx);
         view
@@ -694,25 +696,76 @@ impl SearchView {
 
     fn rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme.clone();
-        range
-            .filter_map(|i| self.results.get(i).map(|f| (i, f.clone())))
-            .map(|(i, found)| {
-                let selected = self.selected == Some(i);
-                let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let parent = if found.snippet.is_empty() {
-                    found.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
+        let mut out = Vec::new();
+        for i in range {
+            let Some(found) = self.results.get(i).cloned() else { continue };
+            let selected = self.selected == Some(i);
+            let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let parent = if found.snippet.is_empty() {
+                found.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
+            } else {
+                found.snippet.clone()
+            };
+            let size = if found.is_dir { String::new() } else { crate::fmt_size(found.size) };
+            let hover = t.hover_bg;
+            let cell = |w: Option<f32>| {
+                let base = div().px_2().overflow_hidden().whitespace_nowrap().text_ellipsis();
+                match w {
+                    Some(w) => base.w(px(w)).flex_none(),
+                    None => base.flex_1().min_w(px(0.)),
+                }
+            };
+            let video = if !found.is_dir
+                && crate::media_preview::kind_of(&found.path) == Some(crate::media_preview::MediaKind::Video)
+                && !crate::netjobs::is_remote(&found.path)
+            {
+                let key = crate::thumbs::ThumbKey::new(&found.path, found.secs, found.size, crate::thumbs::THUMB_SIZE);
+                if let Some(ready) = self.thumbs.cached_video(&key) {
+                    Some(ready)
                 } else {
-                    found.snippet.clone()
-                };
-                let size = if found.is_dir { String::new() } else { crate::fmt_size(found.size) };
-                let hover = t.hover_bg;
-                let cell = |w: Option<f32>| {
-                    let base = div().px_2().overflow_hidden().whitespace_nowrap().text_ellipsis();
-                    match w {
-                        Some(w) => base.w(px(w)).flex_none(),
-                        None => base.flex_1().min_w(px(0.)),
+                    if self.thumbs.begin_video(&key) {
+                        cx.spawn(async move |this, cx| {
+                            let work = key.clone();
+                            let made = cx.background_executor().spawn(async move { crate::thumbs::decode_video_thumb(&work) }).await;
+                            let _ = this.update(cx, |this: &mut SearchView, cx| {
+                                for path in this.thumbs.finish_video(key, made) {
+                                    crate::release_image(cx, &path);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     }
-                };
+                    None
+                }
+            } else {
+                None
+            };
+            let lead: AnyElement = match video {
+                Some((path, duration)) => div()
+                    .relative()
+                    .flex_none()
+                    .w(px(42.))
+                    .h(px(24.))
+                    .overflow_hidden()
+                    .rounded(px(4.))
+                    .child(img(path).w(px(42.)).h(px(24.)))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(1.))
+                            .bottom(px(1.))
+                            .px(px(2.))
+                            .rounded(px(3.))
+                            .bg(rgba(0x000000bb))
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(9.5))
+                            .child(crate::media_preview::format_time(duration)),
+                    )
+                    .into_any_element(),
+                None => crate::ui_panel::icon(crate::winicons::Kind::of_path(&found.path, found.is_dir), 16.).into_any_element(),
+            };
+            out.push(
                 div()
                     .id(("found", i))
                     .w_full()
@@ -729,13 +782,14 @@ impl SearchView {
                             this.open_selected(cx);
                         }
                     }))
-                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(crate::ui_panel::icon(crate::winicons::Kind::of_path(&found.path, found.is_dir), 16.)).child(name))
+                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(lead).child(name))
                     .child(cell(None).child(parent))
                     .child(cell(Some(90.)).flex().justify_end().child(size))
                     .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
-                    .into_any_element()
-            })
-            .collect()
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     fn action_button(&self, id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
@@ -957,6 +1011,14 @@ impl Render for SearchView {
                         })
                         .when(preview_on, |d| d.bg(t.selected_bg).text_color(t.selected_text)),
                     )
+                    .child(self.action_button("act_basket", "바구니에 담기", have, cx, |this, cx| {
+                        if let Some(found) = this.selected_found().cloned() {
+                            let item = (found.path, found.size, found.is_dir);
+                            let _ = this.app.update(cx, |app, _| app.add_paths_to_basket(vec![item]));
+                            this.note = tx("담기 바구니에 담았습니다").into();
+                        }
+                        cx.notify();
+                    }))
                     .child(self.action_button("act_open", "열기", have, cx, |this, cx| this.open_selected(cx)))
                     .child(self.action_button("act_main", "메인 창에서 위치 보기", have, cx, |this, cx| {
                         if let Some(path) = this.selected_found().map(|f| f.path.clone()) {

@@ -48,6 +48,9 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    CommandPalette,
+    BasketAdd,
+    BasketOpen,
 }
 
 /// (액션, 저장 이름, 기본 단축키). 이름표 문구는 `lang`의 `key.<저장 이름>` 키를 쓴다.
@@ -93,6 +96,9 @@ pub const ALL: &[(Action, &str, &str)] = &[
     (Action::ZoomIn, "zoom_in", "Ctrl+="),
     (Action::ZoomOut, "zoom_out", "Ctrl+-"),
     (Action::ZoomReset, "zoom_reset", "Ctrl+0"),
+    (Action::CommandPalette, "command_palette", "Ctrl+K"),
+    (Action::BasketAdd, "basket_add", "Ctrl+B"),
+    (Action::BasketOpen, "basket_open", "Ctrl+Shift+B"),
 ];
 
 impl Action {

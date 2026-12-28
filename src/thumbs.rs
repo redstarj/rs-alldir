@@ -68,6 +68,8 @@ pub enum Thumb {
     /// 축소 디코딩된 RGBA. (지금은 시험에서만 만든다.)
     #[allow(dead_code)]
     Decoded { width: u32, height: u32, rgba: Arc<Vec<u8>> },
+    /// 영상 대표 장면 임시 파일과 재생시간(초).
+    Video { path: PathBuf, duration: f64 },
 }
 
 impl Thumb {
@@ -76,6 +78,7 @@ impl Thumb {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Thumb::Original(path) => Some(path),
+            Thumb::Video { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -90,6 +93,7 @@ impl Thumb {
             Thumb::Original(_) => 0,
             Thumb::Bytes(bytes) => bytes.len(),
             Thumb::Decoded { rgba, .. } => rgba.len(),
+            Thumb::Video { .. } => 0,
         }
     }
 }
@@ -113,6 +117,23 @@ fn temp_path(key: &ThumbKey) -> PathBuf {
 /// 백그라운드에서 부른다: 축소본 임시 파일을 만들어 경로를 돌려준다.
 /// 이미 만들어 둔 임시 파일이 있으면 디코딩하지 않고 그대로 쓴다.
 /// 축소할 수 없으면(형식 미지원 등) 원본 경로를 돌려준다.
+/// 백그라운드에서 부른다: 영상 대표 장면 한 장과 재생시간을 가져온다.
+/// 임시 파일 옆에 재생시간을 적어 두어 다음 실행에서도 다시 디코딩하지 않는다.
+pub fn decode_video_thumb(key: &ThumbKey) -> Option<(PathBuf, f64)> {
+    let out = temp_path(key);
+    let sidecar = out.with_extension("dur");
+    if out.exists() {
+        if let Ok(text) = std::fs::read_to_string(&sidecar) {
+            if let Ok(duration) = text.trim().parse::<f64>() {
+                return Some((out, duration));
+            }
+        }
+    }
+    let duration = crate::media_preview::capture_thumbnail(&key.path, &out, key.max_px)?;
+    let _ = std::fs::write(&sidecar, duration.to_string());
+    Some((out, duration))
+}
+
 pub fn decode_thumb(key: &ThumbKey) -> PathBuf {
     if !is_image(&key.path) {
         return key.path.clone();
@@ -141,6 +162,8 @@ pub struct ThumbCache {
     order: BTreeMap<(u64, ThumbKey), ()>,
     /// 백그라운드 디코딩 중인 열쇠. 같은 것을 두 번 만들지 않는다.
     pending: HashSet<ThumbKey>,
+    /// 영상 섬네일은 한 번에 두 개까지만 만든다. 나머지는 화면이 다시 그려질 때 시작한다.
+    video_inflight: usize,
     tick: u64,
     capacity: usize,
     byte_budget: usize,
@@ -165,6 +188,7 @@ impl ThumbCache {
             entries: HashMap::new(),
             order: BTreeMap::new(),
             pending: HashSet::new(),
+            video_inflight: 0,
             tick: 0,
             capacity: capacity.max(1),
             byte_budget,
@@ -196,6 +220,36 @@ impl ThumbCache {
     /// 디코딩을 시작하겠다고 표시한다. 이미 있거나 만드는 중이면 false.
     pub fn begin(&mut self, key: &ThumbKey) -> bool {
         !self.entries.contains_key(key) && self.pending.insert(key.clone())
+    }
+
+    pub fn cached_video(&mut self, key: &ThumbKey) -> Option<(PathBuf, f64)> {
+        match self.touch(key) {
+            Some(Thumb::Video { path, duration }) if !path.as_os_str().is_empty() => Some((path, duration)),
+            _ => None,
+        }
+    }
+
+    pub fn begin_video(&mut self, key: &ThumbKey) -> bool {
+        if self.video_inflight >= 2 {
+            return false;
+        }
+        if self.begin(key) {
+            self.video_inflight += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn finish_video(&mut self, key: ThumbKey, result: Option<(PathBuf, f64)>) -> Vec<PathBuf> {
+        self.pending.remove(&key);
+        self.video_inflight = self.video_inflight.saturating_sub(1);
+        match result {
+            Some((path, duration)) => self.insert(key, Thumb::Video { path, duration }),
+            // 실패한 영상은 아이콘으로 조용히 돌아간다. 같은 화면에서 계속 다시 시도하지 않게
+            // 재생시간 0인 빈 항목을 남겨 두고, 파일이 바뀌면 새 열쇠로 다시 시도한다.
+            None => self.insert(key, Thumb::Video { path: PathBuf::new(), duration: 0.0 }),
+        }
     }
 
     /// 백그라운드 디코딩 결과를 넣는다. 밀려난 임시 파일 경로들을 돌려준다
@@ -317,6 +371,11 @@ impl ThumbCache {
         let (old, _) = self.entries.remove(key)?;
         self.bytes = self.bytes.saturating_sub(old.byte_len());
         match old {
+            Thumb::Video { path, .. } if !path.as_os_str().is_empty() && path.starts_with(thumb_dir()) => {
+                let _ = std::fs::remove_file(path.with_extension("dur"));
+                let _ = std::fs::remove_file(&path);
+                Some(path)
+            }
             Thumb::Original(path) if path != key.path && path.starts_with(thumb_dir()) => {
                 let _ = std::fs::remove_file(&path);
                 Some(path)

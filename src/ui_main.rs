@@ -366,6 +366,231 @@ impl App {
     }
 }
 
+impl App {
+    fn basket_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.basket_open && self.basket_missing.is_none() {
+            return None;
+        }
+        let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel_bg)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.action(&action, cx);
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element()
+        };
+        if let Some((_, missing)) = &self.basket_missing {
+            let rows: Vec<AnyElement> = missing
+                .iter()
+                .take(12)
+                .map(|item| div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(item.path.to_string_lossy().into_owned()).into_any_element())
+                .collect();
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::rgba(0x00000066))
+                    .child(
+                        div()
+                            .w(px(560.))
+                            .max_w(relative(0.92))
+                            .p_4()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.panel_bg)
+                            .text_color(t.text)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::BOLD).child(tf!("사라진 파일이 {}개 있습니다", missing.len())))
+                            .child(div().text_color(t.muted).child(tx("이 파일들을 빼고 계속할까요?")))
+                            .children(rows)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(small_button("basket-missing-exclude".into(), tx("빼고 계속").into(), "basket_missing_exclude".into(), cx))
+                                    .child(small_button("basket-missing-cancel".into(), tx("취소").into(), "basket_missing_cancel".into(), cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let total = basket::total_size(&self.settings.basket);
+        let rows: Vec<AnyElement> = self
+            .settings
+            .basket
+            .iter()
+            .enumerate()
+            .take(14)
+            .map(|(i, item)| {
+                let name = item.path.file_name().map_or_else(|| item.path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(t.hover_bg))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                    .child(div().text_color(t.muted).child(if item.is_dir { tx("폴더").to_string() } else { fmt_size(item.size) }))
+                    .child(small_button(format!("basket-reveal-{i}"), tx("위치").into(), format!("basket_reveal:{i}"), cx))
+                    .child(small_button(format!("basket-remove-{i}"), tx("빼기").into(), format!("basket_remove:{i}"), cx))
+                    .into_any_element()
+            })
+            .collect();
+        let empty = self.settings.basket.is_empty();
+        Some(
+            div()
+                .absolute()
+                .right(px(12.))
+                .bottom(px(34.))
+                .w(px(520.))
+                .max_w(relative(0.94))
+                .p_3()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel_bg)
+                .text_color(t.text)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().font_weight(FontWeight::BOLD).child(tf!("담기 바구니 {}개 · {}", self.settings.basket.len(), fmt_size(total))))
+                        .child(small_button("basket-clear".into(), tx("비우기").into(), "basket_clear".into(), cx))
+                        .child(small_button("basket-close".into(), tx("닫기").into(), "basket_close".into(), cx)),
+                )
+                .when(empty, |d| d.child(div().text_color(t.muted).child(tx("파일을 고르고 Ctrl+B를 누르면 여기에 담깁니다"))))
+                .children(rows)
+                .when(self.settings.basket.len() > 14, |d| {
+                    d.child(div().text_color(t.muted).child(tf!("… 외 {}개", self.settings.basket.len() - 14)))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(small_button("basket-copy-other".into(), tx("반대 패널로 복사").into(), "basket_copy_other".into(), cx))
+                        .child(small_button("basket-move-other".into(), tx("반대 패널로 이동").into(), "basket_move_other".into(), cx))
+                        .child(small_button("basket-copy-here".into(), tx("현재 폴더로 복사").into(), "basket_copy_here".into(), cx))
+                        .child(small_button("basket-move-here".into(), tx("현재 폴더로 이동").into(), "basket_move_here".into(), cx))
+                        .child(small_button("basket-archive".into(), tx("압축").into(), "basket_archive".into(), cx))
+                        .child(small_button("basket-trash".into(), tx("휴지통").into(), "basket_trash".into(), cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn palette_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.input_mode != InputMode::CommandPalette {
+            return None;
+        }
+        let commands = self.palette_commands();
+        let selected = self.palette_sel.min(commands.len().saturating_sub(1));
+        let start = selected.saturating_sub(6).min(commands.len().saturating_sub(12));
+        let rows: Vec<AnyElement> = commands
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(12)
+            .map(|(i, command)| {
+                let id = command.id.clone();
+                div()
+                    .id(("palette-row", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(i == selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.palette_sel = i;
+                        this.run_palette_selection(cx);
+                        let _ = &id;
+                        cx.notify();
+                    }))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(command.label.clone()))
+                    .child(div().text_size(px(12.)).text_color(if i == selected { t.selected_text } else { t.muted }).child(command.category.clone()))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .bg(gpui::rgba(0x00000055))
+                .child(
+                    div()
+                        .mt(px(72.))
+                        .w(px(620.))
+                        .max_w(relative(0.94))
+                        .h(px(470.))
+                        .p_3()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.panel_bg)
+                        .text_color(t.text)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::BOLD).child(tx("명령 팔레트")))
+                        .child(
+                            div()
+                                .px_3()
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(t.accent)
+                                .child(if self.input.text.is_empty() {
+                                    div().text_color(t.muted).child(tx("기능 이름, 영어 이름, 초성으로 찾기")).into_any_element()
+                                } else {
+                                    input_line(&self.input, t)
+                                }),
+                        )
+                        .when(commands.is_empty(), |d| d.child(div().text_color(t.muted).child(tx("찾은 명령이 없습니다"))))
+                        .children(rows)
+                        .child(div().text_size(px(12.)).text_color(t.muted).child(tx("↑↓ 고르기 · Enter 실행 · Esc 닫기"))),
+                )
+                .into_any_element(),
+        )
+    }
+
+}
+
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 보지 않게 된 그림은 자산 캐시에서 뺀다 (원본·축소본 누적 방지).
@@ -1579,6 +1804,24 @@ impl Render for App {
                     d.child(div().child(tf!("선택 {}개 · {}", selected, fmt_size(bytes))))
                 })
                 .when_some(self.free.1, |d, free| d.child(div().text_color(t.muted).child(tf!("남은 공간 {}", fmt_size(free)))))
+                .child(
+                    div()
+                        .id("basket-status")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(if self.basket_open { t.selected_bg } else { t.panel_bg })
+                        .text_color(if self.basket_open { t.selected_text } else { t.text })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_bg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.action("basket_open", cx);
+                            cx.notify();
+                        }))
+                        .child(tf!("바구니 {}개 · {}", self.settings.basket.len(), fmt_size(basket::total_size(&self.settings.basket)))),
+                )
                 .child(div().text_color(t.muted).child(index))
                 .into_any_element()
         };
@@ -1773,6 +2016,8 @@ impl Render for App {
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(conflict_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
+            .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
+            .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))
     }
 }

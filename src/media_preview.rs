@@ -221,6 +221,20 @@ impl Drop for MediaSession {
     }
 }
 
+/// 영상 섬네일 한 장과 재생시간. 재생 세션을 맡지 않고 음소거로 한 장만
+/// 가져오므로 메인 미리보기 소리를 멈추지 않는다. 실패하면 None.
+pub fn capture_thumbnail(path: &Path, out: &Path, max_px: u32) -> Option<f64> {
+    #[cfg(windows)]
+    {
+        win::capture(path.to_path_buf(), out.to_path_buf(), max_px).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, out, max_px);
+        None
+    }
+}
+
 pub fn format_time(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return "--:--".into();
@@ -473,6 +487,77 @@ mod win {
             unsafe { CoUninitialize() };
         }
         result
+    }
+
+    pub fn capture(path: PathBuf, out: PathBuf, max_px: u32) -> Result<f64, MediaError> {
+        // SAFETY: 이 전용 스레드에서만 COM/Media Foundation 객체를 만들고 쓴다.
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let result = capture_here(path, out, max_px);
+        if com.is_ok() {
+            // SAFETY: 위 CoInitializeEx와 짝이다.
+            unsafe { CoUninitialize() };
+        }
+        result
+    }
+
+    fn capture_here(path: PathBuf, out: PathBuf, max_px: u32) -> Result<f64, MediaError> {
+        let shared = Shared::default();
+        let mut player = Engine::new(&path, 0.0, true)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut seeked = false;
+        let mut duration = 0.0;
+        let result = loop {
+            if std::time::Instant::now() >= deadline {
+                break Err(MediaError::Failed("thumbnail timeout".into()));
+            }
+            if let Err(error) = player.poll(&shared) {
+                break Err(error);
+            }
+            let snapshot = shared.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
+            if snapshot.duration > 0.0 {
+                duration = snapshot.duration;
+            }
+            if !seeked && duration > 0.0 {
+                if let Ok(mut slot) = shared.frame.lock() {
+                    *slot = None;
+                }
+                let target = (duration * 0.1).min(1.0);
+                // SAFETY: 음소거 캡처 전용 엔진이다. 재생 중재자를 건드리지 않는다.
+                unsafe {
+                    let _ = player.engine.SetCurrentTime(target);
+                    let _ = player.engine.Play();
+                }
+                seeked = true;
+            }
+            let frame = shared.frame.lock().ok().and_then(|mut slot| slot.take());
+            if seeked {
+                if let Some(frame) = frame {
+                    break save_frame(frame, &out, max_px).map(|()| duration);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        };
+        // SAFETY: 캡처가 끝나면 엔진을 명시적으로 멈춘다.
+        unsafe {
+            let _ = player.engine.Pause();
+            let _ = player.engine.Shutdown();
+        }
+        result
+    }
+
+    fn save_frame(frame: Frame, out: &Path, max_px: u32) -> Result<(), MediaError> {
+        let mut rgba = frame.bgra;
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        let image = image::RgbaImage::from_raw(frame.width, frame.height, rgba)
+            .ok_or_else(|| MediaError::Failed("thumbnail frame".into()))?;
+        let thumb = image::DynamicImage::ImageRgba8(image).thumbnail(max_px.max(16), max_px.max(16));
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| MediaError::Failed(e.to_string()))?;
+        }
+        thumb.save(out).map_err(|e| MediaError::Failed(e.to_string()))
     }
 
     fn run_here(

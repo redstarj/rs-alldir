@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.53 (2026-12-28)
+
+- Added: A basket for collecting files from different folders, panels, and search results. Press Ctrl+B to add the selection and Ctrl+Shift+B or the status-line basket button to open it. It shows the item count and total size, survives restart, removes duplicates, warns about missing files before a batch action, and can copy/move to the other panel or current folder, archive, or send everything to the Recycle Bin using the existing conflict policy. No left sidebar is added.
+- Added: A command palette on Ctrl+K. Search existing menu, tool, settings, favorite, recent-folder, workspace, and user commands by Korean name, English name, or Korean initials; use ↑↓ and Enter to run, Esc to close. Recent commands are kept at the top.
+- Added: Video thumbnails with duration badges in grid view, the in-app search overlay, and the separate search window. Only visible items are processed, at most two at a time, using one muted Media Foundation frame. Network paths are skipped and failures fall back to the normal icon.
+
 ## 0.21.52 (2026-12-28)
 
 - Fixed: Video and audio now play in search previews too, both in the in-app search overlay and the separate search window. The same play/pause, seek, ±10 seconds, volume, mute, and same-name SRT/VTT subtitle controls are available inside the preview area, so a found file can be checked without opening another program. Starting playback in one preview pauses the other, and changing the query or selection stops the previous sound.

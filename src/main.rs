@@ -68,6 +68,8 @@ mod panel;
 mod format;
 mod status_line;
 mod user_commands;
+mod basket;
+mod command_palette;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -203,6 +205,8 @@ enum InputMode {
     Filter,
     /// 패턴으로 고르기(`*.jpg` 등).
     SelectPattern,
+    /// 명령 팔레트 기능 이름 입력.
+    CommandPalette,
 }
 
 /// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
@@ -741,6 +745,14 @@ struct App {
     last_pattern: String,
     /// 주소창 자동 완성.
     suggest: Suggest,
+    /// 담기 바구니 팝업이 열려 있는지.
+    basket_open: bool,
+    /// 사라진 바구니 항목 때문에 멈춘 동작과 그 항목들.
+    basket_missing: Option<(String, Vec<basket::BasketItem>)>,
+    /// 이동·휴지통 작업이 성공하면 바구니에서 뺄 경로들.
+    pending_basket_clear: Option<Vec<PathBuf>>,
+    /// 명령 팔레트에서 방향키로 고른 줄.
+    palette_sel: usize,
 }
 
 /// 도움말 > 변경 기록이 여는 곳.
@@ -851,6 +863,178 @@ impl App {
     fn save_settings(&self) {
         self.settings.save();
     }
+
+    pub(crate) fn add_paths_to_basket(&mut self, incoming: Vec<(PathBuf, u64, bool)>) {
+        let added = basket::add_items(
+            &mut self.settings.basket,
+            incoming.into_iter().map(|(path, size, is_dir)| basket::BasketItem::new(path, size, is_dir)),
+        );
+        if added > 0 {
+            self.save_settings();
+        }
+        self.status = if added > 0 {
+            tf!("담기 바구니에 {}개 담았습니다 (모두 {}개)", added, self.settings.basket.len())
+        } else {
+            tx("이미 담겨 있습니다").into()
+        };
+    }
+
+    fn basket_add_selected(&mut self) {
+        if self.search_open {
+            if let Some(hit) = self.search_sel.and_then(|i| self.search_hits.get(i)) {
+                let item = (hit.path.clone(), hit.size, hit.is_dir);
+                self.add_paths_to_basket(vec![item]);
+                return;
+            }
+        }
+        let panel = &self.panels[self.active];
+        let incoming: Vec<(PathBuf, u64, bool)> = panel
+            .selected_paths()
+            .into_iter()
+            .map(|path| {
+                let entry = panel.entries.iter().find(|e| panel.path().join(&e.name) == path);
+                (path, entry.map_or(0, |e| e.size), entry.is_some_and(|e| e.is_dir))
+            })
+            .collect();
+        if incoming.is_empty() {
+            self.status = tx("담을 파일을 먼저 고르세요").into();
+        } else {
+            self.add_paths_to_basket(incoming);
+        }
+    }
+
+    fn basket_run(&mut self, id: &str) {
+        if self.settings.basket.is_empty() {
+            self.status = tx("담기 바구니가 비어 있습니다").into();
+            return;
+        }
+        // 네트워크 경로는 존재 확인만으로 화면이 멈출 수 있어 확인에서 뺀다.
+        // 로컬에서 사라진 것만 먼저 알리고, 제외하고 계속할지 묻는다.
+        let local: Vec<basket::BasketItem> = self
+            .settings
+            .basket
+            .iter()
+            .filter(|item| !netjobs::is_remote(&item.path))
+            .cloned()
+            .collect();
+        let (_, missing) = basket::partition_existing(&local);
+        if !missing.is_empty() {
+            self.basket_missing = Some((id.to_string(), missing));
+            return;
+        }
+        let paths: Vec<PathBuf> = self.settings.basket.iter().map(|item| item.path.clone()).collect();
+        let active = self.active;
+        let here = self.panels[active].path().clone();
+        match id {
+            "basket_copy_other" | "basket_move_other" => {
+                let Some(other) = (0..self.panels.len()).find(|&i| i != active) else {
+                    self.status = tx("반대 패널이 없습니다").into();
+                    return;
+                };
+                let dest = self.panels[other].path().clone();
+                if id == "basket_move_other" {
+                    self.pending_basket_clear = Some(paths.clone());
+                }
+                self.transfer(paths, dest, id == "basket_move_other");
+            }
+            "basket_copy_here" | "basket_move_here" => {
+                if id == "basket_move_here" {
+                    self.pending_basket_clear = Some(paths.clone());
+                }
+                self.transfer(paths, here, id == "basket_move_here");
+            }
+            "basket_archive" => {
+                let stem = panel::zip_stem(None, &here);
+                let mut dest = here.join(format!("{stem}.zip"));
+                let mut n = 2;
+                while dest.exists() {
+                    dest = here.join(format!("{stem} ({n}).zip"));
+                    n += 1;
+                }
+                self.archive_create(paths, dest, archive::CreateOptions::default());
+            }
+            "basket_trash" => {
+                self.pending_basket_clear = Some(paths.clone());
+                self.delete(paths, false);
+            }
+            _ => {}
+        }
+        if self.pending_conflict.is_none() {
+            self.basket_open = false;
+        }
+    }
+
+    fn open_command_palette(&mut self) {
+        if self.input_mode != InputMode::None && self.input_mode != InputMode::CommandPalette {
+            return;
+        }
+        self.palette_sel = 0;
+        self.start_input(InputMode::CommandPalette, "");
+    }
+
+    pub(crate) fn palette_commands(&self) -> Vec<command_palette::Command> {
+        let mut out = Vec::new();
+        let all_names = |label: &str| {
+            strings::TABLE
+                .iter()
+                .find(|row| row.0 == label)
+                .map_or_else(|| label.to_string(), |row| format!("{} {} {} {}", row.0, row.1, row.2, row.3))
+        };
+        let mut push = |id: &str, label: String, category: String, keywords: String| {
+            out.push(command_palette::Command { id: id.to_string(), label, category, keywords });
+        };
+        for menu in theme::MENUS {
+            for &(label, id) in menu.items {
+                if id.is_empty() {
+                    continue;
+                }
+                if let Some(sub) = theme::submenu(id) {
+                    for &(child_label, child_id) in sub {
+                        if !child_id.is_empty() && !child_label.is_empty() {
+                            push(child_id, tx(child_label).into(), tx(menu.title).into(), format!("{} {child_id}", all_names(child_label)));
+                        }
+                    }
+                } else {
+                    push(id, tx(label).into(), tx(menu.title).into(), format!("{} {id}", all_names(label)));
+                }
+            }
+        }
+        for &(label, id) in theme::CONTEXT_ITEMS.iter().chain(theme::EXTRA_ITEMS.iter()) {
+            push(id, tx(label).into(), tx("바로 가기 메뉴").into(), format!("{} {id}", all_names(label)));
+        }
+        for (i, path) in self.settings.favorites.iter().enumerate() {
+            push(&format!("go_fav:{i}"), path.to_string_lossy().into_owned(), tx("즐겨찾기").into(), format!("favorite {}", tx("즐겨찾기")));
+        }
+        for (i, path) in self.settings.recent_dirs.iter().take(12).enumerate() {
+            push(&format!("go_recent:{i}"), path.to_string_lossy().into_owned(), tx("최근 폴더").into(), format!("recent folder {}", tx("최근 폴더")));
+        }
+        for (i, encoded) in self.settings.workspaces.iter().enumerate() {
+            if let Some(ws) = tools::workspace_decode(encoded) {
+                push(&format!("workspace_restore:{i}"), ws.name, tx("작업공간").into(), format!("workspace {}", tx("작업공간")));
+            }
+        }
+        for (i, command) in self.settings.user_commands.iter().enumerate() {
+            push(&format!("user_cmd:{i}"), command.name.clone(), tx("사용자 명령").into(), format!("user command {}", tx("사용자 명령")));
+        }
+        for (i, (name, _)) in ui_settings::PAGES.iter().enumerate() {
+            push(&format!("settings_page:{i}"), tf!("설정: {}", tx(name)), tx("설정").into(), format!("settings {name}"));
+        }
+        command_palette::filter(out, &self.input.text, &self.settings.recent_commands)
+    }
+
+    fn run_palette_selection(&mut self, cx: &mut Context<Self>) {
+        let commands = self.palette_commands();
+        let Some(command) = commands.get(self.palette_sel.min(commands.len().saturating_sub(1))) else {
+            self.status = tx("실행할 명령이 없습니다").into();
+            return;
+        };
+        let id = command.id.clone();
+        self.input_mode = InputMode::None;
+        command_palette::remember(&mut self.settings.recent_commands, &id);
+        self.save_settings();
+        self.action(&id, cx);
+    }
+
     fn apply_theme(&mut self) {
         let light = match self.settings.theme.as_str() {
             "light" => true,
@@ -1747,6 +1931,10 @@ impl App {
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
             && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
+            && !matches!(id, "basket_add" | "basket_open" | "command_palette")
+            && !id.starts_with("basket_")
+            && !id.starts_with("workspace_restore:")
+            && !id.starts_with("settings_page:")
             && !id.starts_with("go_fav:")
             && !id.starts_with("go_recent:")
             && !id.starts_with("archive_opt_")
@@ -1760,6 +1948,53 @@ impl App {
             return;
         }
         match id {
+            "basket_add" => self.basket_add_selected(),
+            "basket_open" => self.basket_open = !self.basket_open,
+            "basket_close" => self.basket_open = false,
+            "basket_clear" => {
+                self.settings.basket.clear();
+                self.save_settings();
+                self.status = tx("담기 바구니를 비웠습니다").into();
+            }
+            "basket_copy_other" | "basket_move_other" | "basket_copy_here" | "basket_move_here" | "basket_archive" | "basket_trash" => {
+                self.basket_run(id);
+            }
+            "basket_missing_exclude" => {
+                if let Some((next, missing)) = self.basket_missing.take() {
+                    basket::remove_missing(&mut self.settings.basket, &missing);
+                    self.save_settings();
+                    self.basket_run(&next);
+                }
+            }
+            "basket_missing_cancel" => {
+                self.basket_missing = None;
+                self.status = tx("취소했습니다").into();
+            }
+            _ if id.starts_with("basket_remove:") => {
+                if let Some(i) = id.strip_prefix("basket_remove:").and_then(|v| v.parse::<usize>().ok()) {
+                    if i < self.settings.basket.len() {
+                        self.settings.basket.remove(i);
+                        self.save_settings();
+                    }
+                }
+            }
+            _ if id.starts_with("basket_reveal:") => {
+                if let Some(item) = id.strip_prefix("basket_reveal:").and_then(|v| v.parse::<usize>().ok()).and_then(|i| self.settings.basket.get(i)) {
+                    fs_ops::reveal(&item.path);
+                }
+            }
+            "command_palette" => self.open_command_palette(),
+            _ if id.starts_with("workspace_restore:") => {
+                if let Some(i) = id.strip_prefix("workspace_restore:").and_then(|v| v.parse::<usize>().ok()) {
+                    self.restore_workspace(i);
+                }
+            }
+            _ if id.starts_with("settings_page:") => {
+                if let Some(i) = id.strip_prefix("settings_page:").and_then(|v| v.parse::<usize>().ok()) {
+                    self.settings_page = i;
+                    self.show_settings = true;
+                }
+            }
             "job_cancel" => self.cancel_job(),
             "tools" => self.tools_open = !self.tools_open,
             "toggle_sync" => self.toggle_sync_nav(),
@@ -1969,6 +2204,7 @@ impl App {
                         self.extract_archives(dest, true, archives, Some(chosen));
                     } else if !self.transfer_with(srcs, dest, moving, Some(chosen)) {
                         self.pending_cut = None;
+                        self.pending_basket_clear = None;
                     }
                 }
             }
@@ -1977,6 +2213,7 @@ impl App {
                 self.pending_archive_copy = None;
                 self.pending_flat_extract = None;
                 self.pending_cut = None;
+                self.pending_basket_clear = None;
                 self.status = tx("취소했습니다").into();
             }
             "copy" | "cut" => {
@@ -2499,7 +2736,7 @@ impl App {
                     self.last_pattern = text;
                 }
             }
-            InputMode::None | InputMode::SettingsFind => {}
+            InputMode::None | InputMode::SettingsFind | InputMode::CommandPalette => {}
         }
         self.cancel_input();
         cx.notify();
@@ -2538,6 +2775,7 @@ impl App {
                 self.panels[self.active].set_filter(&text, &sort);
             }
             InputMode::Path => self.update_suggest(),
+            InputMode::CommandPalette => self.palette_sel = 0,
             _ => {}
         }
     }
@@ -2729,8 +2967,19 @@ impl App {
                     self.cancel_input();
                     self.set_filter(self.active, String::new());
                 }
+                "down" if self.input_mode == InputMode::CommandPalette => {
+                    let n = self.palette_commands().len();
+                    if n > 0 { self.palette_sel = (self.palette_sel + 1) % n; }
+                }
+                "up" if self.input_mode == InputMode::CommandPalette => {
+                    let n = self.palette_commands().len();
+                    if n > 0 { self.palette_sel = (self.palette_sel + n - 1) % n; }
+                }
+                "enter" if self.input_mode == InputMode::CommandPalette => self.run_palette_selection(cx),
+                "escape" if self.input_mode == InputMode::CommandPalette => self.cancel_input(),
                 // 설정 찾기는 글자를 칠 때마다 바로 걸러 보이므로 Enter가 할 일이 없다.
                 "enter" if self.input_mode == InputMode::SettingsFind => {}
+                "b" if mods.control && self.search_open => self.basket_add_selected(),
                 "enter" if self.search_open => self.run_search(cx),
                 // Tab은 검색 범위를 이 폴더 ↔ 전체로 바꾼다.
                 "tab" if self.search_open => {
@@ -3006,6 +3255,9 @@ impl App {
                 self.zoom_preview(-1);
             }
             ZoomReset => self.reset_preview_view(),
+            CommandPalette => self.open_command_palette(),
+            BasketAdd => self.basket_add_selected(),
+            BasketOpen => self.basket_open = !self.basket_open,
         }
     }
 
@@ -3293,6 +3545,9 @@ impl App {
             "move_other" => MoveOther,
             "edit" => Edit,
             "next_tab" => NextTab,
+            "command_palette" => CommandPalette,
+            "basket_add" => BasketAdd,
+            "basket_open" => BasketOpen,
             "prev_tab" => PrevTab,
             "reopen_tab" => ReopenTab,
             "path_input" => PathInput,
@@ -3579,7 +3834,7 @@ impl App {
         let t = self.theme.clone();
         range
             .filter_map(|i| {
-                let hit = self.search_hits.get(i)?;
+                let hit = self.search_hits.get(i)?.clone();
                 let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let folder = if hit.snippet.is_empty() {
                     hit.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
@@ -3587,6 +3842,11 @@ impl App {
                     hit.snippet.clone()
                 };
                 let selected = self.search_sel == Some(i);
+                let video = if !hit.is_dir && media_preview::kind_of(&hit.path) == Some(media_preview::MediaKind::Video) {
+                    self.video_thumb(&hit.path.clone(), hit.secs, hit.size, cx)
+                } else {
+                    None
+                };
                 let sub = if selected { t.selected_text } else { t.muted };
                 let size = if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) };
                 let date = fmt_date(hit.secs);
@@ -3614,7 +3874,30 @@ impl App {
                                 cx.notify();
                             }),
                         )
-                        .child(div().flex_none().w(px(18.)).child(ui_panel::icon(winicons::Kind::of_path(&hit.path, hit.is_dir), 16.)))
+                        .child(match video {
+                            Some((path, duration)) => div()
+                                .relative()
+                                .flex_none()
+                                .w(px(58.))
+                                .h(px(36.))
+                                .overflow_hidden()
+                                .rounded(px(5.))
+                                .child(img(path).w(px(58.)).h(px(36.)))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(2.))
+                                        .bottom(px(2.))
+                                        .px_1()
+                                        .rounded(px(3.))
+                                        .bg(rgba(0x000000bb))
+                                        .text_color(rgb(0xffffff))
+                                        .text_size(px(10.5))
+                                        .child(media_preview::format_time(duration)),
+                                )
+                                .into_any_element(),
+                            None => div().flex_none().w(px(18.)).child(ui_panel::icon(winicons::Kind::of_path(&hit.path, hit.is_dir), 16.)).into_any_element(),
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -3839,6 +4122,10 @@ impl App {
                             cx.notify();
                         })))
                     })
+                    .child(action("search_basket", "바구니에 담기 (Ctrl+B)").on_click(cx.listener(|this, _, _, cx| {
+                        this.basket_add_selected();
+                        cx.notify();
+                    })))
                     .child(action("search_big", "큰 창으로 열기").on_click(cx.listener(|this, _, _, cx| {
                         this.open_search_window(cx);
                         this.close_search();
@@ -4262,6 +4549,10 @@ fn main() {
                         recent_seen: None,
                         last_pattern: "*.*".into(),
                         suggest: Suggest::default(),
+                        basket_open: false,
+                        basket_missing: None,
+                        pending_basket_clear: None,
+                        palette_sel: 0,
                     };
                     app.apply_theme();
                     let n = app.settings.panel_count;

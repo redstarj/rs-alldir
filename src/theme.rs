@@ -261,6 +261,9 @@ pub const MENUS: &[MenuDef] = &[
         title: "도구",
         items: &[
             ("검색", "submenu_search"),
+            ("명령 팔레트 (Ctrl+K)", "command_palette"),
+            ("담기 바구니에 담기 (Ctrl+B)", "basket_add"),
+            ("담기 바구니 열기 (Ctrl+Shift+B)", "basket_open"),
             ("", ""),
             ("중복 파일 찾기", "find_duplicates"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
@@ -405,6 +408,8 @@ pub const CONTEXT_ITEMS: &[(&str, &str)] = &[
     ("이름 폴더에 압축 풀기", "zip_extract_folder"),
     ("폴더를 골라 압축 풀기…", "zip_extract_pick"),
     ("선택한 파일을 기존 zip에 넣기…", "zip_add"),
+    ("담기 바구니에 담기 (Ctrl+B)", "basket_add"),
+    ("담기 바구니 열기 (Ctrl+Shift+B)", "basket_open"),
     ("즐겨찾기에 추가", "fav_add"),
     ("탐색기에서 위치 열기", "reveal"),
     ("경로 복사", "copy_path"),

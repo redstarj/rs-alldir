@@ -208,6 +208,12 @@ impl App {
                 }
                 // 잘라내기 붙여넣기는 성공한 뒤에만 클립보드에서 지운다.
                 // 그 사이 다른 것을 복사했으면 그건 건드리지 않는다.
+                if let Some(paths) = self.pending_basket_clear.take() {
+                    if done.ok {
+                        self.settings.basket.retain(|item| !paths.contains(&item.path));
+                        self.save_settings();
+                    }
+                }
                 if let Some(paths) = self.pending_cut.take() {
                     if done.ok {
                         if self.clipboard == paths {

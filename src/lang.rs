@@ -374,6 +374,9 @@ const TABLE: &[Row] = &[
     ("key.zoom_in", "미리보기 확대", "Zoom preview in", "プレビュー拡大", "放大预览"),
     ("key.zoom_out", "미리보기 축소", "Zoom preview out", "プレビュー縮小", "缩小预览"),
     ("key.zoom_reset", "미리보기 원래 크기", "Preview actual size", "プレビュー実寸", "预览原始大小"),
+    ("key.command_palette", "명령 팔레트", "Command palette", "コマンドパレット", "命令面板"),
+    ("key.basket_add", "담기 바구니에 담기", "Add to basket", "バスケットに追加", "加入收集篮"),
+    ("key.basket_open", "담기 바구니 열기", "Open basket", "バスケットを開く", "打开收集篮"),
     // 일괄 이름 변경
     ("batch.find", "찾기", "Find", "検索", "查找"),
     ("batch.replace", "바꾸기", "Replace", "置き換える", "替换"),

@@ -2,6 +2,20 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.53 (2026-12-28)
+
+### English
+
+- Added: A basket for collecting files from different folders, panels, and search results. Press Ctrl+B to add the selection and Ctrl+Shift+B or the status-line basket button to open it. It shows the item count and total size, survives restart, removes duplicates, warns about missing files before a batch action, and can copy/move to the other panel or current folder, archive, or send everything to the Recycle Bin using the existing conflict policy. No left sidebar is added.
+- Added: A command palette on Ctrl+K. Search existing menu, tool, settings, favorite, recent-folder, workspace, and user commands by Korean name, English name, or Korean initials; use ↑↓ and Enter to run, Esc to close. Recent commands are kept at the top.
+- Added: Video thumbnails with duration badges in grid view, the in-app search overlay, and the separate search window. Only visible items are processed, at most two at a time, using one muted Media Foundation frame. Network paths are skipped and failures fall back to the normal icon.
+
+### 한국어
+
+- 추가: 여러 폴더·패널·검색 결과에서 파일을 모아 두는 담기 바구니를 넣었습니다. Ctrl+B로 선택 파일을 담고 Ctrl+Shift+B나 상태줄 바구니 버튼으로 엽니다. 개수와 총 크기를 보여 주고 재시작 뒤에도 남으며, 중복은 한 번만 담고, 일괄 실행 전에 사라진 파일을 알려 줍니다. 반대 패널/현재 폴더 복사·이동, 압축, 휴지통 이동은 기존 충돌 정책을 그대로 씁니다. 왼쪽 사이드바는 넣지 않았습니다.
+- 추가: Ctrl+K 명령 팔레트를 넣었습니다. 기존 메뉴·도구·설정·즐겨찾기·최근 폴더·작업공간·사용자 명령을 한국어 이름, 영어 이름, 초성으로 찾고 ↑↓와 Enter로 실행하며 Esc로 닫습니다. 최근 실행 명령은 위에 남습니다.
+- 추가: 격자 보기, 앱 안 검색 오버레이, 따로 뜨는 검색 창에 영상 대표 장면과 재생시간 배지를 보여 줍니다. 보이는 항목만 한 번에 두 개까지 음소거 Media Foundation 한 장으로 처리하고, 네트워크 경로는 건너뛰며 실패하면 기존 아이콘으로 돌아갑니다.
+
 ## 0.21.52 (2026-12-28)
 
 ### English

@@ -1296,6 +1296,35 @@ impl App {
         None
     }
 
+    pub(crate) fn video_thumb(
+        &mut self,
+        path: &PathBuf,
+        modified: u64,
+        size: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, f64)> {
+        if netjobs::is_remote(path) {
+            return None;
+        }
+        let key = thumbs::ThumbKey::new(path, modified, size, thumbs::THUMB_SIZE);
+        if let Some(ready) = self.thumbs.cached_video(&key) {
+            return Some(ready);
+        }
+        if self.thumbs.begin_video(&key) {
+            cx.spawn(async move |this, cx| {
+                let work = key.clone();
+                let made = cx.background_executor().spawn(async move { thumbs::decode_video_thumb(&work) }).await;
+                let _ = this.update(cx, |this: &mut App, cx| {
+                    let evicted = this.thumbs.finish_video(key, made);
+                    this.retired_images.extend(evicted);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        None
+    }
+
     /// 격자 보기의 행들. 한 행에 `grid_cols`개의 칸이 들어간다.
     pub(crate) fn grid_rows(&mut self, idx: usize, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let cols = self.panels[idx].grid_cols.max(1);
@@ -1373,15 +1402,20 @@ impl App {
             }
             let i = item - offset;
             let Some(entry) = self.panels[idx].entries.get(i).cloned() else { continue };
-            let thumb = if grid && self.panels[idx].archive_inner().is_none() {
+            let (thumb, video_duration) = if grid && self.panels[idx].archive_inner().is_none() {
                 let path = self.panels[idx].path().join(&entry.name);
                 if thumbs::is_image(&path) {
-                    self.thumb_path(&path, entry.modified, entry.size, thumbs::THUMB_SIZE, cx)
+                    (self.thumb_path(&path, entry.modified, entry.size, thumbs::THUMB_SIZE, cx), None)
+                } else if media_preview::kind_of(&path) == Some(media_preview::MediaKind::Video) {
+                    match self.video_thumb(&path, entry.modified, entry.size, cx) {
+                        Some((path, duration)) => (Some(path), Some(duration)),
+                        None => (None, None),
+                    }
                 } else {
-                    None
+                    (None, None)
                 }
             } else {
-                None
+                (None, None)
             };
             let full = self.panels[idx].path().join(&entry.name);
             // 폴더 크기 계산은 self를 바꾸므로 패널 빌림 전에 한다.
@@ -1661,13 +1695,30 @@ impl App {
                 .when_some(thumb, |d, tp| {
                     d.child(
                         div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_shrink_0()
                             .w(px(thumb_w))
                             .h(px(thumb_h))
+                            .overflow_hidden()
+                            .rounded(px(6.))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.on_name_text = true))
-                            .child(img(tp).w(px(thumb_w)).h(px(thumb_h))),
+                            .child(img(tp).w(px(thumb_w)).h(px(thumb_h)))
+                            .when_some(video_duration, |d, duration| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(3.))
+                                        .bottom(px(3.))
+                                        .px_1()
+                                        .rounded(px(4.))
+                                        .bg(gpui::rgba(0x000000bb))
+                                        .text_color(gpui::rgb(0xffffff))
+                                        .text_size(px(11.))
+                                        .child(media_preview::format_time(duration)),
+                                )
+                            }),
                     )
                 })
                 .when(!has_thumb, |d| {

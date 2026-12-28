@@ -127,6 +127,10 @@ pub struct Settings {
     pub welcome_seen: bool,
     /// 우클릭 메뉴 사용자 명령(스크립트 자동화). 이름과 명령 글 쌍.
     pub user_commands: Vec<crate::user_commands::UserCommand>,
+    /// 담기 바구니. 재시작 뒤에도 남고, 실행 전에 사라진 항목을 확인한다.
+    pub basket: Vec<crate::basket::BasketItem>,
+    /// 명령 팔레트 최근 실행 동작 id. 최대 12개.
+    pub recent_commands: Vec<String>,
 }
 
 impl Settings {
@@ -235,6 +239,8 @@ impl Default for Settings {
             workspaces: Vec::new(),
             welcome_seen: false,
             user_commands: Vec::new(),
+            basket: Vec::new(),
+            recent_commands: Vec::new(),
         }
     }
 }
@@ -607,6 +613,12 @@ impl Settings {
         for command in &self.user_commands {
             line("user_command", &command.encode());
         }
+        for item in &self.basket {
+            line("basket", &item.encode());
+        }
+        for id in &self.recent_commands {
+            line("recent_command", id);
+        }
         for (action, key) in &self.shortcuts {
             // 명령 이름과 단축키는 탭으로 나눈다 (둘 다 '='를 품을 수 있다).
             line("shortcut", &format!("{}\t{}", one_line(action), one_line(key)));
@@ -631,6 +643,8 @@ impl Settings {
         let mut seen_shortcuts = false;
         let mut seen_folder_views = false;
         let mut seen_user_commands = false;
+        let mut seen_basket = false;
+        let mut seen_recent_commands = false;
         for raw in text.lines() {
             let line = raw.trim_start();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -739,6 +753,28 @@ impl Settings {
                         if let Some(command) = crate::user_commands::UserCommand::decode(value) {
                             s.user_commands.push(command);
                         }
+                    }
+                    continue;
+                }
+                "basket" => {
+                    if !seen_basket {
+                        s.basket.clear();
+                        seen_basket = true;
+                    }
+                    if s.basket.len() < 2000 {
+                        if let Some(item) = crate::basket::BasketItem::decode(value) {
+                            crate::basket::add_items(&mut s.basket, [item]);
+                        }
+                    }
+                    continue;
+                }
+                "recent_command" => {
+                    if !seen_recent_commands {
+                        s.recent_commands.clear();
+                        seen_recent_commands = true;
+                    }
+                    if s.recent_commands.len() < 12 && !value.trim().is_empty() {
+                        s.recent_commands.push(value.trim().to_string());
                     }
                     continue;
                 }
@@ -970,6 +1006,8 @@ mod tests {
             ext_colors: vec!["jpg,png=#e5c07b".into()],
             welcome_seen: true,
             user_commands: vec![crate::user_commands::UserCommand::new("사진 줄이기", "magick {files} -resize 50%").unwrap()],
+            basket: vec![crate::basket::BasketItem::new(PathBuf::from(r"C:\영상\a.mp4"), 123, false)],
+            recent_commands: vec!["find_duplicates".into(), "basket_open".into()],
             workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
                 name: "작업".into(),
                 panels: vec![(0, vec![PathBuf::from(r"C:\a")])],
