@@ -17,6 +17,7 @@ mod fs_ops;
 mod mft;
 mod ntfs;
 mod media_preview;
+mod media_ui;
 mod preview;
 mod search;
 mod content_index;
@@ -619,14 +620,11 @@ struct App {
     preview_scroll: gpui::ScrollHandle,
     /// 미리보기 끌기 중: (누른 자리, 그때의 스크롤 위치).
     preview_drag: Option<(Point<Pixels>, Point<Pixels>)>,
-    /// 메인 미리보기 패널에서만 사는 재생 세션. 파일이 바뀌면 버려져 즉시 멈춘다.
-    media_session: Option<media_preview::MediaSession>,
-    media_focused: bool,
-    media_subtitles_on: bool,
-    media_ticker: u64,
-    media_panel: usize,
-    media_seek_handle: gpui::ScrollHandle,
-    media_volume_handle: gpui::ScrollHandle,
+    /// 메인 미리보기와 검색 오버레이의 재생 상태. 파일이 바뀌면 세션을 버려 즉시 멈춘다.
+    media_player: media_ui::MediaPlayer,
+    search_media_player: media_ui::MediaPlayer,
+    /// 검색어를 고치는 동안 옛 결과의 재생을 다시 시작하지 않는다.
+    search_media_suppressed: bool,
     input_mode: InputMode,
     input: input::TextInput,
     /// 입력을 시작할 때 고른 대상. 도중에 선택이 바뀌어도 이것만 바꾼다.
@@ -1355,6 +1353,8 @@ impl App {
     /// 검색 창을 연다. 빠른 검색 칸에 적어 둔 말이 있으면 그대로 넘겨 준다.
     /// 가운데 검색 오버레이를 연다. `all`이면 범위가 전체(색인), 아니면 지금 탭의 폴더.
     fn open_search(&mut self, all: bool) {
+        self.search_media_suppressed = true;
+        self.search_media_player.shutdown();
         self.search_open = true;
         self.search_all = all;
         self.open_menu = None;
@@ -1424,6 +1424,8 @@ impl App {
     }
 
     fn close_search(&mut self) {
+        self.search_media_suppressed = true;
+        self.search_media_player.shutdown();
         self.cancel_search_work();
         self.search_ticket += 1;
         self.search_busy = false;
@@ -1466,6 +1468,8 @@ impl App {
     /// 찾는다: 색인이 수십만 개라 화면 스레드에서 훑으면 글자를 칠 때마다 멈췄다.
     /// 입력은 120ms 기다렸다가 시작하고, 그 사이 새 입력이 오면 옛것은 버린다.
     fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.search_media_suppressed = true;
+        self.search_media_player.shutdown();
         let text = self.input.text.trim().to_string();
         self.search_query = text.clone();
         self.search_rx = None;
@@ -1586,6 +1590,8 @@ impl App {
     }
 
     fn select_hit(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.search_media_suppressed = false;
+        self.search_media_player.shutdown();
         self.search_sel = Some(i);
         self.hit_ticket += 1;
         self.clear_hit_preview();
@@ -1638,6 +1644,20 @@ impl App {
         self.search_hits.clear();
         self.search_sel = None;
         self.clear_hit_preview();
+    }
+
+    /// 메인·검색 미리보기가 공유하는 재생 설정을 저장한다.
+    pub(crate) fn apply_media_change(&mut self, change: media_ui::MediaChange) {
+        match change {
+            media_ui::MediaChange::Volume(value) => {
+                self.settings.media_volume = value.min(100);
+                self.settings.media_muted = false;
+            }
+            media_ui::MediaChange::Muted(muted) => self.settings.media_muted = muted,
+            media_ui::MediaChange::Subtitles(on) => self.settings.media_subtitles = on,
+            media_ui::MediaChange::Focused => return,
+        }
+        self.save_settings();
     }
 
     fn open_search_window(&mut self, cx: &mut Context<Self>) {
@@ -2664,6 +2684,24 @@ impl App {
             return;
         }
 
+        // 검색 미리보기를 누른 뒤에는 Space·←/→가 재생 조작이다.
+        // 검색 칸을 다시 누르면 초점이 풀려 Space가 글자 입력으로 돌아간다.
+        if self.search_open
+            && self.search_media_player.focused
+            && !mods.control
+            && !mods.alt
+            && !mods.shift
+            && matches!(key, "space" | "left" | "right")
+        {
+            match key {
+                "space" => self.search_media_player.toggle(),
+                "left" => self.search_media_player.seek_by(-5.0),
+                _ => self.search_media_player.seek_by(5.0),
+            }
+            cx.notify();
+            return;
+        }
+
         if self.input_mode != InputMode::None {
             // 글자는 IME·WM_CHAR 경로(EntityInputHandler)로만 들어온다. 여기서 또 넣으면 두 번 들어간다.
             let suggesting = self.input_mode == InputMode::Path && !self.suggest.items.is_empty();
@@ -2825,15 +2863,15 @@ impl App {
             }
         }
         if key == "space" && !mods.alt && !mods.shift && !self.search_open && !self.tools_open {
-            if let Some(session) = &self.media_session {
-                session.toggle();
+            if self.media_player.has_session() {
+                self.media_player.toggle();
                 cx.notify();
                 return;
             }
         }
-        if self.media_focused && !mods.alt && !mods.shift && matches!(key, "left" | "right") {
-            if let Some(session) = &self.media_session {
-                session.seek_by(if key == "left" { -5.0 } else { 5.0 });
+        if self.media_player.focused && !mods.alt && !mods.shift && matches!(key, "left" | "right") {
+            if self.media_player.has_session() {
+                self.media_player.seek_by(if key == "left" { -5.0 } else { 5.0 });
                 cx.notify();
                 return;
             }
@@ -3594,7 +3632,7 @@ impl App {
             .collect()
     }
 
-    fn search_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn search_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.search_open {
             return None;
         }
@@ -3719,20 +3757,38 @@ impl App {
             format!("{}{}", tf!("{}개", self.search_hits.len()), search::capped_note(self.search_progress.as_deref()))
         };
 
-        let sel_hit = self.search_sel.and_then(|i| self.search_hits.get(i));
+        let sel_hit = self.search_sel.and_then(|i| self.search_hits.get(i)).cloned();
         let pane: AnyElement = {
-            let body: AnyElement = match (sel_hit, &self.hit_preview) {
-                (None, _) => div().text_color(t.muted).child(tx("결과를 고르면 여기에 미리보기가 보입니다")).into_any_element(),
-                (Some(h), None) if h.is_dir => div().text_color(t.muted).child(tx("폴더입니다")).into_any_element(),
-                (Some(_), None) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
-                (_, Some((_, preview::Preview::Image(path)))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
-                (_, Some((_, preview::Preview::Pdf(png, _, _)))) => img(png.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
-                (_, Some((_, preview::Preview::Doc(blocks)))) => doc_element(blocks, &t, "hitpreviewdoc"),
-                (_, Some((_, preview::Preview::Media(_, _)))) => div().text_color(t.muted).child(tx("영상·음성은 메인 미리보기에서 재생할 수 있습니다")).into_any_element(),
-                (_, Some((_, preview::Preview::Text(text)))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
-                (_, Some((_, preview::Preview::None(msg)))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
+            let media_settings = media_ui::MediaSettings::from(&self.settings);
+            let body: AnyElement = if sel_hit
+                .as_ref()
+                .is_some_and(|hit| !hit.is_dir && media_preview::kind_of(&hit.path).is_some())
+            {
+                media_ui::element(
+                    &mut self.search_media_player,
+                    &t,
+                    media_settings,
+                    "search-media",
+                    326.,
+                    window,
+                    cx,
+                    |this: &mut App| &mut this.search_media_player,
+                    |this: &mut App, change, _, _| this.apply_media_change(change),
+                )
+            } else {
+                match (sel_hit.as_ref(), &self.hit_preview) {
+                    (None, _) => div().text_color(t.muted).child(tx("결과를 고르면 여기에 미리보기가 보입니다")).into_any_element(),
+                    (Some(h), None) if h.is_dir => div().text_color(t.muted).child(tx("폴더입니다")).into_any_element(),
+                    (Some(_), None) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+                    (_, Some((_, preview::Preview::Image(path)))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
+                    (_, Some((_, preview::Preview::Pdf(png, _, _)))) => img(png.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
+                    (_, Some((_, preview::Preview::Doc(blocks)))) => doc_element(blocks, &t, "hitpreviewdoc"),
+                    (_, Some((_, preview::Preview::Media(_, _)))) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+                    (_, Some((_, preview::Preview::Text(text)))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
+                    (_, Some((_, preview::Preview::None(msg)))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
+                }
             };
-            let info = sel_hit.map(|h| {
+            let info = sel_hit.as_ref().map(|h| {
                 let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 div().flex_none().pb_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name)
             });
@@ -4119,13 +4175,9 @@ fn main() {
                         preview_flip: false,
                         preview_scroll: gpui::ScrollHandle::new(),
                         preview_drag: None,
-                        media_session: None,
-                        media_focused: false,
-                        media_subtitles_on: true,
-                        media_ticker: 0,
-                        media_panel: usize::MAX,
-                        media_seek_handle: gpui::ScrollHandle::new(),
-                        media_volume_handle: gpui::ScrollHandle::new(),
+                        media_player: media_ui::MediaPlayer::new(),
+                        search_media_player: media_ui::MediaPlayer::new(),
+                        search_media_suppressed: false,
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
                         input_targets: vec![],
@@ -4241,7 +4293,8 @@ fn main() {
                     app.weak = Some(cx.weak_entity());
                     // 끝낼 때 아직 안 쓴 색인 변화를 적는다.
                     cx.on_app_quit(|app: &mut App, _| {
-                        app.media_session = None;
+                        app.media_player.shutdown();
+                        app.search_media_player.shutdown();
                         app.indexing.flush();
                         async {}
                     })

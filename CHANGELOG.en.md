@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.52 (2026-12-28)
+
+- Fixed: Video and audio now play in search previews too, both in the in-app search overlay and the separate search window. The same play/pause, seek, ±10 seconds, volume, mute, and same-name SRT/VTT subtitle controls are available inside the preview area, so a found file can be checked without opening another program. Starting playback in one preview pauses the other, and changing the query or selection stops the previous sound.
+
 ## 0.21.51 (2026-12-28)
 
 - Fixed: After choosing overwrite in R.S AllDir, Windows no longer shows its own replace/skip dialog again for copy, move, or archive extraction. The Windows progress window, administrator elevation prompt, and permanent-delete warning when the Recycle Bin cannot be used remain.

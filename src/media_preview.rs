@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
 pub const AUDIO_EXTS: &[&str] = &["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma"];
@@ -65,8 +66,10 @@ pub struct Cue {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug)]
 enum Command {
     Toggle,
+    Pause,
     Seek(f64),
     SeekBy(f64),
     Volume(f32),
@@ -81,8 +84,43 @@ struct Shared {
     frame: Mutex<Option<Frame>>,
 }
 
+/// 재생 중인 세션은 앱 전체에서 하나만 둔다. 메인·검색 오버레이·검색 창이
+/// 각자 세션을 가져도, 한쪽이 재생을 시작하면 다른 쪽은 일시정지한다.
+#[derive(Default)]
+struct PlaybackArbiter {
+    active: Option<(u64, Sender<Command>)>,
+}
+
+impl PlaybackArbiter {
+    /// `id`가 재생을 맡는다. 멈춰야 할 이전 세션의 명령 통로를 돌려준다.
+    fn claim(&mut self, id: u64, tx: Sender<Command>) -> Option<Sender<Command>> {
+        match self.active.replace((id, tx)) {
+            Some((old_id, old_tx)) if old_id != id => Some(old_tx),
+            _ => None,
+        }
+    }
+
+    fn release(&mut self, id: u64) {
+        if self.active.as_ref().is_some_and(|(active, _)| *active == id) {
+            self.active = None;
+        }
+    }
+}
+
+fn arbiter() -> &'static Mutex<PlaybackArbiter> {
+    static ARBITER: OnceLock<Mutex<PlaybackArbiter>> = OnceLock::new();
+    ARBITER.get_or_init(|| Mutex::new(PlaybackArbiter::default()))
+}
+
+fn claim_playback(id: u64, tx: &Sender<Command>) {
+    let previous = arbiter().lock().ok().and_then(|mut a| a.claim(id, tx.clone()));
+    if let Some(previous) = previous {
+        let _ = previous.send(Command::Pause);
+    }
+}
+
 pub struct MediaSession {
-    pub path: PathBuf,
+    id: u64,
     pub kind: MediaKind,
     subtitles: Arc<Mutex<Vec<Cue>>>,
     pub frame: Option<Arc<gpui::RenderImage>>,
@@ -108,8 +146,13 @@ impl MediaSession {
         let worker_shared = shared.clone();
         let worker_path = path.clone();
         std::thread::spawn(move || run_worker(worker_path, autoplay, volume, muted, rx, worker_shared));
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if autoplay {
+            claim_playback(id, &tx);
+        }
         Self {
-            path,
+            id,
             kind,
             subtitles,
             frame: None,
@@ -136,8 +179,12 @@ impl MediaSession {
     }
 
     pub fn toggle(&self) {
+        if !self.snapshot().playing {
+            claim_playback(self.id, &self.tx);
+        }
         let _ = self.tx.send(Command::Toggle);
     }
+
 
     pub fn seek(&self, seconds: f64) {
         let _ = self.tx.send(Command::Seek(seconds));
@@ -167,6 +214,9 @@ impl MediaSession {
 
 impl Drop for MediaSession {
     fn drop(&mut self) {
+        if let Ok(mut a) = arbiter().lock() {
+            a.release(self.id);
+        }
         let _ = self.tx.send(Command::Stop);
     }
 }
@@ -454,6 +504,10 @@ mod win {
                             player.engine.Pause().map_err(failed)?;
                         }
                     }
+                }
+                Ok(Command::Pause) => {
+                    // SAFETY: 엔진은 이 스레드가 소유한다.
+                    unsafe { player.engine.Pause() }.map_err(failed)?;
                 }
                 Ok(Command::Seek(seconds)) => {
                     // SAFETY: 엔진은 이 스레드가 소유한다.
@@ -772,6 +826,24 @@ mod tests {
     fn subtitle_bytes_fall_back_to_euc_kr() {
         let (bytes, _, _) = encoding_rs::EUC_KR.encode("한글 자막");
         assert_eq!(decode_subtitle_bytes(&bytes), "한글 자막");
+    }
+
+    #[test]
+    fn playback_arbiter_pauses_only_the_previous_session() {
+        let mut arbiter = PlaybackArbiter::default();
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, _rx2) = std::sync::mpsc::channel();
+        assert!(arbiter.claim(1, tx1.clone()).is_none());
+        // 같은 세션이 다시 맡으면 자기 자신을 멈추지 않는다.
+        assert!(arbiter.claim(1, tx1).is_none());
+        let previous = arbiter.claim(2, tx2).expect("previous session");
+        previous.send(Command::Pause).unwrap();
+        assert!(matches!(rx1.recv().unwrap(), Command::Pause));
+        // 이미 밀려난 세션이 끝나도 지금 재생 중인 세션은 풀리지 않는다.
+        arbiter.release(1);
+        assert_eq!(arbiter.active.as_ref().map(|(id, _)| *id), Some(2));
+        arbiter.release(2);
+        assert!(arbiter.active.is_none());
     }
 
     #[test]

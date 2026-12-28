@@ -11,6 +11,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Root, Theme as ComponentTheme, ThemeMode};
 
 use crate::kinds::{self, Kind};
+use crate::media_ui::{self, MediaChange, MediaPlayer, MediaSettings};
 use crate::lang::tx;
 use crate::preview::{self, Preview};
 use crate::search::Found;
@@ -105,6 +106,10 @@ struct SearchView {
     scroll: UniformListScrollHandle,
     note: SharedString,
     show_preview: bool,
+    media_player: MediaPlayer,
+    media_settings: MediaSettings,
+    /// 검색어를 고치는 동안 옛 결과의 재생을 다시 시작하지 않는다.
+    media_suppressed: bool,
     preview: Slot,
     /// 늦게 끝난 옛 요청이 새 미리보기를 덮지 않게 하는 번호.
     preview_ticket: u64,
@@ -128,6 +133,8 @@ impl SearchView {
         input.update(cx, |state, cx| state.focus(window, cx));
         let changes = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.media_suppressed = true;
+                this.media_player.shutdown();
                 this.refresh_debounced(cx);
             }
         });
@@ -137,6 +144,9 @@ impl SearchView {
             .map(|c| c.to_ascii_uppercase())
             .filter(|c| !matches!(c, 'A' | 'B'))
             .collect();
+        let media_settings = app
+            .update(cx, |app, _| MediaSettings::from(&app.settings))
+            .unwrap_or_default();
         let mut view = SearchView {
             app,
             main_window,
@@ -155,6 +165,9 @@ impl SearchView {
             scroll: UniformListScrollHandle::new(),
             note: SharedString::default(),
             show_preview: true,
+            media_player: MediaPlayer::new(),
+            media_settings,
+            media_suppressed: false,
             preview: Slot::Empty,
             preview_ticket: 0,
             preview_page: 0,
@@ -184,6 +197,8 @@ impl SearchView {
     }
 
     fn refresh_after(&mut self, wait_ms: u64, cx: &mut Context<Self>) {
+        self.media_suppressed = true;
+        self.media_player.shutdown();
         self.search_ticket += 1;
         let ticket = self.search_ticket;
         let text = self.input.read(cx).value().to_string();
@@ -349,6 +364,11 @@ impl SearchView {
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.media_suppressed = false;
+        self.media_player.shutdown();
+        if let Ok(settings) = self.app.update(cx, |app, _| MediaSettings::from(&app.settings)) {
+            self.media_settings = settings;
+        }
         self.selected = Some(index.min(self.results.len().saturating_sub(1))).filter(|_| !self.results.is_empty());
         if let Some(i) = self.selected {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
@@ -472,26 +492,71 @@ impl SearchView {
         cx.notify();
     }
 
-    fn preview_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn apply_media_change(&mut self, change: MediaChange, window: &mut Window, cx: &mut Context<Self>) {
+        match change {
+            MediaChange::Volume(value) => {
+                self.media_settings.volume = value.min(100);
+                self.media_settings.muted = false;
+            }
+            MediaChange::Muted(muted) => self.media_settings.muted = muted,
+            MediaChange::Subtitles(on) => self.media_settings.subtitles = on,
+            MediaChange::Focused => {
+                // 검색 칸 초점을 풀어야 Space가 글자가 아니라 재생 조작이 된다.
+                window.blur(cx);
+                return;
+            }
+        }
+        let _ = self.app.update(cx, |app, _| app.apply_media_change(change));
+    }
+
+    fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme.clone();
         let hover = t.hover_bg;
-        let body: AnyElement = match &self.preview {
-            Slot::Empty => div().text_color(t.muted).child(tx("파일을 고르면 여기에 미리보기가 보입니다")).into_any_element(),
-            Slot::Loading => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
-            Slot::Ready(Preview::Image(path)) => {
-                let (w, h) = preview::display_size(path, 380., 560., self.preview_zoom);
-                let body = div().flex_none().w(px(w)).h(px(h)).child(img(path.clone()).size_full()).into_any_element();
-                self.preview_scroller("pv_img", body, cx)
+        let media_desired = if self.show_preview && !self.media_suppressed {
+            self.selected_found()
+                .filter(|found| !found.is_dir)
+                .and_then(|found| crate::media_preview::kind_of(&found.path).map(|kind| (found.path.clone(), kind)))
+        } else {
+            None
+        };
+        self.media_player.sync(
+            media_desired.clone(),
+            self.media_settings,
+            window,
+            cx,
+            |this: &mut SearchView| &mut this.media_player,
+        );
+        let body: AnyElement = if media_desired.is_some() {
+            media_ui::element(
+                &mut self.media_player,
+                &t,
+                self.media_settings,
+                "search-window-media",
+                376.,
+                window,
+                cx,
+                |this: &mut SearchView| &mut this.media_player,
+                |this: &mut SearchView, change, window, cx| this.apply_media_change(change, window, cx),
+            )
+        } else {
+            match &self.preview {
+                Slot::Empty => div().text_color(t.muted).child(tx("파일을 고르면 여기에 미리보기가 보입니다")).into_any_element(),
+                Slot::Loading => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+                Slot::Ready(Preview::Image(path)) => {
+                    let (w, h) = preview::display_size(path, 380., 560., self.preview_zoom);
+                    let body = div().flex_none().w(px(w)).h(px(h)).child(img(path.clone()).size_full()).into_any_element();
+                    self.preview_scroller("pv_img", body, cx)
+                }
+                Slot::Ready(Preview::Pdf(png, _, _)) => {
+                    let (w, h) = preview::display_size(png, 380., 560., self.preview_zoom);
+                    let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
+                    self.preview_scroller("pv_pdf", body, cx)
+                }
+                Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
+                Slot::Ready(Preview::Media(_, _)) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
+                Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
+                Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
             }
-            Slot::Ready(Preview::Pdf(png, _, _)) => {
-                let (w, h) = preview::display_size(png, 380., 560., self.preview_zoom);
-                let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
-                self.preview_scroller("pv_pdf", body, cx)
-            }
-            Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
-            Slot::Ready(Preview::Media(_, _)) => div().text_color(t.muted).child(tx("영상·음성은 메인 미리보기에서 재생할 수 있습니다")).into_any_element(),
-            Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
-            Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
         };
         let (pdf_page, pdf_total, zoomable, is_image) = match &self.preview {
             Slot::Ready(Preview::Pdf(_, page, total)) => (Some(*page), Some(*total), true, false),
@@ -559,6 +624,7 @@ impl SearchView {
 
     /// 파일은 연결 프로그램으로, 폴더는 메인 창에서 연다.
     fn open_selected(&mut self, cx: &mut Context<Self>) {
+        self.media_player.shutdown();
         let Some(found) = self.selected_found().cloned() else { return };
         if found.is_dir {
             self.show_in_main(found.path, cx);
@@ -570,6 +636,8 @@ impl SearchView {
 
     /// 메인 창의 지금 패널을 이 폴더(파일이면 그 파일이 든 폴더)로 옮기고 앞으로 가져온다.
     fn show_in_main(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.media_player.shutdown();
+        self.media_suppressed = true;
         let folder = if path.is_dir() { path } else { path.parent().map(PathBuf::from).unwrap_or(path) };
         let moved = self.app.update(cx, |app, cx| app.show_folder(folder, cx));
         if moved.is_err() {
@@ -686,7 +754,7 @@ impl SearchView {
 }
 
 impl Render for SearchView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.clone();
         let nothing_asked = self.results.is_empty() && self.input.read(cx).value().trim().is_empty() && self.kinds == 0;
 
@@ -752,7 +820,16 @@ impl Render for SearchView {
             .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.));
-        let preview_pane = if self.show_preview { Some(self.preview_pane(cx)) } else { None };
+        if !self.show_preview {
+            self.media_player.sync(
+                None,
+                self.media_settings,
+                window,
+                cx,
+                |this: &mut SearchView| &mut this.media_player,
+            );
+        }
+        let preview_pane = if self.show_preview { Some(self.preview_pane(window, cx)) } else { None };
         let preview_on = self.show_preview;
         let have = self.selected.is_some();
 
@@ -768,6 +845,23 @@ impl Render for SearchView {
             .text_color(t.text)
             .text_size(px(crate::settings::font_px()))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // 미리보기를 누른 뒤에는 Space·←/→가 재생 조작이다. 검색 칸을
+                // 다시 누르면 초점이 풀려 Space가 글자 입력으로 돌아간다.
+                if this.media_player.focused
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift
+                    && matches!(event.keystroke.key.as_str(), "space" | "left" | "right")
+                {
+                    match event.keystroke.key.as_str() {
+                        "space" => this.media_player.toggle(),
+                        "left" => this.media_player.seek_by(-5.0),
+                        _ => this.media_player.seek_by(5.0),
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.modifiers.control {
                     match event.keystroke.key.as_str() {
                         "=" | "+" | "equal" | "equals" | "plus" => this.zoom_preview(1),
@@ -853,6 +947,11 @@ impl Render for SearchView {
                     .child(
                         self.action_button("act_preview", "미리보기", true, cx, |this, cx| {
                             this.show_preview = !this.show_preview;
+                            if this.show_preview {
+                                this.media_suppressed = false;
+                            } else {
+                                this.media_player.shutdown();
+                            }
                             this.load_preview(cx);
                             cx.notify();
                         })

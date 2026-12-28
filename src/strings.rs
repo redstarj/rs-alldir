@@ -910,7 +910,6 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("필터를 풀었습니다", "Filter cleared", "フィルターを解除しました", "已清除筛选"),
     ("영상·음성 자동 재생", "Autoplay video/audio preview", "動画・音声プレビューを自動再生", "自动播放视频/音频预览"),
     ("기본 꺼짐. 미리보기에서 파일을 고르면 바로 재생합니다", "Off by default. Plays as soon as a file is selected in preview", "既定はオフ。プレビューでファイルを選ぶとすぐ再生します", "默认关闭。在预览中选中文件后立即播放"),
-    ("영상·음성은 메인 미리보기에서 재생할 수 있습니다", "Video and audio play in the main preview", "動画と音声はメインプレビューで再生できます", "视频和音频可在主预览中播放"),
     ("재생", "Play", "再生", "播放"),
     ("일시정지", "Pause", "一時停止", "暂停"),
     ("음소거", "Mute", "ミュート", "静音"),

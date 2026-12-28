@@ -94,6 +94,7 @@ pub struct Settings {
     /// 0~100.
     pub media_volume: u32,
     pub media_muted: bool,
+    pub media_subtitles: bool,
     /// 파일 이름 뒤의 확장명을 보일지.
     pub show_ext: bool,
     /// 한 번 눌러서 열지(끄면 두 번).
@@ -217,6 +218,7 @@ impl Default for Settings {
             media_autoplay: false,
             media_volume: 70,
             media_muted: false,
+            media_subtitles: true,
             show_ext: true,
             single_click: false,
             show_parent_row: true,
@@ -555,6 +557,7 @@ impl Settings {
         line("media_autoplay", bool_text(self.media_autoplay));
         line("media_volume", &self.media_volume.min(100).to_string());
         line("media_muted", bool_text(self.media_muted));
+        line("media_subtitles", bool_text(self.media_subtitles));
         line("show_ext", bool_text(self.show_ext));
         line("single_click", bool_text(self.single_click));
         line("show_parent_row", bool_text(self.show_parent_row));
@@ -810,6 +813,7 @@ impl Settings {
                     }
                 }
                 "media_muted" => set_bool(&mut s.media_muted, value),
+                "media_subtitles" => set_bool(&mut s.media_subtitles, value),
                 "show_ext" => set_bool(&mut s.show_ext, value),
                 "single_click" => set_bool(&mut s.single_click, value),
                 "show_parent_row" => set_bool(&mut s.show_parent_row, value),
@@ -950,6 +954,7 @@ mod tests {
             media_autoplay: true,
             media_volume: 35,
             media_muted: true,
+            media_subtitles: false,
             show_ext: false,
             single_click: true,
             show_parent_row: false,

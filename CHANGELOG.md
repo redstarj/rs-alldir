@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.52 (2026-12-28)
+
+### English
+
+- Fixed: Video and audio now play in search previews too, both in the in-app search overlay and the separate search window. The same play/pause, seek, ±10 seconds, volume, mute, and same-name SRT/VTT subtitle controls are available inside the preview area, so a found file can be checked without opening another program. Starting playback in one preview pauses the other, and changing the query or selection stops the previous sound.
+
+### 한국어
+
+- 고친 것: 검색 미리보기에서도 영상·음성이 재생됩니다. 앱 안 검색 오버레이와 따로 뜨는 검색 창 모두 미리보기 영역 안에서 재생/일시정지, 탐색, ±10초, 음량, 음소거, 같은 이름 SRT/VTT 자막을 쓸 수 있어 찾은 파일이 맞는지 다른 프로그램 없이 바로 확인할 수 있습니다. 한쪽에서 재생을 시작하면 다른 쪽은 일시정지하고, 검색어나 선택을 바꾸면 이전 소리가 멈춥니다.
+
 ## 0.21.51 (2026-12-28)
 
 ### English
