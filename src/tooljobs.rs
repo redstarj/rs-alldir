@@ -9,6 +9,7 @@ pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
     Duplicates(PathBuf, Vec<tools::DupGroup>, usize),
     Compared(PathBuf, PathBuf, tools::CompareReport),
+    Space(space::SpaceReport),
     Cancelled,
 }
 
@@ -42,7 +43,7 @@ impl App {
             self.dir_size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             self.dir_size_cancel = Default::default();
             self.dir_size_gen += 1;
-            self.dir_sizes.retain(|_, (size, _)| size.is_some());
+            self.dir_sizes.retain(|_, (size, _, _)| size.is_some());
         }
         self.save_settings();
         self.status = tx(if self.settings.folder_size { "폴더 크기 표시 켬" } else { "폴더 크기 표시 끔" }).into();
@@ -52,6 +53,9 @@ impl App {
     pub(crate) fn poll_tools(&mut self) -> bool {
         let mut changed = self.sync_tick();
         if self.poll_dir_sizes() {
+            changed = true;
+        }
+        if self.space_open && self.space_progress.is_some() {
             changed = true;
         }
         let Some(rx) = &self.tools_rx else { return changed };
@@ -112,11 +116,11 @@ impl App {
 
     fn poll_dir_sizes(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((gen, path, size)) = self.dir_size_rx.try_recv() {
+        while let Ok((gen, path, size, from_index)) = self.dir_size_rx.try_recv() {
             self.dir_size_running = self.dir_size_running.saturating_sub(1);
             if gen == self.dir_size_gen && self.settings.folder_size {
                 if let Some(size) = size {
-                    self.dir_sizes.insert(path, (Some(size), Instant::now()));
+                    self.dir_sizes.insert(path, (Some(size), Instant::now(), from_index));
                 } else {
                     self.dir_sizes.remove(&path);
                 }
@@ -128,8 +132,8 @@ impl App {
             let oldest = self
                 .dir_sizes
                 .iter()
-                .filter(|(_, (size, _))| size.is_some())
-                .min_by_key(|(_, (_, at))| *at)
+                .filter(|(_, (size, _, _))| size.is_some())
+                .min_by_key(|(_, (_, at, _))| *at)
                 .map(|(path, _)| path.clone());
             match oldest {
                 Some(path) => {
@@ -141,28 +145,74 @@ impl App {
         changed
     }
 
-    /// 크기 칸에 보일 폴더 크기 글. 모르면 계산을 시작하고 "…"를 돌려준다.
-    pub(crate) fn folder_size_text(&mut self, path: &PathBuf) -> String {
-        if let Some((size, at)) = self.dir_sizes.get(path) {
-            // 계산 중이면 오래 걸려도 중복으로 시작하지 않는다.
-            if size.is_none() || at.elapsed() < DIR_SIZE_TTL {
-                return size.map(fmt_size).unwrap_or_else(|| "…".into());
+    /// 보이는 폴더 크기를 한 번에 준비한다. 색인이 준비됐으면 색인 한 번 훑기로
+    /// 묶어 계산하고, 아니면 기존처럼 폴더별 백그라운드 계산으로 돌아간다.
+    pub(crate) fn ensure_folder_sizes(&mut self, paths: &[PathBuf]) {
+        if !self.settings.folder_size {
+            return;
+        }
+        let missing: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| match self.dir_sizes.get(*path) {
+                Some((size, at, _)) => size.is_some() && at.elapsed() >= DIR_SIZE_TTL,
+                None => true,
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let indexed: Vec<PathBuf> = missing.iter().filter(|path| self.indexing.ready_for_sizes(path)).cloned().collect();
+        if !indexed.is_empty() && self.dir_size_running < DIR_SIZE_JOBS {
+            self.dir_size_running += 1;
+            for path in &indexed {
+                self.dir_sizes.insert(path.clone(), (None, Instant::now(), true));
             }
+            let tx = self.dir_size_tx.clone();
+            let gen = self.dir_size_gen;
+            let shared = self.indexing.shared_index();
+            std::thread::spawn(move || {
+                let sizes = {
+                    let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                    index.folder_sizes(&indexed)
+                };
+                for path in indexed {
+                    let size = sizes.get(&path).copied();
+                    let _ = tx.send((gen, path, size, true));
+                }
+            });
         }
-        if self.dir_size_running >= DIR_SIZE_JOBS {
-            return "…".into();
+        for path in missing {
+            if self.dir_sizes.contains_key(&path) {
+                continue;
+            }
+            if self.dir_size_running >= DIR_SIZE_JOBS {
+                break;
+            }
+            self.dir_size_running += 1;
+            self.dir_sizes.insert(path.clone(), (None, Instant::now(), false));
+            let tx = self.dir_size_tx.clone();
+            let target = path;
+            let cancel = self.dir_size_cancel.clone();
+            let gen = self.dir_size_gen;
+            std::thread::spawn(move || {
+                let size = tools::dir_size_cancel(&target, &cancel);
+                let _ = tx.send((gen, target, size, false));
+            });
         }
-        self.dir_size_running += 1;
-        self.dir_sizes.insert(path.clone(), (None, Instant::now()));
-        let tx = self.dir_size_tx.clone();
-        let target = path.clone();
-        let cancel = self.dir_size_cancel.clone();
-        let gen = self.dir_size_gen;
-        std::thread::spawn(move || {
-            let size = tools::dir_size_cancel(&target, &cancel);
-            let _ = tx.send((gen, target, size));
-        });
-        "…".into()
+    }
+
+    /// 크기 칸 글과 색인 기준인지. 색인 값은 뒤에 작은 점을 붙여 구분한다.
+    pub(crate) fn folder_size_text(&self, path: &PathBuf) -> String {
+        match self.dir_sizes.get(path) {
+            Some((Some(size), _, true)) => format!("{} ·", fmt_size(*size)),
+            Some((Some(size), _, false)) => fmt_size(*size),
+            _ => "…".into(),
+        }
+    }
+
+    pub(crate) fn folder_size_from_index(&self, path: &PathBuf) -> bool {
+        self.dir_sizes.get(path).is_some_and(|(size, _, from_index)| size.is_some() && *from_index)
     }
 
     /// 도구 작업이 이미 돌고 있으면 true이고 까닭을 상태 줄에 적는다.
@@ -220,7 +270,7 @@ impl App {
                 name: e.name.clone(),
                 is_dir: e.is_dir,
                 size: if e.is_dir {
-                    self.dir_sizes.get(&panel.path().join(&e.name)).and_then(|(size, _)| *size)
+                    self.dir_sizes.get(&panel.path().join(&e.name)).and_then(|(size, _, _)| *size)
                 } else {
                     Some(e.size)
                 },
@@ -308,8 +358,15 @@ impl App {
     fn apply_tools(&mut self, done: Done) {
         match done {
             Done::Cancelled => {
+                self.space_progress = None;
                 self.status = tx("도구 작업을 취소했습니다").into();
                 self.tools_lines = vec![tx("취소했습니다").into()];
+            }
+            Done::Space(report) => {
+                self.space_progress = None;
+                self.status = tf!("공간 정리: {} · 파일 {}개", fmt_size(report.total), report.scanned);
+                self.space_report = Some(report);
+                self.space_open = true;
             }
             Done::Exported(path, Ok(())) => {
                 self.status = tf!("목록 내보내기 완료: {}", path.display());
@@ -481,6 +538,303 @@ impl App {
         }
     }
 
+
+    // ------------------------------------------------------------ 공간 정리
+
+    fn space_target(&self) -> Option<PathBuf> {
+        let panel = &self.panels[self.active];
+        if panel.archive_inner().is_some() || network::is_server_path(panel.path()) {
+            return None;
+        }
+        if panel.is_mypc() {
+            return panel.cursor.and_then(|i| panel.entries.get(i)).map(|e| PathBuf::from(&e.name)).filter(|p| p.is_dir());
+        }
+        if let Some(path) = panel.selected_paths().into_iter().find(|p| p.is_dir()) {
+            return Some(path);
+        }
+        Some(panel.path().clone())
+    }
+
+    pub(crate) fn open_space(&mut self, large_tab: bool) {
+        let Some(root) = self.space_target() else {
+            self.status = tx("이 위치에서는 공간 정리를 열 수 없습니다").into();
+            return;
+        };
+        self.tools_open = false;
+        self.start_space(root, large_tab);
+    }
+
+    pub(crate) fn start_space(&mut self, root: PathBuf, large_tab: bool) {
+        if self.tools_busy() {
+            return;
+        }
+        self.space_open = true;
+        self.space_large_tab = large_tab;
+        self.space_root = Some(root.clone());
+        self.space_report = None;
+        let progress = std::sync::Arc::new(space::SpaceProgress::default());
+        self.space_progress = Some(progress.clone());
+        let use_index = self.indexing.ready_for_sizes(&root);
+        let shared = self.indexing.shared_index();
+        let label = tx("공간 사용량 계산 중…").into();
+        self.start_tools(
+            move |cancel| {
+                if use_index {
+                    let report = {
+                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                        index.space_usage(&root)
+                    };
+                    if let Some(report) = report {
+                        progress.scanned.store(report.scanned, std::sync::atomic::Ordering::Relaxed);
+                        progress.bytes.store(report.total, std::sync::atomic::Ordering::Relaxed);
+                        return Done::Space(report);
+                    }
+                }
+                match space::scan(&root, cancel, &progress) {
+                    Some(report) => Done::Space(report),
+                    None => Done::Cancelled,
+                }
+            },
+            label,
+        );
+    }
+
+    pub(crate) fn space_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.space_open {
+            return None;
+        }
+        let t = self.theme.clone();
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) - 40.).clamp(560., 1040.);
+        let height = (f32::from(size.height) - 90.).clamp(380., 720.);
+        let root = self.space_report.as_ref().map(|r| r.root.display().to_string()).or_else(|| self.space_root.as_ref().map(|p| p.display().to_string())).unwrap_or_default();
+        let tab = |id: &'static str, label: &'static str, active: bool, cx: &mut Context<Self>| {
+            ui_panel::small_button(&t, id)
+                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .child(tx(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.action(id, cx);
+                    cx.notify();
+                }))
+        };
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(progress) = &self.space_progress {
+            let scanned = progress.scanned.load(std::sync::atomic::Ordering::Relaxed);
+            let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("공간 사용량 계산 중…")))
+                    .child(div().text_color(t.muted).child(tf!("파일 {}개 · {}", scanned, fmt_size(bytes))))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("취소할 수 있습니다. 삭제는 하지 않습니다")))
+                    .into_any_element(),
+            );
+        } else if let Some(report) = &self.space_report {
+            let source = if report.from_index {
+                tx("색인 기준")
+            } else if report.partial {
+                tx("일부 폴더를 읽지 못했습니다")
+            } else {
+                tx("지금 훑은 값")
+            };
+            body.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(fmt_size(report.total)))
+                    .child(div().text_color(t.muted).child(tf!("파일 {}개 · {}", report.scanned, source)))
+                    .into_any_element(),
+            );
+            if self.space_large_tab {
+                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("현재 폴더·드라이브 아래 큰 파일 상위 목록입니다. 이름 검색의 size: 조건과는 별도입니다")).into_any_element());
+                for (i, item) in report.large_files.iter().enumerate() {
+                    let reveal = format!("space_reveal:large:{i}");
+                    let basket = format!("space_basket:large:{i}");
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(t.border)
+                            .child(div().w(px(92.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.path.display().to_string()))
+                            .child(div().w(px(118.)).flex_none().text_color(t.muted).child(fmt_date(item.secs)))
+                            .child(ui_panel::small_button(&t, ("space-reveal-large", i)).child(tx("위치 열기")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&reveal, cx);
+                                cx.notify();
+                            })))
+                            .child(ui_panel::small_button(&t, ("space-basket-large", i)).child(tx("바구니에 담기")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&basket, cx);
+                                cx.notify();
+                            })))
+                            .into_any_element(),
+                    );
+                }
+                if report.large_files.is_empty() {
+                    body.push(div().text_color(t.muted).child(tx("큰 파일이 없습니다")).into_any_element());
+                }
+            } else {
+                // 네모 지도: 큰 항목부터 한 줄씩, 폭이 크기에 비례한다.
+                let max = report.items.first().map_or(1, |i| i.size).max(1);
+                let colors = [0x3a7bd5u32, 0x2f9e6e, 0xf2c14e, 0xe07a5f, 0x7c6bd9, 0x3aa6a0];
+                for (i, item) in report.items.iter().take(24).enumerate() {
+                    let ratio = (item.size as f32 / max as f32).clamp(0.03, 1.0);
+                    let open = format!("space_open:{i}");
+                    body.push(
+                        div()
+                            .id(("space-map", i))
+                            .relative()
+                            .h(px(34.))
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(t.border)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&open, cx);
+                                cx.notify();
+                            }))
+                            .child(div().absolute().left(px(0.)).top(px(0.)).h_full().w(relative(ratio)).bg(rgba((colors[i % colors.len()] << 8) | 0x66)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .h_full()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2()
+                                    .text_color(t.text)
+                                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(item.path.display().to_string()))
+                                    .child(div().flex_none().child(fmt_size(item.size))),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                body.push(div().pt_2().font_weight(FontWeight::BOLD).child(tx("큰 폴더·파일")).into_any_element());
+                for (i, item) in report.items.iter().enumerate() {
+                    let open = format!("space_open:{i}");
+                    let reveal = format!("space_reveal:item:{i}");
+                    let basket = format!("space_basket:item:{i}");
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(t.border)
+                            .child(div().w(px(92.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.path.display().to_string()))
+                            .child(ui_panel::small_button(&t, ("space-open", i)).child(tx("열기")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&open, cx);
+                                cx.notify();
+                            })))
+                            .child(ui_panel::small_button(&t, ("space-reveal", i)).child(tx("위치 열기")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&reveal, cx);
+                                cx.notify();
+                            })))
+                            .child(ui_panel::small_button(&t, ("space-basket", i)).child(tx("바구니에 담기")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&basket, cx);
+                                cx.notify();
+                            })))
+                            .into_any_element(),
+                    );
+                }
+                if report.items.is_empty() {
+                    body.push(div().text_color(t.muted).child(tx("표시할 항목이 없습니다")).into_any_element());
+                }
+            }
+        }
+
+        let panel = div()
+            .id("spacepanel")
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p_3()
+            .rounded(px(12.))
+            .bg(t.menu_bg)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(20.)).font_weight(FontWeight::BOLD).child(tf!("디스크 사용량 지도 · {root}"; root)))
+                    .child(tab("space_tab:map", "사용량 지도", !self.space_large_tab, cx))
+                    .child(tab("space_tab:large", "큰 파일 목록", self.space_large_tab, cx))
+                    .when(self.space_progress.is_some(), |d| {
+                        d.child(ui_panel::small_button(&t, "space_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
+                            this.action("space_cancel", cx);
+                            cx.notify();
+                        })))
+                    })
+                    .child(ui_panel::small_button(&t, "space_refresh").child(tx("새로고침")).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_refresh", cx);
+                        cx.notify();
+                    })))
+                    .child(ui_panel::small_button(&t, "space_close").child(tx("닫기")).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_close", cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .id("spacebody")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.space_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(body),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .justify_center()
+                .pt(px(46.))
+                .bg(rgba(0x00000070))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.space_open = false;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
     // ------------------------------------------------------------ 도구 창
 
     pub(crate) fn tools_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -586,6 +940,24 @@ impl App {
                         "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
                         ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
                             this.find_duplicates();
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                    card(
+                        "디스크 사용량 지도",
+                        "큰 폴더·큰 파일을 지도와 목록으로 봅니다. 삭제는 하지 않습니다",
+                        ui_panel::small_button(&t, "tools_space").child(tx("열기")).on_click(cx.listener(|this, _, _, cx| {
+                            this.action("space_map", cx);
+                            cx.notify();
+                        })).into_any_element(),
+                    )
+                    .into_any_element(),
+                    card(
+                        "큰 파일 목록",
+                        "현재 폴더·드라이브 아래 큰 파일을 모아 봅니다",
+                        ui_panel::small_button(&t, "tools_large").child(tx("열기")).on_click(cx.listener(|this, _, _, cx| {
+                            this.action("space_large", cx);
                             cx.notify();
                         })).into_any_element(),
                     )

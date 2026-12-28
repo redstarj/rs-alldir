@@ -592,6 +592,16 @@ impl Indexing {
         (self.rx.is_some() && !self.quiet) || self.starting.is_some()
     }
 
+    /// 폴더 크기를 색인으로 계산해도 되는지. 읽는 중이거나 제외한 곳이면
+    /// 덜 된 합계를 보여 주지 않고 일반 계산으로 돌아간다.
+    pub fn ready_for_sizes(&self, path: &Path) -> bool {
+        self.options.on
+            && self.starting.is_none()
+            && self.rx.is_none()
+            && !self.is_excluded(path)
+            && (path.starts_with(&self.home) || self.drives.iter().any(|drive| path.starts_with(drive)))
+    }
+
     /// 이름 조건에 종류와 드라이브 조건을 더해 찾는다. `kinds`는 `kinds::Kind::bit`를 모은 값(0이면 전부),
     /// `drives`는 드라이브 글자(대문자, 비면 전부). 이름 조건과 종류 조건이 모두 비면 아무것도 돌려주지 않는다.
     #[cfg(test)]

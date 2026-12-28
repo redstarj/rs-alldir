@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.54 (2026-12-28)
+
+- Added: Folder sizes now use the index when it is ready. Visible folders are totaled in one index pass without storing a sum for every folder, marked with a small dot and tooltip, and F5 recalculates them. When the index is unavailable, still scanning, or excludes the folder, the previous background calculation is used.
+- Added: A disk usage map for the selected drive or folder. Large top-level folders and files are shown as proportional bars and a list; clicking a bar opens that folder. The index is used when ready, otherwise a cancellable background scan shows progress. This view never deletes anything.
+- Added: A large-files list for the current folder or drive, separate from the `size:` search condition. It shows the top 100 files with size, path, and modified date, and can open the file location or add a file to the basket.
+
 ## 0.21.53 (2026-12-28)
 
 - Added: A basket for collecting files from different folders, panels, and search results. Press Ctrl+B to add the selection and Ctrl+Shift+B or the status-line basket button to open it. It shows the item count and total size, survives restart, removes duplicates, warns about missing files before a batch action, and can copy/move to the other panel or current folder, archive, or send everything to the Recycle Bin using the existing conflict policy. No left sidebar is added.

@@ -1357,6 +1357,17 @@ impl App {
         let offset = self.panels[idx].parent_offset();
         // 선택과 헷갈리지 않게, 마우스를 올린 줄은 가는 테두리만 그린다.
         let hover_line = Rgba { a: 0.6, ..t.selected_bg };
+        if self.settings.folder_size && shown.size && !grid && self.panels[idx].archive_inner().is_none() {
+            let dirs: Vec<PathBuf> = range
+                .clone()
+                .filter_map(|item| item.checked_sub(offset))
+                .filter_map(|i| self.panels[idx].entries.get(i))
+                .filter(|e| e.is_dir && e.pc.is_none())
+                .map(|e| self.panels[idx].path().join(&e.name))
+                .filter(|path| !netjobs::is_remote(path))
+                .collect();
+            self.ensure_folder_sizes(&dirs);
+        }
         let mut rows = Vec::with_capacity(range.len());
         let folder = self.panels[idx].archive_inner().is_none().then(|| self.panels[idx].path().clone());
         let archive_inner = self.panels[idx].archive_inner().map(|x| x.to_string());
@@ -1740,7 +1751,15 @@ impl App {
                     let cell = |width: f32| div().flex_none().min_w(px(0.)).w(px(width)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(faded);
                     d.when(shown.date, |d| d.child(cell(w.date).child(date_text)))
                         .when(shown.kind, |d| d.child(cell(w.kind).child(kind_text)))
-                        .when(shown.size, |d| d.child(cell(w.size).flex().justify_end().child(size_text)))
+                        .when(shown.size, |d| {
+                            let mut size_cell = cell(w.size).id(("size", idx * 10_000_000 + i)).flex().justify_end();
+                            if entry.is_dir && self.folder_size_from_index(&full) {
+                                let (bg, fg, border) = (t.menu_bg, t.text, t.border);
+                                let text: SharedString = tx("색인 기준 폴더 크기입니다. F5 새로고침으로 다시 계산합니다").into();
+                                size_cell = size_cell.tooltip(move |_, cx| cx.new(|_| tip::Tip { text: text.clone(), bg, fg, border }).into());
+                            }
+                            d.child(size_cell.child(size_text))
+                        })
                 });
             rows.push(row.into_any_element());
         }

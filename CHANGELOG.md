@@ -2,6 +2,20 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.54 (2026-12-28)
+
+### English
+
+- Added: Folder sizes now use the index when it is ready. Visible folders are totaled in one index pass without storing a sum for every folder, marked with a small dot and tooltip, and F5 recalculates them. When the index is unavailable, still scanning, or excludes the folder, the previous background calculation is used.
+- Added: A disk usage map for the selected drive or folder. Large top-level folders and files are shown as proportional bars and a list; clicking a bar opens that folder. The index is used when ready, otherwise a cancellable background scan shows progress. This view never deletes anything.
+- Added: A large-files list for the current folder or drive, separate from the `size:` search condition. It shows the top 100 files with size, path, and modified date, and can open the file location or add a file to the basket.
+
+### 한국어
+
+- 추가: 색인이 준비됐으면 폴더 크기를 색인으로 계산합니다. 보이는 폴더를 색인 한 번 훑기로 합치고 폴더마다 합계를 저장하지 않으며, 작은 점과 툴팁으로 색인 기준임을 표시하고 F5로 다시 계산합니다. 색인이 없거나 읽는 중이거나 제외한 폴더면 기존 백그라운드 계산으로 돌아갑니다.
+- 추가: 고른 드라이브·폴더의 디스크 사용량 지도를 넣었습니다. 맨 위 큰 폴더·파일을 크기에 비례한 막대와 목록으로 보여 주고, 막대를 누르면 그 폴더로 이동합니다. 색인이 준비됐으면 색인을 쓰고, 아니면 취소 가능한 백그라운드 스캔과 진행 표시를 씁니다. 이 화면에서는 삭제하지 않습니다.
+- 추가: 현재 폴더·드라이브 아래 큰 파일 목록을 넣었습니다. `size:` 검색 조건과는 별도 진입점이며, 큰 파일 상위 100개의 크기·경로·수정일을 보여 주고 위치 열기와 바구니 담기를 할 수 있습니다.
+
 ## 0.21.53 (2026-12-28)
 
 ### English

@@ -70,6 +70,7 @@ mod status_line;
 mod user_commands;
 mod basket;
 mod command_palette;
+mod space;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -656,9 +657,16 @@ struct App {
     /// 지금 도는 네트워크 작업 수 (버려진 기다림의 스레드 포함).
     net_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 폴더 크기 캐시: 경로 → (크기, 본 때). 크기가 None이면 계산 중.
-    dir_sizes: std::collections::HashMap<PathBuf, (Option<u64>, std::time::Instant)>,
-    dir_size_tx: std::sync::mpsc::Sender<(u64, PathBuf, Option<u64>)>,
-    dir_size_rx: Receiver<(u64, PathBuf, Option<u64>)>,
+    dir_sizes: std::collections::HashMap<PathBuf, (Option<u64>, std::time::Instant, bool)>,
+    /// 공간 정리 팝업 상태. 삭제 없이 보기·이동·담기만 한다.
+    space_open: bool,
+    space_large_tab: bool,
+    space_root: Option<PathBuf>,
+    space_report: Option<space::SpaceReport>,
+    space_progress: Option<std::sync::Arc<space::SpaceProgress>>,
+    space_scroll: gpui::ScrollHandle,
+    dir_size_tx: std::sync::mpsc::Sender<(u64, PathBuf, Option<u64>, bool)>,
+    dir_size_rx: Receiver<(u64, PathBuf, Option<u64>, bool)>,
     dir_size_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     dir_size_gen: u64,
     /// 동기 탐색이 보는 지난 패널 경로들.
@@ -851,6 +859,7 @@ impl App {
         changed
     }
     fn refresh_all(&mut self) {
+        self.dir_sizes.clear();
         let (h, s) = (self.show_hidden(), self.sort());
         for p in &mut self.panels {
             // 먼 곳은 여기서 다시 읽지 않는다(끊겼으면 화면이 멈춘다). 명시 새로 고침이 비동기로 연다.
@@ -1931,7 +1940,8 @@ impl App {
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
             && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
-            && !matches!(id, "basket_add" | "basket_open" | "command_palette")
+            && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh")
+            && !id.starts_with("space_")
             && !id.starts_with("basket_")
             && !id.starts_with("workspace_restore:")
             && !id.starts_with("settings_page:")
@@ -2004,6 +2014,38 @@ impl App {
             "export_html" => self.export_list("html"),
             "find_duplicates" => self.find_duplicates(),
             "compare_folders" => self.compare_folders(),
+            "space_map" => self.open_space(false),
+            "space_large" => self.open_space(true),
+            "space_close" => self.space_open = false,
+            "space_cancel" => self.cancel_tools(),
+            "space_refresh" => {
+                if let Some(root) = self.space_root.clone() {
+                    self.start_space(root, self.space_large_tab);
+                }
+            }
+            _ if id.starts_with("space_tab:") => {
+                self.space_large_tab = id.ends_with("large");
+            }
+            _ if id.starts_with("space_open:") => {
+                if let Some(item) = id.strip_prefix("space_open:").and_then(|v| v.parse::<usize>().ok()).and_then(|i| self.space_report.as_ref().and_then(|r| r.items.get(i)).cloned()) {
+                    self.space_open = false;
+                    self.go_to_place(a, item.path);
+                }
+            }
+            _ if id.starts_with("space_reveal:") => {
+                let large = id.contains(":large:");
+                let index = id.rsplit(':').next().and_then(|v| v.parse::<usize>().ok());
+                if let Some(item) = index.and_then(|i| self.space_report.as_ref().and_then(|r| if large { r.large_files.get(i) } else { r.items.get(i) }).cloned()) {
+                    fs_ops::reveal(&item.path);
+                }
+            }
+            _ if id.starts_with("space_basket:") => {
+                let large = id.contains(":large:");
+                let index = id.rsplit(':').next().and_then(|v| v.parse::<usize>().ok());
+                if let Some(item) = index.and_then(|i| self.space_report.as_ref().and_then(|r| if large { r.large_files.get(i) } else { r.items.get(i) }).cloned()) {
+                    self.add_paths_to_basket(vec![(item.path, item.size, item.is_dir)]);
+                }
+            }
             "workspace_save" => {
                 let n = self.settings.workspaces.len() + 1;
                 self.tools_open = true;
@@ -3181,6 +3223,7 @@ impl App {
                 self.context_menu = None;
                 self.path_popup = None;
                 self.tools_open = false;
+                self.space_open = false;
                 self.show_settings = false;
                 self.search_hits.clear();
             }
@@ -4483,6 +4526,12 @@ fn main() {
                         net_inflight: Default::default(),
                         tools_rx: None,
                         dir_sizes: std::collections::HashMap::new(),
+                        space_open: false,
+                        space_large_tab: false,
+                        space_root: None,
+                        space_report: None,
+                        space_progress: None,
+                        space_scroll: gpui::ScrollHandle::new(),
                         dir_size_tx,
                         dir_size_rx,
                         dir_size_cancel: Default::default(),

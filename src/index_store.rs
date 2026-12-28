@@ -362,6 +362,94 @@ impl Index {
         }
     }
 
+    /// 보이는 폴더들의 크기를 색인 한 번 훑기로 합친다.
+    /// 폴더마다 합계를 저장하지 않으므로 색인 메모리는 늘지 않는다.
+    pub fn folder_sizes(&self, paths: &[PathBuf]) -> HashMap<PathBuf, u64> {
+        let wanted: HashMap<u32, usize> = paths
+            .iter()
+            .enumerate()
+            .filter_map(|(at, path)| self.find_dir(path).map(|dir| (dir, at)))
+            .collect();
+        let mut totals = vec![0u64; paths.len()];
+        if wanted.is_empty() {
+            return HashMap::new();
+        }
+        for item in self.items() {
+            if item.is_known_dir() {
+                continue;
+            }
+            let mut dir = item.entry().dir;
+            loop {
+                if let Some(&at) = wanted.get(&dir) {
+                    totals[at] = totals[at].saturating_add(item.size());
+                }
+                let parent = self.dirs[dir as usize].parent;
+                if parent == NO_PARENT {
+                    break;
+                }
+                dir = parent;
+            }
+        }
+        wanted.into_iter().map(|(_, at)| (paths[at].clone(), totals[at])).collect()
+    }
+
+    /// 한 폴더 아래 공간 사용량. 맨 위 자식별 합계와 큰 파일 상위만 돌려준다.
+    pub fn space_usage(&self, root: &Path) -> Option<crate::space::SpaceReport> {
+        let root_dir = self.find_dir(root)?;
+        let mut totals: HashMap<PathBuf, (u64, u64, bool)> = HashMap::new();
+        let mut large = crate::space::LargeFiles::new(crate::space::TOP_FILES);
+        let mut total = 0u64;
+        let mut scanned = 0u64;
+        for item in self.items() {
+            if item.is_known_dir() {
+                continue;
+            }
+            // 파일이 든 폴더에서 위로 올라가며 root의 바로 아래 자식을 찾는다.
+            let mut dir = item.entry().dir;
+            let top = if dir == root_dir {
+                item.path()
+            } else {
+                let mut found = None;
+                while dir != root_dir {
+                    let parent = self.dirs[dir as usize].parent;
+                    if parent == NO_PARENT {
+                        break;
+                    }
+                    if parent == root_dir {
+                        found = Some(self.dir_path(dir));
+                        break;
+                    }
+                    dir = parent;
+                }
+                let Some(top) = found else { continue };
+                top
+            };
+            let size = item.size();
+            total = total.saturating_add(size);
+            scanned += 1;
+            let slot = totals.entry(top).or_insert((0, item.secs(), false));
+            slot.0 = slot.0.saturating_add(size);
+            slot.1 = slot.1.max(item.secs());
+            slot.2 = slot.2 || item.entry().dir != root_dir;
+            large.push(item.path(), size, item.secs());
+        }
+        let items = crate::space::finish_items(
+            totals
+                .into_iter()
+                .map(|(path, (size, secs, is_dir))| crate::space::SpaceItem { path, size, secs, is_dir })
+                .collect(),
+        );
+        Some(crate::space::SpaceReport {
+            root: root.to_path_buf(),
+            total,
+            scanned,
+            items,
+            large_files: large.finish(),
+            from_index: true,
+            partial: false,
+        })
+    }
+
     /// `dirs`에 바로 들어 있는 항목의 이름.
     pub fn children(&self, dirs: &HashSet<PathBuf>) -> HashMap<PathBuf, Vec<OsString>> {
         let wanted: HashMap<u32, &PathBuf> = dirs.iter().filter_map(|p| Some((self.find_dir(p)?, p))).collect();
@@ -641,6 +729,30 @@ mod tests {
         index.insert(&p("d/huge"), u64::MAX, 2);
         assert_eq!(index.get(&p("d/big")).unwrap().size(), 5 << 32);
         assert_eq!(index.get(&p("d/huge")).unwrap().size(), (1 << 40) - 1);
+    }
+
+    #[test]
+    fn folder_sizes_and_space_usage_come_from_the_index() {
+        let mut index = Index::default();
+        index.insert(&p("r/a/one.bin"), 30, 100);
+        index.insert(&p("r/a/deep/two.bin"), 20, 200);
+        index.insert(&p("r/b/three.bin"), 10, 300);
+        index.insert(&p("r/top.bin"), 5, 400);
+        index.insert(&p("elsewhere/big.bin"), 999, 500);
+
+        let sizes = index.folder_sizes(&[p("r/a"), p("r/b"), p("r/none")]);
+        assert_eq!(sizes[&p("r/a")], 50);
+        assert_eq!(sizes[&p("r/b")], 10);
+        assert!(!sizes.contains_key(&p("r/none")));
+
+        let report = index.space_usage(Path::new("r")).unwrap();
+        assert!(report.from_index);
+        assert_eq!(report.total, 65);
+        assert_eq!(report.scanned, 4);
+        assert_eq!(report.items[0].path, p("r/a"));
+        assert_eq!(report.items[0].size, 50);
+        assert!(report.items[0].is_dir);
+        assert_eq!(report.large_files[0].path, p("r/a/one.bin"));
     }
 
     #[test]

@@ -1052,6 +1052,7 @@ impl Render for App {
         );
         let search_overlay = self.search_overlay(window, cx);
         let tools_overlay = self.tools_overlay(window, cx);
+        let space_overlay = self.space_overlay(window, cx);
 
         // 미리보기 (오른쪽/아래/끔)
         let preview_panel: Option<AnyElement> = if self.settings.preview && self.settings.preview_side != "off" {
@@ -2012,6 +2013,7 @@ impl Render for App {
             .when_some(settings_overlay, |d, p| d.child(p))
             .when_some(search_overlay, |d, p| d.child(p))
             .when_some(tools_overlay, |d, p| d.child(p))
+            .when_some(space_overlay, |d, p| d.child(p))
             .when_some(delete_dialog, |d, p| d.child(p))
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(conflict_dialog, |d, p| d.child(p))

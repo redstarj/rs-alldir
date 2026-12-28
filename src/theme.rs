@@ -266,6 +266,8 @@ pub const MENUS: &[MenuDef] = &[
             ("담기 바구니 열기 (Ctrl+Shift+B)", "basket_open"),
             ("", ""),
             ("중복 파일 찾기", "find_duplicates"),
+            ("디스크 사용량 지도", "space_map"),
+            ("큰 파일 목록", "space_large"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
             ("목록 내보내기", "submenu_export"),
             ("", ""),
@@ -492,6 +494,8 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
         "ctx_tools" => Some(&[
             ("목록 내보내기 CSV", "export_csv"),
             ("중복 파일 찾기", "find_duplicates"),
+            ("디스크 사용량 지도", "space_map"),
+            ("큰 파일 목록", "space_large"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
             ("도구 열기", "tools"),
         ]),
