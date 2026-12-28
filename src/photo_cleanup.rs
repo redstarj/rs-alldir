@@ -96,12 +96,43 @@ impl PhotoCleanupState {
         files
     }
 
+    #[cfg(test)]
     pub fn selected_count(&self) -> usize {
-        self.selected_files().len()
+        self.selected_summary().0
     }
 
-    pub fn selected_size(&self) -> u64 {
-        self.selected_files().iter().map(|f| f.size).sum()
+
+    /// 화면 표시용 개수·크기. 파일 목록을 복사·정렬하지 않고 한 번만 훑는다.
+    pub fn selected_summary(&self) -> (usize, u64) {
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let mut count = 0usize;
+        let mut size = 0u64;
+        fn add<'a>(seen: &mut HashSet<&'a Path>, count: &mut usize, size: &mut u64, file: &'a DupFile) {
+            if seen.insert(file.path.as_path()) {
+                *count += 1;
+                *size = size.saturating_add(file.size);
+            }
+        }
+        for group in &self.exact.groups {
+            for file in &group.files {
+                if self.exact.selected.contains(&file.path) {
+                    add(&mut seen, &mut count, &mut size, file);
+                }
+            }
+        }
+        for group in &self.similar {
+            for file in &group.files {
+                if self.similar_selected.contains(&file.path) {
+                    add(&mut seen, &mut count, &mut size, file);
+                }
+            }
+        }
+        for candidate in &self.candidates {
+            if self.candidate_selected.contains(&candidate.file.path) {
+                add(&mut seen, &mut count, &mut size, &candidate.file);
+            }
+        }
+        (count, size)
     }
 
     pub fn clear_all_selection(&mut self) {
@@ -234,15 +265,26 @@ fn exact_groups(
         if same_size.len() < 2 {
             continue;
         }
-        let mut by_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
-        for file in same_size {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        // 병렬처리 옵션을 켠 경우에만 여러 코어로 나눈다. 꺼져 있으면 예전과 같은 순서다.
+        let hashes = crate::parallel::map_ordered(&same_size, |file| {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            if let Some(hash) = crate::tools::hash_file(&file.path) {
+            let hash = crate::tools::hash_file(&file.path);
+            progress.hashed.fetch_add(1, Ordering::Relaxed);
+            hash
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut by_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
+        for (file, hash) in same_size.into_iter().zip(hashes) {
+            if let Some(hash) = hash {
                 by_hash.entry(hash).or_default().push(file);
             }
-            progress.hashed.fetch_add(1, Ordering::Relaxed);
         }
         for (_, mut grouped) in by_hash {
             if grouped.len() > 1 {
@@ -301,14 +343,45 @@ fn similar_groups(root: &Path, items: Vec<SimilarItem>) -> Vec<SimilarGroup> {
         }
         i
     }
-    for i in 0..items.len() {
-        for j in i + 1..items.len() {
-            let distance = (items[i].hash ^ items[j].hash).count_ones();
-            let aspect_diff = (items[i].aspect / items[j].aspect).ln().abs();
-            if distance <= SIMILAR_DISTANCE && aspect_diff <= 0.03 {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                if a != b {
-                    parent[b] = a;
+    // 해시를 7조각으로 나누면, 다른 비트가 6개 이하인 쌍은 최소 한 조각이 같다.
+    // 6,000개 전체 쌍(1,800만)을 보지 않고 같은 조각끼리만 정확히 비교한다.
+    const BOUNDS: [u32; 8] = [0, 10, 19, 28, 37, 46, 55, 64];
+    let mut buckets: HashMap<(usize, u64), Vec<usize>> = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        for chunk in 0..7 {
+            let bits = BOUNDS[chunk + 1] - BOUNDS[chunk];
+            let value = (item.hash >> BOUNDS[chunk]) & ((1u64 << bits) - 1);
+            buckets.entry((chunk, value)).or_default().push(i);
+        }
+    }
+    fn connect(items: &[SimilarItem], parent: &mut [usize], i: usize, j: usize) {
+        let distance = (items[i].hash ^ items[j].hash).count_ones();
+        let aspect_diff = (items[i].aspect / items[j].aspect).ln().abs();
+        if distance <= SIMILAR_DISTANCE && aspect_diff <= 0.03 {
+            let (a, b) = (find(parent, i), find(parent, j));
+            if a != b {
+                parent[b] = a;
+            }
+        }
+    }
+    // 비슷한 그림이 한 바구니에 몰리면 후보 쌍이 전체 쌍보다 많아질 수 있다.
+    // 그때는 중복 제거 표를 만들지 않고 전체 쌍을 한 번씩만 본다.
+    let bucket_pairs: usize = buckets.values().map(|ids| ids.len() * ids.len().saturating_sub(1) / 2).sum();
+    if bucket_pairs > items.len() * items.len() / 4 {
+        for i in 0..items.len() {
+            for j in i + 1..items.len() {
+                connect(&items, &mut parent, i, j);
+            }
+        }
+    } else {
+        let mut compared: HashSet<(usize, usize)> = HashSet::new();
+        for ids in buckets.values() {
+            for a in 0..ids.len() {
+                for b in a + 1..ids.len() {
+                    let (i, j) = (ids[a], ids[b]);
+                    if compared.insert((i, j)) {
+                        connect(&items, &mut parent, i, j);
+                    }
                 }
             }
         }
@@ -370,17 +443,26 @@ pub fn scan_photo_cleanup(
     representatives.truncate(MAX_SIMILAR_CHECKS);
     progress.similar_total.store(representatives.len(), Ordering::Relaxed);
 
-    let mut similar_items = Vec::new();
-    for file in representatives {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    // 그림 디코딩이 검사에서 가장 무겁다. 병렬처리 옵션을 켠 경우에만 나눈다.
+    let decoded = crate::parallel::map_ordered(&representatives, |file| {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        if file.size <= 100 * 1024 * 1024 {
-            if let Some((hash, aspect)) = dhash(&file.path) {
-                similar_items.push(SimilarItem { file, hash, aspect });
-            }
-        }
+        let result = if file.size <= 100 * 1024 * 1024 { dhash(&file.path) } else { None };
         progress.similar.fetch_add(1, Ordering::Relaxed);
+        result
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut similar_items = Vec::new();
+    for (file, result) in representatives.into_iter().zip(decoded) {
+        if let Some((hash, aspect)) = result {
+            similar_items.push(SimilarItem { file, hash, aspect });
+        }
     }
     let similar_checked = similar_items.len();
     let similar = similar_groups(root, similar_items);

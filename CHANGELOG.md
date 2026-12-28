@@ -2,6 +2,16 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.59 (2026-12-28)
+
+### English
+
+- Improved: Large folders, list filters, tag/label search, photo cleanup, thumbnails, and startup now avoid repeated work measured in the VM. Folder reading no longer stats or read-links every regular file, filters parse their pattern once, tag-only search does not build a path for every indexed item, old index searches stop when the query changes, similar-photo grouping compares only hash-bucket candidates, image thumbnails decode at most four at a time, and startup reads settings and panel folders once.
+
+### 한국어
+
+- 개선: 큰 폴더, 목록 필터, 태그·라벨 검색, 그림 정리, 섬네일, 시작 과정에서 VM 측정으로 확인한 반복 작업을 줄였습니다. 폴더를 읽을 때 일반 파일마다 다시 확인하거나 링크를 읽지 않고, 필터 패턴은 한 번만 해석하며, 태그만으로 찾을 때 색인 전체 경로를 만들지 않고, 검색어를 바꾸면 옛 색인 검색이 멈추고, 비슷한 그림은 해시 조각이 같은 후보만 비교하고, 그림 섬네일은 한 번에 네 개까지만 만들며, 시작할 때 설정과 패널 폴더를 한 번씩만 읽습니다.
+
 ## 0.21.58 (2026-12-28)
 
 ### English

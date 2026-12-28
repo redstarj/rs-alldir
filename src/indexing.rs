@@ -637,7 +637,21 @@ impl Indexing {
 /// (`.dll`·`.sys` 등) `is_dir()` stat을 불러, 한 글자 검색에서 수만 번의 stat이
 /// 화면 스레드를 1~2초 멈췄다. 종류 조건이 없을 때는 그 확인마저 상한까지 모은
 /// 뒤로 미뤄 stat 횟수를 결과 개수 이하로 묶는다.
+#[cfg(test)]
 pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: usize) -> Vec<crate::search::Found> {
+    search_in_cancel(index, query, kinds, drives, limit, None)
+}
+
+/// 취소할 수 있는 색인 검색. 글자를 바꿔 새 검색이 시작되면 옛 검색이
+/// 색인 전체를 끝까지 훑으며 읽기 잠금을 잡고 있지 않게 한다.
+pub fn search_in_cancel(
+    index: &Index,
+    query: &str,
+    kinds: u8,
+    drives: &[char],
+    limit: usize,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Vec<crate::search::Found> {
     use crate::kinds::{self, Kind};
     let query = Query::new(query);
     if query.is_empty() && kinds == 0 {
@@ -650,12 +664,19 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
     let has_meta = query.has_meta();
     let has_classify = query.has_classify();
     let mut found = Vec::with_capacity(limit.min(2_000));
-    for item in index.items() {
+    for (seen_items, item) in index.items().enumerate() {
+        if seen_items % 4096 == 0
+            && cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Vec::new();
+        }
         let Some(name) = item.name() else { continue };
         if !query.is_empty()
             && !(if has_classify {
-                // 태그 조건일 때만 경로를 만든다. 평소 검색 속도는 그대로 둔다.
-                query.matches_path(name, item.size(), item.secs(), &item.path())
+                // 이름·크기·날짜로 확실히 아닌 것은 경로를 만들지 않는다.
+                // 태그만으로 찾는 경우에도 색인 전체 경로를 만들던 비용을 없앤다.
+                query.could_match_without_classify(name, item.size(), item.secs())
+                    && query.matches_path(name, item.size(), item.secs(), &item.path())
             } else if has_meta {
                 query.matches_meta(name, item.size(), item.secs())
             } else {
@@ -697,10 +718,11 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
             if found.len() >= limit {
                 break;
             }
-            if seen.contains(&crate::classify::path_key(&record.path)) {
+            let Some(name) = record.path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            // 이름만으로 확실히 아닌 기록은 경로 열쇠와 디스크 확인을 하지 않는다.
+            if !query.matches(&name) || seen.contains(&crate::classify::path_key(&record.path)) {
                 continue;
             }
-            let Some(name) = record.path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
             let Ok(meta) = std::fs::metadata(&record.path) else { continue };
             let is_dir = meta.is_dir();
             let size = if is_dir { 0 } else { meta.len() };

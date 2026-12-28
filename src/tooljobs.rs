@@ -513,8 +513,7 @@ impl App {
                 let exact_groups = state.exact.groups.len();
                 let similar_groups = state.similar.len();
                 let candidate_total = state.candidate_total;
-                let selected_count = state.selected_count();
-                let selected_size = state.selected_size();
+                let (selected_count, selected_size) = state.selected_summary();
                 self.photo_state = Some(*state);
                 self.photo_scanning = false;
                 self.photo_progress = None;
@@ -1390,8 +1389,7 @@ impl App {
         let exact_count = state.exact.groups.len();
         let similar_count = state.similar.len();
         let candidate_total = state.candidate_total;
-        let selected_count = state.selected_count();
-        let selected_size = state.selected_size();
+        let (selected_count, selected_size) = state.selected_summary();
         let reclaimable = state.exact.reclaimable();
         let similar_limited = state.similar_limited;
         let similar_checked = state.similar_checked;

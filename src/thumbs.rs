@@ -164,6 +164,9 @@ pub struct ThumbCache {
     pending: HashSet<ThumbKey>,
     /// 영상 섬네일은 한 번에 두 개까지만 만든다. 나머지는 화면이 다시 그려질 때 시작한다.
     video_inflight: usize,
+    /// 그림 섬네일도 한 번에 네 개까지만 만든다. 빠르게 굴릴 때 화면 밖 그림까지
+    /// 전부 디코딩하느라 보이는 그림이 늦어지는 것을 막는다.
+    image_inflight: usize,
     tick: u64,
     capacity: usize,
     byte_budget: usize,
@@ -189,6 +192,7 @@ impl ThumbCache {
             order: BTreeMap::new(),
             pending: HashSet::new(),
             video_inflight: 0,
+            image_inflight: 0,
             tick: 0,
             capacity: capacity.max(1),
             byte_budget,
@@ -219,7 +223,15 @@ impl ThumbCache {
 
     /// 디코딩을 시작하겠다고 표시한다. 이미 있거나 만드는 중이면 false.
     pub fn begin(&mut self, key: &ThumbKey) -> bool {
-        !self.entries.contains_key(key) && self.pending.insert(key.clone())
+        if self.image_inflight >= 4 || self.entries.contains_key(key) {
+            return false;
+        }
+        if self.pending.insert(key.clone()) {
+            self.image_inflight += 1;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn cached_video(&mut self, key: &ThumbKey) -> Option<(PathBuf, f64)> {
@@ -230,10 +242,10 @@ impl ThumbCache {
     }
 
     pub fn begin_video(&mut self, key: &ThumbKey) -> bool {
-        if self.video_inflight >= 2 {
+        if self.video_inflight >= 2 || self.entries.contains_key(key) {
             return false;
         }
-        if self.begin(key) {
+        if self.pending.insert(key.clone()) {
             self.video_inflight += 1;
             true
         } else {
@@ -255,7 +267,9 @@ impl ThumbCache {
     /// 백그라운드 디코딩 결과를 넣는다. 밀려난 임시 파일 경로들을 돌려준다
     /// (파일은 여기서 지우고, 화면 쪽은 gpui 자산에서도 빼야 한다).
     pub fn finish(&mut self, key: ThumbKey, path: PathBuf) -> Vec<PathBuf> {
-        self.pending.remove(&key);
+        if self.pending.remove(&key) {
+            self.image_inflight = self.image_inflight.saturating_sub(1);
+        }
         // 같은 임시 파일을 다시 넣는 경우 지우지 않는다.
         if matches!(self.entries.get(&key), Some((Thumb::Original(old), _)) if *old == path) {
             self.touch(&key);
@@ -321,6 +335,11 @@ impl ThumbCache {
 
     fn touch(&mut self, key: &ThumbKey) -> Option<Thumb> {
         let (thumb, old_tick) = self.entries.get(key).map(|(t, tick)| (t.clone(), *tick))?;
+        // 보이는 섬네일은 화면을 그릴 때마다 닿는다. 매번 순서 표를 고치면
+        // 스크롤 중 같은 일을 반복하므로, 충분히 오래된 것만 최근으로 올린다.
+        if self.tick.saturating_sub(old_tick) <= (self.capacity / 4).max(32) as u64 {
+            return Some(thumb);
+        }
         self.order.remove(&(old_tick, key.clone()));
         self.tick += 1;
         let tick = self.tick;
@@ -457,5 +476,17 @@ mod tests {
         let evicted = cache.finish(other, PathBuf::from("/x/b.png"));
         assert_eq!(evicted, vec![temp.clone()]);
         assert!(!temp.exists());
+    }
+
+    #[test]
+    fn image_decode_is_capped_at_four() {
+        let mut cache = ThumbCache::new();
+        let keys: Vec<ThumbKey> = (0..5).map(|i| ThumbKey::new(Path::new(&format!("/x/{i}.png")), 1, 2, 96)).collect();
+        for key in &keys[..4] {
+            assert!(cache.begin(key));
+        }
+        assert!(!cache.begin(&keys[4]), "다섯 번째는 앞 작업이 끝날 때까지 기다린다");
+        cache.finish(keys[0].clone(), PathBuf::from("/x/0.png"));
+        assert!(cache.begin(&keys[4]));
     }
 }

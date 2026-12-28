@@ -98,6 +98,15 @@ impl Query {
         self.eval_path(name, Some((size, secs)), Some(path)) == Some(true)
     }
 
+    /// 라벨·태그 조건만 모름으로 두고 이름·크기·날짜로 확실히 아닌 것을 거른다.
+    /// 색인 전체의 경로를 만들기 전에 쓰는 거름망이다.
+    pub fn could_match_without_classify(&self, name: &str, size: u64, secs: u64) -> bool {
+        // 기록이 없는 파일로 먼저 평가한다. tag:작업처럼 기록이 있어야만 맞는
+        // 조건은 여기서 걸러져, 색인 전체의 경로를 만들지 않는다. 기록이 있는
+        // 파일은 호출 쪽이 태그 기록 목록에서 따로 합친다.
+        self.eval_absent_classify(name, Some((size, secs))) != Some(false)
+    }
+
     /// 문서 내용 검색에서 내용 낱말로 읽지 않을 분류 조건을 뺀 검색어.
     /// 분류 조건은 후보 경로를 거르는 데 따로 쓴다.
     pub fn content_terms(query: &str) -> Vec<String> {
@@ -122,18 +131,32 @@ impl Query {
     fn eval_path(&self, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
         match &self.root {
             None => Some(true),
-            Some(root) => self.eval_expr(root, name, meta, path),
+            Some(root) => self.eval_expr(root, name, meta, path, false),
         }
     }
 
-    fn eval_expr(&self, expr: &Expr, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
+    fn eval_absent_classify(&self, name: &str, meta: Option<(u64, u64)>) -> Option<bool> {
+        match &self.root {
+            None => Some(true),
+            Some(root) => self.eval_expr(root, name, meta, None, true),
+        }
+    }
+
+    fn eval_expr(
+        &self,
+        expr: &Expr,
+        name: &str,
+        meta: Option<(u64, u64)>,
+        path: Option<&std::path::Path>,
+        absent_classify: bool,
+    ) -> Option<bool> {
         match expr {
-            Expr::Term(term) => self.eval_term(term, name, meta, path),
-            Expr::Not(inner) => self.eval_expr(inner, name, meta, path).map(|b| !b),
+            Expr::Term(term) => self.eval_term(term, name, meta, path, absent_classify),
+            Expr::Not(inner) => self.eval_expr(inner, name, meta, path, absent_classify).map(|b| !b),
             Expr::And(list) => {
                 let mut unknown = false;
                 for inner in list {
-                    match self.eval_expr(inner, name, meta, path) {
+                    match self.eval_expr(inner, name, meta, path, absent_classify) {
                         Some(false) => return Some(false),
                         None => unknown = true,
                         Some(true) => {}
@@ -144,7 +167,7 @@ impl Query {
             Expr::Or(list) => {
                 let mut unknown = false;
                 for inner in list {
-                    match self.eval_expr(inner, name, meta, path) {
+                    match self.eval_expr(inner, name, meta, path, absent_classify) {
                         Some(true) => return Some(true),
                         None => unknown = true,
                         Some(false) => {}
@@ -155,7 +178,14 @@ impl Query {
         }
     }
 
-    fn eval_term(&self, term: &Term, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
+    fn eval_term(
+        &self,
+        term: &Term,
+        name: &str,
+        meta: Option<(u64, u64)>,
+        path: Option<&std::path::Path>,
+        absent_classify: bool,
+    ) -> Option<bool> {
         Some(match term {
             Term::Part(p) => contains(name, p),
             Term::Suffix(s) => ends_with(name, s),
@@ -180,10 +210,16 @@ impl Query {
                 return Some(lo.map_or(true, |lo| secs >= lo) && hi.map_or(true, |hi| secs < hi));
             }
             Term::Tag(tag) => {
+                if absent_classify {
+                    return Some(false);
+                }
                 let path = path?;
                 return Some(crate::classify::record_matches(crate::classify::lookup(path).as_ref(), tag));
             }
             Term::Label(label) => {
+                if absent_classify {
+                    return Some(*label == 0);
+                }
                 let path = path?;
                 return Some(crate::classify::lookup(path).map_or(0, |record| record.label) == *label);
             }
@@ -740,6 +776,10 @@ mod tests {
         assert!(Query::new("tag:보관|label:red").matches_path("회의.mp4", 0, 0, &path));
         assert!(!Query::new("!tag:작업").matches_path("회의.mp4", 0, 0, &path));
         assert!(Query::new("tag:작업").matches("회의.mp4"), "경로 전에는 모름으로 통과");
+        assert!(!Query::new("tag:작업").could_match_without_classify("회의.mp4", 0, 0), "기록 없는 파일은 태그 조건을 못 넘는다");
+        assert!(Query::new("회의|tag:작업").could_match_without_classify("회의.mp4", 0, 0));
+        assert!(Query::new("!tag:작업").could_match_without_classify("회의.mp4", 0, 0));
+        assert!(Query::new("label:none").could_match_without_classify("회의.mp4", 0, 0));
         crate::classify::set_records(&[]);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         assert!(mm("date:last7d", "a.txt", 0, now));

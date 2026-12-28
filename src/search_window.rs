@@ -122,6 +122,7 @@ struct SearchView {
     preview_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     /// 늦게 끝난 옛 검색이 새 결과를 덮지 않게 하는 번호.
     search_ticket: u64,
+    search_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     searching: bool,
     /// 문서 내용 검색 진행 숫자(본 파일/전체).
     progress: Option<std::sync::Arc<crate::search::ContentProgress>>,
@@ -180,6 +181,7 @@ impl SearchView {
             preview_scroll: ScrollHandle::new(),
             preview_drag: None,
             search_ticket: 0,
+            search_cancel: Default::default(),
             searching: false,
             progress: None,
             _changes: changes,
@@ -205,6 +207,10 @@ impl SearchView {
         self.media_player.shutdown();
         self.search_ticket += 1;
         let ticket = self.search_ticket;
+        // 옛 검색은 결과만 버리지 않고 색인 훑기도 멈춘다.
+        self.search_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.search_cancel = Default::default();
+        let cancel = self.search_cancel.clone();
         if let Ok(saved) = self.app.update(cx, |app, _| app.settings.saved_searches.clone()) {
             self.saved_searches = saved;
         }
@@ -285,7 +291,7 @@ impl SearchView {
                             .collect()
                     } else {
                         let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                        crate::indexing::search_in(&index, &text, kinds, &drives, LIMIT)
+                        crate::indexing::search_in_cancel(&index, &text, kinds, &drives, LIMIT, Some(&cancel))
                     }
                 })
                 .await;

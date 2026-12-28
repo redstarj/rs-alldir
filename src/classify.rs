@@ -110,7 +110,21 @@ pub fn set_records(records: &[TagRecord]) {
 }
 
 pub fn lookup(path: &Path) -> Option<TagRecord> {
-    store().read().unwrap_or_else(|e| e.into_inner()).get(&path_key(path)).cloned()
+    let map = store().read().unwrap_or_else(|e| e.into_inner());
+    // 태그를 하나도 안 쓰는 사용자는 큰 폴더를 읽을 때마다 경로 문자열을 만들 필요가 없다.
+    if map.is_empty() {
+        return None;
+    }
+    map.get(&path_key(path)).cloned()
+}
+
+/// 목록 표시에 필요한 라벨과 태그 글만 가져온다. 기록 전체(경로·태그 목록)를 복사하지 않는다.
+pub fn lookup_summary(path: &Path) -> Option<(u8, String)> {
+    let map = store().read().unwrap_or_else(|e| e.into_inner());
+    if map.is_empty() {
+        return None;
+    }
+    map.get(&path_key(path)).map(|record| (record.label, record.tags.join(", ")))
 }
 
 pub fn records_snapshot() -> Vec<TagRecord> {

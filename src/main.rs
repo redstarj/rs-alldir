@@ -1282,10 +1282,16 @@ impl App {
     }
 
     fn restore_session(&mut self) {
-        let file = settings::settings_path().with_file_name(session::FILE_NAME);
-        let Ok(text) = std::fs::read_to_string(file) else { return };
         let (h, s) = (self.show_hidden(), self.sort());
-        for (panel, (current, tabs)) in self.panels.iter_mut().zip(session::decode(&text)) {
+        let file = settings::settings_path().with_file_name(session::FILE_NAME);
+        let Ok(text) = std::fs::read_to_string(file) else {
+            for panel in &mut self.panels {
+                panel.reload(h, &s);
+            }
+            return;
+        };
+        let mut restored = vec![false; self.panels.len()];
+        for (at, (panel, (current, tabs))) in self.panels.iter_mut().zip(session::decode(&text)).enumerate() {
             // 없어졌거나 끊긴 곳은 뺀다. 보던 탭이 빠지면 첫 탭을 본다.
             let wanted = tabs.get(current).cloned();
             let open: Vec<PathBuf> = tabs.into_iter().filter(|p| session::openable(p)).collect();
@@ -1295,6 +1301,12 @@ impl App {
             panel.tab = wanted.and_then(|w| open.iter().position(|p| *p == w)).unwrap_or(0);
             panel.tabs = open.into_iter().map(|path| Tab { path, archive_inner: None, back: vec![], fwd: vec![] }).collect();
             panel.reload(h, &s);
+            restored[at] = true;
+        }
+        for (panel, done) in self.panels.iter_mut().zip(restored) {
+            if !done {
+                panel.reload(h, &s);
+            }
         }
     }
 
@@ -1903,6 +1915,7 @@ impl App {
             self.search_busy = true;
             self.spawn_search_ticker(ticket, cx);
             let shared = self.indexing.shared_index();
+            let cancel = cancel.clone();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
                 let current = this.update(cx, |this: &mut App, _| this.search_ticket == ticket && this.search_open).unwrap_or(false);
@@ -1931,7 +1944,7 @@ impl App {
                             }
                         } else {
                             let index = shared.read().unwrap_or_else(|e| e.into_inner());
-                            indexing::search_in(&index, &text, kinds, &[], 300)
+                            indexing::search_in_cancel(&index, &text, kinds, &[], 300, Some(&cancel))
                                 .into_iter()
                                 .map(|f| search::SearchHit { path: f.path, is_dir: f.is_dir, size: f.size, secs: f.secs, snippet: String::new() })
                                 .collect()
@@ -2952,8 +2965,10 @@ impl App {
 
     fn set_panel_count(&mut self, n: usize) {
         let n = n.clamp(1, settings::MAX_PANELS);
-        self.settings.panel_count = n;
-        self.save_settings();
+        if self.settings.panel_count != n {
+            self.settings.panel_count = n;
+            self.save_settings();
+        }
         while self.panels.len() < n {
             let mut p = Panel::new(self.start_path());
             let (h, s) = (self.show_hidden(), self.sort());
@@ -5033,10 +5048,11 @@ fn main() {
                         .map(PathBuf::from)
                         .unwrap_or_else(|_| PathBuf::from("."));
                     let first = if settings.start_in == "home" { home.clone() } else { mypc::path() };
-                    let mut panels = vec![Panel::new(first.clone()), Panel::new(first)];
-                    for p in &mut panels {
-                        p.reload(settings.show_hidden, &settings.sort);
-                    }
+                    // 쓸 패널 수만큼만 만들고, 목록은 아래에서 한 번만 읽는다.
+                    // 예전에는 버릴 패널과 복원 전 시작 폴더까지 읽었다.
+                    let panel_count = settings.panel_count.clamp(1, settings::MAX_PANELS);
+                    let panels: Vec<Panel> = (0..panel_count).map(|_| Panel::new(first.clone())).collect();
+                    let index_options = index_options(&settings);
                     let show_welcome = !settings.welcome_seen;
                     let (dir_size_tx, dir_size_rx) = std::sync::mpsc::channel();
                     let mut app = App {
@@ -5159,7 +5175,7 @@ fn main() {
                         indexing: indexing::Indexing::new_background(
                             home.clone(),
                             settings::settings_path().with_file_name(index_cache::CACHE_FILE_NAME),
-                            index_options(&settings::load()),
+                            index_options,
                         ),
                         update: update::Flow::Idle,
                         update_checked_at: None,
@@ -5206,10 +5222,13 @@ fn main() {
                         tag_label: 0,
                     };
                     app.apply_theme();
-                    let n = app.settings.panel_count;
-                    app.set_panel_count(n);
                     if app.settings.start_in == "last" {
                         app.restore_session();
+                    } else {
+                        let (h, sort) = (app.show_hidden(), app.sort());
+                        for panel in &mut app.panels {
+                            panel.reload(h, &sort);
+                        }
                     }
                     if app.settings.tray {
                         app.tray = Some(tray::Tray::start());

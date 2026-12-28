@@ -2,6 +2,10 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.59 (2026-12-28)
+
+- Improved: Large folders, list filters, tag/label search, photo cleanup, thumbnails, and startup now avoid repeated work measured in the VM. Folder reading no longer stats or read-links every regular file, filters parse their pattern once, tag-only search does not build a path for every indexed item, old index searches stop when the query changes, similar-photo grouping compares only hash-bucket candidates, image thumbnails decode at most four at a time, and startup reads settings and panel folders once.
+
 ## 0.21.58 (2026-12-28)
 
 - Added: Photo cleanup mode with no setup. Open it from Tools, the command palette, or the tools window card; it checks the selected folder or the current folder, including subfolders, with progress and cancel. Exact duplicate photos are shown first as thumbnail groups, reusing the duplicate recommendation and selection rules: one keeper is recommended with a plain-language reason and the rest are selected by default, while at least one file in each group must remain.

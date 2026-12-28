@@ -167,22 +167,42 @@ fn wildcard(pattern: &[char], name: &[char]) -> bool {
 
 /// 필터·패턴 글에 이름이 맞는지. `;`(또는 `,`)로 나눈 것 중 하나라도 맞으면 참.
 /// `*`·`?`가 든 조각은 와일드카드로, 아니면 이름에 그 글이 들었는지로 본다. 빈 글은 모두 맞다.
-pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
-    let parts: Vec<&str> = pattern.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() {
-        return true;
+/// 목록 필터를 한 번만 해석한다. 큰 폴더에서는 이름마다 패턴을 다시 나누고
+/// 소문자로 바꾸는 비용이 이름 비교보다 커진다.
+pub(crate) struct NameMatcher {
+    parts: Vec<(String, Option<Vec<char>>)>,
+}
+
+impl NameMatcher {
+    pub(crate) fn new(pattern: &str) -> Self {
+        let parts = pattern
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|part| {
+                let part = part.to_lowercase();
+                let wild = part.contains(['*', '?']).then(|| part.chars().collect());
+                (part, wild)
+            })
+            .collect();
+        Self { parts }
     }
-    let lower: Vec<char> = name.to_lowercase().chars().collect();
-    let lower_text: String = lower.iter().collect();
-    parts.iter().any(|part| {
-        let part = part.to_lowercase();
-        if part.contains(['*', '?']) {
-            let chars: Vec<char> = part.chars().collect();
-            wildcard(&chars, &lower)
-        } else {
-            lower_text.contains(&part)
+
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        if self.parts.is_empty() {
+            return true;
         }
-    })
+        let lower = name.to_lowercase();
+        self.parts.iter().any(|(part, wild)| match wild {
+            Some(chars) => wildcard(chars, &lower.chars().collect::<Vec<_>>()),
+            None => lower.contains(part),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+    NameMatcher::new(pattern).matches(name)
 }
 
 /// 윈도우 숨김·시스템 속성인지. 탐색기처럼 "숨김 파일 보기"가 꺼져 있으면 감춘다.
@@ -242,9 +262,14 @@ fn attrs_of(md: Option<&std::fs::Metadata>, _name: &str, link_target: &str) -> u
     attrs
 }
 
-fn make_entry(full: &std::path::Path, name: String, md: Option<std::fs::Metadata>, is_dir: bool) -> Entry {
-    let link_target = std::fs::read_link(full).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let record = crate::classify::lookup(full);
+fn make_entry(full: &std::path::Path, name: String, md: Option<std::fs::Metadata>, is_dir: bool, is_link: bool) -> Entry {
+    // 일반 파일마다 read_link를 부르면 큰 폴더에서 시스템 호출만 수만 번 늘어난다.
+    let link_target = if is_link {
+        std::fs::read_link(full).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let record = crate::classify::lookup_summary(full);
     Entry {
         attrs: attrs_of(md.as_ref(), &name, &link_target),
         name,
@@ -253,8 +278,8 @@ fn make_entry(full: &std::path::Path, name: String, md: Option<std::fs::Metadata
         modified: md.as_ref().map(|m| unix_secs(m.modified())).unwrap_or(0),
         created: md.as_ref().map(|m| unix_secs(m.created())).unwrap_or(0),
         link_target,
-        label: record.as_ref().map_or(0, |r| r.label),
-        tags: record.map(|r| r.tags.join(", ")).unwrap_or_default(),
+        label: record.as_ref().map_or(0, |r| r.0),
+        tags: record.map(|r| r.1).unwrap_or_default(),
         group_header: false,
         pc: None,
     }
@@ -271,9 +296,12 @@ fn read_folder(path: &std::path::Path, show_hidden: bool) -> ReadResult {
             if !show_hidden && is_hidden(&name, md.as_ref()) {
                 return None;
             }
-            // DirEntry::metadata는 링크를 따라가지 않아 정션·심볼릭 링크 폴더가 파일로 잡힌다.
-            let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false) || e.path().is_dir();
-            Some(make_entry(&e.path(), name, md, is_dir))
+            // DirEntry::file_type는 링크를 따라가지 않는다. 링크일 때만 대상을 확인해
+            // 정션·심볼릭 링크 폴더를 폴더로 잡고, 일반 파일마다 stat을 또 부르지 않는다.
+            let kind = e.file_type().ok();
+            let is_link = kind.as_ref().is_some_and(|k| k.is_symlink());
+            let is_dir = kind.as_ref().is_some_and(|k| k.is_dir()) || (is_link && e.path().is_dir());
+            Some(make_entry(&e.path(), name, md, is_dir, is_link))
         })
         .collect())
 }
@@ -316,10 +344,12 @@ fn read_flat(root: &std::path::Path, show_hidden: bool, progress: Arc<FlatProgre
             if !show_hidden && is_hidden(&name, md.as_ref()) {
                 continue;
             }
-            let real_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let is_dir = real_dir || item.path().is_dir();
+            let kind = item.file_type().ok();
+            let real_dir = kind.as_ref().is_some_and(|t| t.is_dir());
+            let is_link = kind.as_ref().is_some_and(|t| t.is_symlink());
+            let is_dir = real_dir || (is_link && item.path().is_dir());
             let relative = item.path().strip_prefix(root).unwrap_or(&item.path()).to_string_lossy().into_owned();
-            entries.push(make_entry(&item.path(), relative, md, is_dir));
+            entries.push(make_entry(&item.path(), relative, md, is_dir, is_link));
             if real_dir {
                 stack.push(item.path());
             }
@@ -330,13 +360,12 @@ fn read_flat(root: &std::path::Path, show_hidden: bool, progress: Arc<FlatProgre
     Ok(entries)
 }
 
-fn group_bucket(entry: &Entry, group: &str) -> (usize, &'static str) {
+fn group_bucket(entry: &Entry, group: &str, now: u64) -> (usize, &'static str) {
     match group {
         "date" => {
             if entry.modified == 0 {
                 (5, "날짜 없음")
             } else {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 let age = now.saturating_sub(entry.modified);
                 if age < 86_400 { (0, "오늘") }
                 else if age < 7 * 86_400 { (1, "최근 7일") }
@@ -375,12 +404,14 @@ pub(crate) fn group_entries(entries: Vec<Entry>, group: &str) -> Vec<Entry> {
     if group.is_empty() {
         return entries.into_iter().filter(|e| !e.group_header).collect();
     }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut real: Vec<Entry> = entries.into_iter().filter(|e| !e.group_header).collect();
-    real.sort_by_key(|e| group_bucket(e, group).0);
+    // sort_by_key는 비교마다 키를 다시 만든다. 날짜·확장자 계산은 항목마다 한 번만 한다.
+    real.sort_by_cached_key(|e| group_bucket(e, group, now).0);
     let mut out = Vec::with_capacity(real.len() + 8);
     let mut last = None;
     for entry in real {
-        let (bucket, label) = group_bucket(&entry, group);
+        let (bucket, label) = group_bucket(&entry, group, now);
         if last != Some(bucket) {
             out.push(Entry { name: label.to_string(), group_header: true, ..Default::default() });
             last = Some(bucket);
@@ -829,8 +860,8 @@ impl Panel {
                 if self.filter.is_empty() {
                     self.filtered_out.clear();
                 } else {
-                    let filter = self.filter.clone();
-                    let (shown, hidden): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| name_matches(&filter, &e.name));
+                    let matcher = NameMatcher::new(&self.filter);
+                    let (shown, hidden): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| matcher.matches(&e.name));
                     entries = shown;
                     self.filtered_out = hidden;
                 }
@@ -1015,7 +1046,8 @@ impl Panel {
         if self.filter.is_empty() {
             self.entries = all;
         } else {
-            let (shown, hidden): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| name_matches(filter, &e.name));
+            let matcher = NameMatcher::new(filter);
+            let (shown, hidden): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| matcher.matches(&e.name));
             self.entries = shown;
             self.filtered_out = hidden;
         }
@@ -1031,9 +1063,10 @@ impl Panel {
     }
     /// 이름이 패턴에 맞는 파일을 고른 것에 더한다(폴더는 빼고). 더한 수.
     pub(crate) fn select_matching(&mut self, pattern: &str) -> usize {
+        let matcher = NameMatcher::new(pattern);
         let mut added = 0;
         for (i, e) in self.entries.iter().enumerate() {
-            if !e.group_header && !e.is_dir && e.pc.is_none() && name_matches(pattern, &e.name) && self.selected.insert(i) {
+            if !e.group_header && !e.is_dir && e.pc.is_none() && matcher.matches(&e.name) && self.selected.insert(i) {
                 added += 1;
             }
         }
