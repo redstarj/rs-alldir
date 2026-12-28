@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
-    Duplicates(PathBuf, Vec<tools::DupGroup>, usize),
+    Duplicates(PathBuf, Vec<(u64, Vec<tools::DupFile>)>, usize),
     Compared(PathBuf, PathBuf, tools::CompareReport),
     Space(space::SpaceReport),
     Cancelled,
@@ -56,6 +56,9 @@ impl App {
             changed = true;
         }
         if self.space_open && self.space_progress.is_some() {
+            changed = true;
+        }
+        if self.tools_open && self.duplicate_scanning {
             changed = true;
         }
         let Some(rx) = &self.tools_rx else { return changed };
@@ -312,16 +315,47 @@ impl App {
         }
         let root = panel.path().clone();
         self.tools_title = tx("중복 파일 찾기").into();
-        self.tools_lines = vec![tx("중복 파일 찾는 중… (크기 → 해시)").into()];
+        self.tools_lines.clear();
         self.tools_open = true;
+        self.duplicate_state = None;
+        self.duplicate_scanning = true;
+        let progress = std::sync::Arc::new(tools::DuplicateProgress::default());
+        self.duplicate_progress = Some(progress.clone());
         let label = tx("중복 파일 찾는 중… (크기 → 해시)").into();
         self.start_tools(
-            move |cancel| match tools::find_duplicates_cancel(&root, cancel) {
+            move |cancel| match tools::find_duplicates_progress(&root, cancel, &progress) {
                 Some((groups, scanned)) => Done::Duplicates(root, groups, scanned),
                 None => Done::Cancelled,
             },
             label,
         );
+    }
+
+    pub(crate) fn duplicate_to_basket(&mut self) {
+        let Some(state) = &self.duplicate_state else { return };
+        let files = state.selected_files();
+        if files.is_empty() {
+            self.status = tx("담을 중복 파일을 먼저 고르세요").into();
+            return;
+        }
+        self.add_paths_to_basket(files.into_iter().map(|f| (f.path, f.size, false)).collect());
+    }
+
+    pub(crate) fn duplicate_to_trash(&mut self) {
+        let Some(state) = &self.duplicate_state else { return };
+        let files = state.selected_files();
+        if files.is_empty() {
+            self.status = tx("휴지통으로 보낼 중복 파일을 먼저 고르세요").into();
+            return;
+        }
+        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path).collect();
+        let path_set: std::collections::HashSet<PathBuf> = paths.iter().cloned().collect();
+        // 영구 삭제는 하지 않는다. 기존 대기열·작업 기록·되돌리기를 그대로 쓴다.
+        self.delete(paths, false);
+        if let Some(state) = &mut self.duplicate_state {
+            state.remove_paths(&path_set);
+        }
+        self.status = tx("고른 중복 파일을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
     }
 
     pub(crate) fn compare_folders(&mut self) {
@@ -359,6 +393,8 @@ impl App {
         match done {
             Done::Cancelled => {
                 self.space_progress = None;
+                self.duplicate_scanning = false;
+                self.duplicate_progress = None;
                 self.status = tx("도구 작업을 취소했습니다").into();
                 self.tools_lines = vec![tx("취소했습니다").into()];
             }
@@ -376,24 +412,16 @@ impl App {
                 self.status = tf!("목록 내보내기 실패: {e}"; e);
             }
             Done::Duplicates(root, groups, scanned) => {
-                let wasted: u64 = groups.iter().map(|g| g.size * (g.paths.len() as u64 - 1)).sum();
-                let mut lines = vec![
-                    root.display().to_string(),
-                    tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, groups.len(), fmt_size(wasted)),
-                ];
-                if groups.is_empty() {
-                    lines.push(tx("중복이 없습니다").into());
-                }
-                for group in &groups {
-                    lines.push(format!("{} · {}개", fmt_size(group.size), group.paths.len()));
-                    for path in &group.paths {
-                        lines.push(format!("    {}", path.display()));
-                    }
-                }
+                let state = duplicates::DuplicateState::new(root, scanned, groups);
+                let wasted = state.reclaimable();
+                let group_count = state.groups.len();
+                self.duplicate_state = Some(state);
+                self.duplicate_scanning = false;
+                self.duplicate_progress = None;
                 self.tools_title = tx("중복 파일 찾기").into();
-                self.tools_lines = lines;
+                self.tools_lines.clear();
                 self.tools_open = true;
-                self.status = tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, groups.len(), fmt_size(wasted));
+                self.status = tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, group_count, fmt_size(wasted));
             }
             Done::Compared(left, right, report) => {
                 let mut lines = vec![
@@ -835,9 +863,294 @@ impl App {
         )
     }
 
+    fn duplicate_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.duplicate_scanning {
+            let (scanned, hashed, hash_total) = self.duplicate_progress.as_ref().map_or((0, 0, 0), |p| {
+                (
+                    p.scanned.load(std::sync::atomic::Ordering::Relaxed),
+                    p.hashed.load(std::sync::atomic::Ordering::Relaxed),
+                    p.hash_total.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            });
+            let stage = if hash_total == 0 {
+                tf!("파일 {}개 확인 중…", scanned)
+            } else {
+                tf!("같은 크기 파일 내용 비교 중… {} / {}", hashed, hash_total)
+            };
+            return Some(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("중복 파일 찾는 중… (크기 → 해시)")))
+                    .child(div().text_color(t.muted).child(stage))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("큰 폴더에서도 화면은 멈추지 않습니다. 취소할 수 있습니다")))
+                    .child(ui_panel::small_button(t, "dup_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_tools();
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+        let state = self.duplicate_state.as_ref()?;
+        let root = state.root.display().to_string();
+        let scanned = state.scanned;
+        let group_count = state.groups.len();
+        let reclaimable = state.reclaimable();
+        let selected_count = state.selected_count();
+        let selected_size = state.selected_size();
+        let shown = state.shown_groups.min(group_count);
+        let groups: Vec<duplicates::DupGroup> = state.groups.iter().take(shown).cloned().collect();
+        let selected: std::collections::HashSet<PathBuf> = state.selected.clone();
+
+        let action_button = |id: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>| {
+            ui_panel::small_button(t, id)
+                .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
+                .child(tx(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if enabled {
+                        this.action(id, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let mut body: Vec<AnyElement> = Vec::new();
+        body.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p_3()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.header_bg)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tf!("중복 {}묶음", group_count)))
+                        .child(div().text_color(t.muted).child(tf!("파일 {}개 검사 · 아낄 수 있는 공간 {}", scanned, fmt_size(reclaimable))))
+                        .child(div().flex_1())
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.accent).child(tf!("선택 {}개 · {}", selected_count, fmt_size(selected_size)))),
+                )
+                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action_button("dup_apply", "추천대로 선택", group_count > 0, cx))
+                        .child(action_button("dup_clear", "선택 해제", selected_count > 0, cx))
+                        .child(action_button("dup_basket", "선택 파일 바구니에 담기", selected_count > 0, cx))
+                        .child(
+                            ui_panel::small_button(t, "dup_trash")
+                                .when(selected_count == 0, |d| d.text_color(t.disabled).cursor_default())
+                                .when(selected_count > 0, |d| d.bg(t.danger).text_color(rgb(0xffffff)))
+                                .child(tx("선택 파일 휴지통으로"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if selected_count > 0 {
+                                        this.action("dup_trash", cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("영구 삭제는 하지 않습니다. 휴지통에서 되돌릴 수 있습니다"))),
+                )
+                .into_any_element(),
+        );
+        if groups.is_empty() {
+            body.push(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.muted)
+                    .child(tx("중복이 없습니다"))
+                    .into_any_element(),
+            );
+        }
+        for (group_index, group) in groups.iter().enumerate() {
+            let mut cards: Vec<AnyElement> = Vec::new();
+            for (file_index, file) in group.files.iter().enumerate() {
+                let is_keep = file_index == group.keep;
+                let checked = selected.contains(&file.path);
+                let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let parent = file.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                let toggle = format!("dup_toggle:{group_index}:{file_index}");
+                let reveal = format!("dup_reveal:{group_index}:{file_index}");
+                let visual: AnyElement = if thumbs::is_image(&file.path) {
+                    match self.thumb_path(&file.path.clone(), file.modified, file.size, thumbs::THUMB_SIZE, cx) {
+                        Some(path) => img(path).w(px(132.)).h(px(88.)).rounded(px(7.)).into_any_element(),
+                        None => div().w(px(132.)).h(px(88.)).flex().items_center().justify_center().child(ui_panel::icon(winicons::Kind::of_path(&file.path, false), 42.)).into_any_element(),
+                    }
+                } else if media_preview::kind_of(&file.path) == Some(media_preview::MediaKind::Video) {
+                    match self.video_thumb(&file.path.clone(), file.modified, file.size, cx) {
+                        Some((path, duration)) => div()
+                            .relative()
+                            .w(px(132.))
+                            .h(px(88.))
+                            .overflow_hidden()
+                            .rounded(px(7.))
+                            .child(img(path).w(px(132.)).h(px(88.)))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(4.))
+                                    .bottom(px(4.))
+                                    .px_1()
+                                    .rounded(px(3.))
+                                    .bg(rgba(0x000000bb))
+                                    .text_color(rgb(0xffffff))
+                                    .text_size(px(11.))
+                                    .child(media_preview::format_time(duration)),
+                            )
+                            .into_any_element(),
+                        None => div().w(px(132.)).h(px(88.)).flex().items_center().justify_center().child(ui_panel::icon(winicons::Kind::of_path(&file.path, false), 42.)).into_any_element(),
+                    }
+                } else {
+                    div().w(px(132.)).h(px(88.)).flex().items_center().justify_center().child(ui_panel::icon(winicons::Kind::of_path(&file.path, false), 42.)).into_any_element()
+                };
+                cards.push(
+                    div()
+                        .w(px(148.))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .p_2()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(if checked { t.danger } else if is_keep { t.accent } else { t.border })
+                        .bg(if checked { t.hover_bg } else { t.panel_bg })
+                        .child(visual)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(("dup-check", group_index * 1000 + file_index))
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(if checked { t.danger } else { t.border })
+                                        .bg(if checked { t.danger } else { t.button_bg })
+                                        .text_color(rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .child(if checked { "✓" } else { "" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.action(&toggle, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name)),
+                        )
+                        .when(is_keep, |d| {
+                            d.child(div().px_1().rounded(px(4.)).bg(t.accent).text_color(rgb(0xffffff)).text_size(px(11.5)).font_weight(FontWeight::BOLD).child(tx("남기기 추천")))
+                        })
+                        .when(checked, |d| {
+                            d.child(div().px_1().rounded(px(4.)).bg(t.danger).text_color(rgb(0xffffff)).text_size(px(11.5)).font_weight(FontWeight::BOLD).child(tx("정리 선택됨")))
+                        })
+                        .child(div().text_size(px(12.)).text_color(t.muted).child(tf!("{} · {}", fmt_size(file.size), fmt_date(file.modified))))
+                        .child(div().text_size(px(11.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(parent))
+                        .child(
+                            ui_panel::small_button(t, ("dup-reveal", group_index * 1000 + file_index))
+                                .child(tx("위치 열기"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.action(&reveal, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let group_apply = format!("dup_group_apply:{group_index}");
+            let group_clear = format!("dup_group_clear:{group_index}");
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::BOLD).child(tf!("{} · {}개", fmt_size(group.size), group.files.len())))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(group.keep_reason)))
+                            .child(div().flex_1())
+                            .child(ui_panel::small_button(t, ("dup-group-apply", group_index)).child(tx("이 묶음 추천대로")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&group_apply, cx);
+                                cx.notify();
+                            })))
+                            .child(ui_panel::small_button(t, ("dup-group-clear", group_index)).child(tx("이 묶음 선택 해제")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&group_clear, cx);
+                                cx.notify();
+                            }))),
+                    )
+                    .child(div().flex().flex_row().flex_wrap().gap_2().children(cards))
+                    .into_any_element(),
+            );
+        }
+        if shown < group_count {
+            body.push(
+                div()
+                    .flex()
+                    .justify_center()
+                    .py_2()
+                    .child(ui_panel::small_button(t, "dup_more").child(tf!("중복 묶음 더 보기 ({} / {})", shown, group_count)).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("dup_more", cx);
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .id("duplicatebody")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&self.tools_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(body)
+                .into_any_element(),
+        )
+    }
+
     // ------------------------------------------------------------ 도구 창
 
-    pub(crate) fn tools_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn tools_overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.tools_open {
             return None;
         }
@@ -845,6 +1158,8 @@ impl App {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 40.).clamp(520., 980.);
         let height = (f32::from(size.height) - 90.).clamp(340., 700.);
+        let duplicate_body = self.duplicate_body(&t, cx);
+        let showing_duplicates = duplicate_body.is_some();
         // 설정창과 같은 카드 모양: 이름·설명 왼쪽, 조작 오른쪽.
         let card = |title: &'static str, desc: &'static str, control: AnyElement| {
             div()
@@ -1111,14 +1426,16 @@ impl App {
                         cx.notify();
                     }))),
             )
-            .child(actions)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_row()
-                    .gap_3()
+            .when(!showing_duplicates, |d| d.child(actions))
+            .when_some(duplicate_body, |d, body| d.child(body))
+            .when(!showing_duplicates, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .flex()
+                        .flex_row()
+                        .gap_3()
                     .child(
                         div()
                             .id("toolsside")
@@ -1149,7 +1466,8 @@ impl App {
                             .text_size(px(12.5))
                             .children(lines),
                     ),
-            );
+                )
+            });
         Some(
             div()
                 .absolute()

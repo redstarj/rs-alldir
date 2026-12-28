@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.57 (2026-12-28)
+
+- Improved: Duplicate finding now shows each duplicate group as cards with image or video thumbnails side by side; other files show their icon. Each card shows the name, size, modified date, folder path, and an Open location button. Only the first 40 groups are rendered at first, with a Show more button, so thumbnails are made only for visible groups.
+- Improved: One file in each group is recommended to keep, with a plain-language reason such as not having a copy-style name, being outside temp/download folders, being closer to the checked folder, looking like the older original, or having the shortest path. The other files are selected by default, but at least one file in every group must remain. Apply recommendations or clear selection for all groups or one group, and see the selected count and size update immediately.
+- Improved: Selected duplicates can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. Scanning shows checked-file and same-size comparison counts and can be cancelled without freezing the window.
+
 ## 0.21.56 (2026-12-28)
 
 - Added: Color labels and text tags for files and folders. Select items and use Tools > Labels & tags, the right-click menu, or the search overlay button. Label dots and a Tags column distinguish items in lists and search results. Search with `tag:work`, `label:red`, or combine them with existing conditions such as `tag:work ext:mp4;mkv`. Records are capped at 20,000 and saved by path in this PC's app settings, not inside the file or NTFS alternate data. Renaming or moving inside R.S AllDir carries the record, including records below a moved folder; copies, moves or renames outside the app, and other PCs do not. Records are not silently deleted when a path disappears, so they reappear if a file returns to the original path. This also lets tagged NAS, FAT, or cloud-sync paths be found by tag even when they are not in the name index, as long as the same path still exists.

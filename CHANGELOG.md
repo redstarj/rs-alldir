@@ -2,6 +2,20 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.57 (2026-12-28)
+
+### English
+
+- Improved: Duplicate finding now shows each duplicate group as cards with image or video thumbnails side by side; other files show their icon. Each card shows the name, size, modified date, folder path, and an Open location button. Only the first 40 groups are rendered at first, with a Show more button, so thumbnails are made only for visible groups.
+- Improved: One file in each group is recommended to keep, with a plain-language reason such as not having a copy-style name, being outside temp/download folders, being closer to the checked folder, looking like the older original, or having the shortest path. The other files are selected by default, but at least one file in every group must remain. Apply recommendations or clear selection for all groups or one group, and see the selected count and size update immediately.
+- Improved: Selected duplicates can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. Scanning shows checked-file and same-size comparison counts and can be cancelled without freezing the window.
+
+### 한국어
+
+- 개선: 중복 찾기 결과를 묶음별 카드로 바꿨습니다. 그림·영상은 섬네일을 나란히 보여 주고, 일반 파일은 아이콘을 보여 줍니다. 카드마다 이름·크기·수정한 날짜·폴더 경로·위치 열기가 있습니다. 처음에는 40묶음만 그리고 더 보기 버튼으로 펼치므로 보이는 묶음의 섬네일만 만듭니다.
+- 개선: 묶음마다 남길 파일 하나를 추천하고, 복사본 이름이 아님, 임시·다운로드 폴더가 아님, 검사 폴더에 가까움, 오래된 원본으로 보임, 경로가 짧음처럼 쉬운 말로 이유를 보여 줍니다. 나머지는 기본 선택되지만 묶음마다 최소 한 개는 남겨야 합니다. 전체 또는 묶음별로 추천 적용·선택 해제가 되고 선택 개수와 크기가 바로 바뀝니다.
+- 개선: 고른 중복 파일을 담기 바구니에 넣거나 휴지통 작업에 넣을 수 있습니다. 영구 삭제는 하지 않고 기존 작업 대기열·작업 기록·되돌리기를 그대로 씁니다. 검사 중에는 확인한 파일 수와 같은 크기 파일 비교 수를 보여 주고, 화면이 멈추지 않게 취소할 수 있습니다.
+
 ## 0.21.56 (2026-12-28)
 
 ### English

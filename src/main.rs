@@ -72,6 +72,7 @@ mod basket;
 mod classify;
 mod command_palette;
 mod space;
+mod duplicates;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -662,6 +663,10 @@ struct App {
     tools_title: String,
     tools_lines: Vec<String>,
     tools_scroll: gpui::ScrollHandle,
+    /// 중복 찾기 결과와 선택 상태. 다음 그림 정리 모드도 같은 구조를 쓴다.
+    duplicate_state: Option<duplicates::DuplicateState>,
+    duplicate_progress: Option<std::sync::Arc<tools::DuplicateProgress>>,
+    duplicate_scanning: bool,
     tools_rx: Option<Receiver<tooljobs::Done>>,
     /// 도구 작업 취소 표시. 새 작업마다 새로 만든다.
     tools_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2144,6 +2149,7 @@ impl App {
             && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "redo" | "jobs_open" | "jobs_close" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
             && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh" | "flat_toggle" | "flat_close" | "flat_cancel" | "saved_search_save" | "tag_close")
             && !id.starts_with("space_")
+            && !id.starts_with("dup_")
             && !id.starts_with("basket_")
             && !id.starts_with("workspace_restore:")
             && !id.starts_with("settings_page:")
@@ -2278,6 +2284,47 @@ impl App {
             "export_txt" => self.export_list("txt"),
             "export_html" => self.export_list("html"),
             "find_duplicates" => self.find_duplicates(),
+            "dup_apply" => {
+                if let Some(state) = &mut self.duplicate_state { state.apply_recommendations(); }
+            }
+            "dup_clear" => {
+                if let Some(state) = &mut self.duplicate_state { state.clear_selection(); }
+            }
+            "dup_more" => {
+                if let Some(state) = &mut self.duplicate_state {
+                    state.shown_groups = (state.shown_groups + 40).min(state.groups.len());
+                }
+            }
+            "dup_basket" => self.duplicate_to_basket(),
+            "dup_trash" => self.duplicate_to_trash(),
+            _ if id.starts_with("dup_toggle:") => {
+                let mut parts = id.trim_start_matches("dup_toggle:").split(':');
+                if let (Some(g), Some(f)) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| v.parse::<usize>().ok())) {
+                    if let Some(state) = &mut self.duplicate_state {
+                        if !state.toggle(g, f) {
+                            self.status = tx("한 묶음에서 최소 한 개는 남겨야 합니다").into();
+                        }
+                    }
+                }
+            }
+            _ if id.starts_with("dup_group_apply:") => {
+                if let Some(g) = id.trim_start_matches("dup_group_apply:").parse::<usize>().ok() {
+                    if let Some(state) = &mut self.duplicate_state { state.select_group_recommendation(g); }
+                }
+            }
+            _ if id.starts_with("dup_group_clear:") => {
+                if let Some(g) = id.trim_start_matches("dup_group_clear:").parse::<usize>().ok() {
+                    if let Some(state) = &mut self.duplicate_state { state.clear_group(g); }
+                }
+            }
+            _ if id.starts_with("dup_reveal:") => {
+                let mut parts = id.trim_start_matches("dup_reveal:").split(':');
+                if let (Some(g), Some(f)) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| v.parse::<usize>().ok())) {
+                    if let Some(file) = self.duplicate_state.as_ref().and_then(|s| s.groups.get(g)).and_then(|g| g.files.get(f)) {
+                        fs_ops::reveal(&file.path);
+                    }
+                }
+            }
             "compare_folders" => self.compare_folders(),
             "space_map" => self.open_space(false),
             "space_large" => self.open_space(true),
@@ -4996,6 +5043,9 @@ fn main() {
                         tools_title: String::new(),
                         tools_lines: Vec::new(),
                         tools_scroll: gpui::ScrollHandle::new(),
+                        duplicate_state: None,
+                        duplicate_progress: None,
+                        duplicate_scanning: false,
                         tools_cancel: Default::default(),
                         dir_size_running: 0,
                         net_inflight: Default::default(),
