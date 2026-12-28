@@ -2,6 +2,18 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.67 (2026-12-28)
+
+### English
+
+- Fixed: Button labels no longer clip at the top or bottom or look squeezed. Target, tab, choice, delete, overwrite, and settings buttons now use roomier height and line height that follow the font-size setting, labels never shrink, and the selection check sits in a fixed-width slot so spacing stays steady.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 수정: 버튼 글자가 위아래로 잘리거나 자간이 줄어든 것처럼 보이지 않습니다. 대상·탭·선택·삭제·덮어쓰기·설정 버튼의 높이와 줄높이를 글자 크기 설정에 맞춰 넉넉히 하고, 글자는 줄이지 않으며, 선택 체크 표시는 고정 폭 칸에 따로 둬 간격이 일정합니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
 ## 0.21.66 (2026-12-28)
 
 ### English

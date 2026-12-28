@@ -1095,8 +1095,8 @@ impl App {
         let root = self.space_report.as_ref().map(|r| r.root.display().to_string()).or_else(|| self.space_root.as_ref().map(|p| p.display().to_string())).unwrap_or_default();
         let tab = |id: &'static str, label: &'static str, active: bool, cx: &mut Context<Self>| {
             ui_panel::small_button(&t, id)
-                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text))
-                .child(tx(label))
+                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                .child(ui_panel::button_label(tx(label), active))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.action(id, cx);
                     cx.notify();
@@ -1594,9 +1594,9 @@ impl App {
 
         let target_button = |id: String, label: String, active: bool, enabled: bool, cx: &mut Context<Self>| {
             ui_panel::small_button(&t, id.clone())
-                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                 .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
-                .child(label)
+                .child(ui_panel::button_label(label, active))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if enabled {
                         this.action(&id, cx);
@@ -1671,7 +1671,7 @@ impl App {
                     .child(
                         ui_panel::small_button(&t, ("space-crumb", ci))
                             .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
-                            .child(label)
+                            .child(ui_panel::button_label(label, active))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.action(&id, cx);
                                 cx.notify();

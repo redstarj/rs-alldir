@@ -343,14 +343,16 @@ impl App {
         let color = if enabled { t.text } else { t.disabled };
         let button = div()
             .id(elem_id)
-            .h(px(26.))
-            .px_2()
+            .min_h(px(ui_panel::button_height()))
+            .px_3()
+            .py(px(4.))
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .flex_shrink_0()
+            .gap(px(5.))
+            .flex_none()
             .whitespace_nowrap()
+            .line_height(px(ui_panel::button_line_height()))
             .rounded(px(6.))
             .bg(t.button_bg)
             .border_1()
@@ -358,7 +360,7 @@ impl App {
             .text_color(color)
             .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
             .child(ui_panel::glyph(glyph, color))
-            .child(tx(label));
+            .child(ui_panel::button_label(tx(label), false));
         let button = ui_panel::with_tip(button, t, tip);
         button
             .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| this.action(id, cx))))
@@ -374,9 +376,16 @@ impl App {
         let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px_2()
-                .py(px(3.))
-                .rounded(px(6.))
+                .min_h(px(ui_panel::button_height()))
+                .px_3()
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .whitespace_nowrap()
+                .line_height(px(ui_panel::button_line_height()))
+                .rounded(px(7.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.panel_bg)
@@ -515,9 +524,16 @@ impl App {
         let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px_2()
-                .py(px(3.))
-                .rounded(px(6.))
+                .min_h(px(ui_panel::button_height()))
+                .px_3()
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .whitespace_nowrap()
+                .line_height(px(ui_panel::button_line_height()))
+                .rounded(px(7.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.panel_bg)
@@ -629,10 +645,16 @@ impl App {
         let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px_2()
-                .py(px(3.))
+                .min_h(px(ui_panel::button_height()))
+                .px_3()
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .flex_none()
-                .rounded(px(6.))
+                .whitespace_nowrap()
+                .line_height(px(ui_panel::button_line_height()))
+                .rounded(px(7.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.panel_bg)
@@ -826,8 +848,15 @@ impl App {
             let chosen = focus == index;
             div()
                 .id(id)
+                .min_h(px(ui_panel::button_height() + 6.))
                 .px_4()
-                .py_2()
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .whitespace_nowrap()
+                .line_height(px(ui_panel::button_line_height()))
                 .rounded(px(9.))
                 .border_2()
                 .border_color(if chosen { t.accent } else { t.border })
@@ -842,7 +871,7 @@ impl App {
                     }
                     cx.notify();
                 }))
-                .child(if chosen { format!("✓ {label}") } else { label })
+                .child(ui_panel::button_label(label, chosen))
                 .into_any_element()
         };
         Some(
@@ -1383,9 +1412,8 @@ impl Render for App {
             .child(div().flex_1())
             .child(ui_panel::with_tip(
                 ui_panel::small_button(&t, "previewtoggle")
-                    .h(px(26.))
                     .when(self.settings.preview, |d| d.bg(t.header_active_bg).text_color(t.accent).font_weight(FontWeight::BOLD))
-                    .child(if self.settings.preview { format!("✓ {}", tx("미리보기")) } else { tx("미리보기").to_string() })
+                    .child(ui_panel::button_label(tx("미리보기").to_string(), self.settings.preview))
                     .on_click(cx.listener(|this, _, _, cx| this.action("toggle_preview", cx))),
                 &t,
                 self.menu_label_with_shortcut("미리보기 켜기/끄기 (Ctrl+P)", "toggle_preview").into(),
@@ -2048,7 +2076,7 @@ impl Render for App {
                     .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                     .when(!danger && !chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
+                    .child(ui_panel::button_label(label.to_string(), chosen))
             };
             // 뒤의 목록은 눌리지 않는다.
             let title = if *permanent { tx("영구 삭제").to_string() } else { tf!("{}개를 휴지통으로 보낼까요?", paths.len()) };
@@ -2112,7 +2140,7 @@ impl Render for App {
                     .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                     .when(!danger && !chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
+                    .child(ui_panel::button_label(label.to_string(), chosen))
             };
             modal_backdrop()
                 .child(
@@ -2173,7 +2201,7 @@ impl Render for App {
                     .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                     .when(!chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
+                    .child(ui_panel::button_label(label.to_string(), chosen))
             };
             modal_backdrop()
                 .child(
@@ -2315,8 +2343,13 @@ impl Render for App {
                         .id(id)
                         .flex_none()
                         .whitespace_nowrap()
+                        .min_h(px(ui_panel::button_height()))
                         .px_3()
-                        .py_1()
+                        .py(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .line_height(px(ui_panel::button_line_height()))
                         .rounded(px(9.))
                         .cursor_pointer()
                         .border_2()
@@ -2324,7 +2357,7 @@ impl Render for App {
                         .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                         .when(!on, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(if on { format!("✓ {label}") } else { label })
+                        .child(ui_panel::button_label(label, on))
                         .into_any_element()
                 };
                 let field_box = |id: &'static str, label: &'static str, body: AnyElement, active: bool, cx: &mut Context<Self>| {
@@ -2761,6 +2794,7 @@ impl Render for App {
             .bg(t.bg)
             .text_color(t.text)
             .text_size(px(crate::settings::font_px()))
+            .line_height(px(ui_panel::button_line_height()))
             .child(
                 div()
                     .flex()

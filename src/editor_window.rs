@@ -207,14 +207,20 @@ impl EditorView {
         div()
             .id(id)
             .flex_none()
+            .min_h(px(crate::ui_panel::button_height()))
             .px_3()
-            .py_1()
-            .rounded(px(4.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .whitespace_nowrap()
+            .line_height(px(crate::ui_panel::button_line_height()))
+            .rounded(px(7.))
             .bg(self.theme.button_bg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
-            .child(label)
+            .child(crate::ui_panel::button_label(label, false))
     }
 }
 

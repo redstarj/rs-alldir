@@ -38,6 +38,14 @@ pub(crate) struct Card {
     items: Vec<Item>,
 }
 
+fn small_button_height() -> f32 {
+    crate::ui_panel::button_height()
+}
+
+fn small_button_line_height() -> f32 {
+    crate::ui_panel::button_line_height()
+}
+
 /// 켜고 끄는 스위치.
 pub(crate) fn switch(t: &Theme, id: impl Into<SharedString>, on: bool, cx: &mut Context<App>) -> AnyElement {
     let action: SharedString = id.into();
@@ -69,15 +77,21 @@ fn choices(t: &Theme, options: Vec<(String, bool, String)>, cx: &mut Context<App
         row = row.child(
             div()
                 .id(ElementId::Name(action.clone()))
+                .min_h(px(small_button_height()))
                 .px_3()
-                .py(px(3.))
-                .rounded(px(6.))
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .rounded(px(7.))
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .line_height(px(small_button_line_height()))
+                .when(selected, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                 .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                 .on_click(cx.listener(move |this, _, _, cx| this.setting_action(&action, cx)))
-                .child(label),
+                .child(crate::ui_panel::button_label(label, selected)),
         );
     }
     row.into_any_element()
@@ -147,7 +161,7 @@ fn button(t: &Theme, label: impl Into<SharedString>, action: &str, cx: &mut Cont
     let action: SharedString = action.to_string().into();
     small_button(t, ElementId::Name(action.clone()))
         .on_click(cx.listener(move |this, _, _, cx| this.setting_action(&action, cx)))
-        .child(label.into())
+        .child(crate::ui_panel::button_label(label.into(), false))
         .into_any_element()
 }
 

@@ -1,9 +1,10 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.66 -->
+<!-- manual-version: 0.21.67 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
+- Button labels have roomy vertical padding, and the selection check sits in its own fixed-width slot so letter spacing does not shift.
 All images are mockups, not real screenshots. See `CAPTURE-CHECKLIST.md` for the rules to replace them with real captures.
 
 ## Getting started and layout

@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.67 (2026-12-28)
+
+- Fixed: Button labels no longer clip at the top or bottom or look squeezed. Target, tab, choice, delete, overwrite, and settings buttons now use roomier height and line height that follow the font-size setting, labels never shrink, and the selection check sits in a fixed-width slot so spacing stays steady.
+- Note: The built-in manual was updated together with this version.
+
 ## 0.21.66 (2026-12-28)
 
 - Menu convenience: view mode, sort, panel count, preview, folder sizes, hidden files, file extensions, and theme are in the View menu; index, parallel processing, and the check cache toggles are in the Settings menu. Current values are checked, apply immediately, and stay in sync with the Settings window.

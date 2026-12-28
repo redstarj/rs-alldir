@@ -112,18 +112,59 @@ pub(crate) fn with_tip(d: Stateful<Div>, t: &Theme, text: SharedString) -> State
     d.tooltip(move |_, cx| cx.new(|_| tip::Tip { text: text.clone(), bg, fg, border }).into())
 }
 
+/// 버튼 글자 한 줄이 잘리지 않는 높이. 글자 크기를 키운 설정에서도
+/// 위아래 여백이 남도록 글자 크기에 맞춰 계산한다.
+pub(crate) fn button_line_height() -> f32 {
+    (crate::settings::font_px() + 8.).max(20.)
+}
+
+pub(crate) fn button_height() -> f32 {
+    (crate::settings::font_px() + 16.).max(30.)
+}
+
+/// 버튼 안 글자. 체크 표시를 고정 폭 칸에 따로 두고 글자는 줄이지 않는다.
+/// 체크가 붙었다 떨어졌다 해도 글자 자간과 시작 위치가 흔들리지 않는다.
+pub(crate) fn button_label(label: impl Into<SharedString>, checked: bool) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .flex_none()
+        .whitespace_nowrap()
+        .line_height(px(button_line_height()))
+        .when(checked, |d| {
+            d.child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .line_height(px(button_line_height()))
+                    .child("✓"),
+            )
+        })
+        .child(div().flex_none().whitespace_nowrap().line_height(px(button_line_height())).child(label.into()))
+}
+
 /// 작은 단추 (×, +, ▼ 등).
 pub(crate) fn small_button(t: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
     let hover = t.hover_bg;
     div()
         .id(id)
-        .h(px(22.))
-        .px_2()
+        .min_h(px(button_height()))
+        .px_3()
+        .py(px(4.))
         .flex()
+        .flex_row()
         .items_center()
         .justify_center()
-        .flex_shrink_0()
-        .rounded(px(6.))
+        .gap(px(5.))
+        .flex_none()
+        .whitespace_nowrap()
+        .line_height(px(button_line_height()))
+        .rounded(px(7.))
         .bg(t.button_bg)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
