@@ -582,6 +582,7 @@ impl App {
                     if conflict == fs_ops::Conflict::Ask {
                         let names = fs_ops::conflict_names(&srcs, &dest);
                         if !names.is_empty() {
+                            self.dialog_focus = 2;
                             self.pending_conflict = Some((srcs, dest, moving, names));
                             self.status = crate::lang::tx("같은 이름이 있어 결정을 기다립니다").into();
                             self.block_job(job, self.status.clone());
@@ -633,7 +634,8 @@ impl App {
                     if flat && chosen.is_none() && matches!(conflict, fs_ops::Conflict::Ask | fs_ops::Conflict::Newer) {
                         match flat_extract_overlap(&archives, &dest) {
                             Ok(overlap) if !overlap.is_empty() => {
-                                self.pending_conflict = Some((Vec::new(), dest.clone(), false, overlap));
+                                self.dialog_focus = 2;
+                            self.pending_conflict = Some((Vec::new(), dest.clone(), false, overlap));
                                 self.pending_flat_extract = Some(archives.clone());
                                 self.status = crate::lang::tx("같은 이름이 있어 결정을 기다립니다").into();
                                 self.block_job(job, self.status.clone());
@@ -686,7 +688,8 @@ impl App {
                     let conflict = chosen.unwrap_or_else(|| fs_ops::Conflict::parse(&self.settings.conflict));
                     let overlap = existing_names(&drag.names, &dest);
                     if chosen.is_none() && !overlap.is_empty() && matches!(conflict, fs_ops::Conflict::Ask | fs_ops::Conflict::Newer) {
-                        self.pending_conflict = Some((Vec::new(), dest.clone(), false, overlap));
+                        self.dialog_focus = 2;
+                            self.pending_conflict = Some((Vec::new(), dest.clone(), false, overlap));
                         self.pending_archive_copy = Some(drag.clone());
                         self.status = crate::lang::tx("같은 이름이 있어 결정을 기다립니다").into();
                         self.block_job(job, self.status.clone());
@@ -737,6 +740,7 @@ impl App {
                     let conflict = fs_ops::Conflict::parse(&self.settings.conflict);
                     if conflict == fs_ops::Conflict::Ask {
                         if let Some((srcs, dest, moving, names)) = redo_conflict(&entry) {
+                            self.dialog_focus = 2;
                             self.pending_conflict = Some((srcs, dest, moving, names));
                             self.status = crate::lang::tx("다시 실행할 자리에 같은 이름이 있어 결정을 기다립니다").into();
                             self.block_job(job, self.status.clone());

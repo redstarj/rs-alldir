@@ -1,23 +1,24 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.65 -->
+<!-- manual-version: 0.21.66 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
 All images are mockups, not real screenshots. See `CAPTURE-CHECKLIST.md` for the rules to replace them with real captures.
 
 ## Getting started and layout
-<!-- actions: help_manual help help_about help_update help_changelog settings theme_dark theme_light quit -->
+<!-- actions: help_manual help help_about help_update help_changelog settings theme_dark theme_light toggle_index toggle_parallel toggle_scan_cache quit -->
 
 - Top menu bar: File, Edit, View, Go, Tabs, Tools, Settings, Help.
 - The center holds file panels. Up to 4 panels can be shown, with a preview panel on the right or below.
 - The status line shows the current state, job progress, and the basket and job-history buttons.
 - There is no left sidebar. Favorites and recent folders open from the Go menu and the command palette.
 - Help > Shortcut guide opens the shortcut page in Settings. Help > Check for updates checks immediately; Change history opens the GitHub CHANGELOG.
-- Pick dark or light under Settings > Theme. Every screen is made to stay readable in both themes.
+- Pick dark or light under Theme in the View or Settings menu. Every screen is made to stay readable in both themes.
+- Frequently changed options can be changed from the menus without opening Settings. The View menu has view mode, sort, panel count, preview, folder sizes, hidden files, file extensions, and theme; the Settings menu has index on/off, parallel processing, and the check cache. The current value is checked, changes apply immediately and are saved, and the menus and Settings window show the same values.
 
 ## Basic navigation
-<!-- actions: open go_back go_forward go_up path_input fav_add refresh toggle_hidden reveal properties open_with shell_menu shell_verb_link shell_verb_print shell_verb_runas shell_verb_pintohome shell_verb_pintostartscreen shell_verb_mount -->
+<!-- actions: open go_back go_forward go_up path_input fav_add refresh toggle_hidden toggle_ext reveal properties open_with shell_menu shell_verb_link shell_verb_print shell_verb_runas shell_verb_pintohome shell_verb_pintostartscreen shell_verb_mount -->
 
 - Double-click a folder or press Enter to open it. Files open in their associated program.
 - Back, Forward, and Up are on the panel toolbar and the Go menu. Address input lets you type a path, with subfolder completion while typing.
@@ -39,6 +40,7 @@ All images are mockups, not real screenshots. See `CAPTURE-CHECKLIST.md` for the
 
 - Ctrl+C copy, Ctrl+X cut, Ctrl+V paste. Ctrl+F5 copies to the other panel, Ctrl+F6 moves there.
 - On a name conflict, choose overwrite, keep both, skip, or cancel. The default can be changed in Settings. Once decided in AllDir, Windows does not ask again.
+- Choice popups for copy, move, delete, overwrite, and cleanup show each option as a large box button. The chosen box is clearly marked with a filled color, bold text, a check mark, and a focus border. The confirm button names the action (for example Move to Recycle Bin, Overwrite) and is separate from Cancel; dangerous actions are red. Selected count, size, and representative paths are summarized in a box. Move between boxes with arrow keys or Tab, run with Enter, cancel with Esc.
 - Delete sends to the Recycle Bin without asking. Only Shift+Delete asks for permanent deletion.
 - Ctrl+Z undoes and Ctrl+Y redoes copy, move, rename, and Recycle Bin moves. Permanent deletion cannot be undone.
 - The list filter narrows the current list by name. Select by pattern picks files with a pattern such as `*.jpg`.
@@ -144,7 +146,11 @@ Mockup image (not a real screenshot)
 Mockup image (not a real screenshot)
 
 - Folder sizes toggle under the View menu. When the index is ready, visible folders are totaled in one pass and marked with a small dot and tooltip as index-based. F5 recalculates. Network folders are not calculated, to avoid freezes.
-- The disk usage map shows large folders and files of the selected drive or folder as proportional bars and a list. Clicking a bar opens that folder. Nothing is deleted from this view.
+- The disk usage map opens on the current folder by default. At the top you can switch the target between the current folder, a folder selected in the list, a folder you pick directly, or a drive (C:, D:, ...). The actual path, basis (index-based/direct scan), total size, and file count are shown. Changing the target cancels the previous scan and rescans only the new target. The large-files tab uses the same target.
+- Bar length is the share of the total. An item that is 32.4% of the total fills only 32.4% of the width, with the remaining track visible. Name, size, share, and path use fixed columns with ellipsis; hovering a bar shows the full path.
+- Clicking a folder bar or a folder name in the tree goes inside that folder. Use the breadcrumb path and Back/Parent buttons to return. The subtree expands and collapses with ▶, and each row shows name, size, share, and a bar.
+- Cleanup candidates such as target, node_modules, .cache, Temp, old installers, Cargo/Gradle/npm/pip caches, and local AI models are shown with a reason, last-modified date, and safety grade (can be rebuilt / check first / excluded as system). A name alone never means it is safe to delete, and nothing is selected by default. System folders and standard user folders themselves (Documents, Downloads, ...) are excluded. Selected items are reviewed with paths and total size, then sent to the Recycle Bin through the existing confirmation.
+- Filter by kind (video/image/audio/archive/document/other), size, age, and search. Kind colors are used sparingly, on bars only. Folders skipped for permissions and read errors are shown as a partial scan. Interim results appear during the scan, and cancelling keeps what was found.
 - The large-files list shows the top 100 files under the current folder or drive with size, path, and modified date. Open location and add-to-basket are available. It is a separate entry from the `size:` search condition.
 
 ## Job history, redo, and queue
@@ -169,6 +175,7 @@ Mockup image (not a real screenshot)
 - One file per group is recommended to keep, with a plain-language reason. Nothing is selected right after checking; press Select recommendations to select the rest. Selecting the last remaining file in a group is blocked.
 - Selected files go to the basket or the Recycle Bin. The Recycle Bin button first opens a confirmation with count, size, check scope, and sample paths; 100 or more items also require typing the count. Each group has its own This group only button. Nothing is permanently deleted; job history and undo are reused. Windows will not ask again, but a file that cannot go to the Recycle Bin may trigger a Windows permanent-delete question—cancel there if unsure.
 - Only the first 40 groups render at first, with Show more, so thumbnails are made only for visible groups.
+- Checking differs from the index. The index knows names, sizes, and dates, so it gathers candidates quickly, but proving files identical requires reading their contents. Only same-size candidates are read; large files are first compared by their opening part, and only remaining candidates are read in full. Regardless of the parallel setting, checks read with up to 4 workers locally and 2 on network paths, showing stage, count, speed, and estimated time left.
 
 ## Photo cleanup
 <!-- actions: photo_cleanup -->
@@ -178,6 +185,7 @@ Mockup image (not a real screenshot)
 
 - No setup: pick a folder and it is checked including subfolders. Open it from Tools, the command palette, or the tools window card.
 - Exact duplicate photos come first as thumbnail groups. Nothing is selected right after checking; press Select recommendations to select the rest. Sending to the Recycle Bin first shows count, size, scope, and sample paths, and 100 or more items require typing the count. One-group sending is separate.
+- Exact groups and cleanup candidates appear first, while similar photos continue checking in the background. You can review exact groups and candidates during that check, cancel only the similar check, and start it again later.
 - Similar photos are shown separately. Resized or slightly edited photos are never selected automatically; check them visually and choose. Similar checking covers up to 6,000 representative photos.
 - Cleanup candidates: large photos (10 MB or more), old photos (3 years or more), copy-style names, and temp/download folders. Candidates are not selected automatically either.
 - Selected photos go only to the basket or the Recycle Bin. The summary shows checked photos, exact groups, similar groups, candidates, selected count, and selected size.
@@ -204,7 +212,8 @@ Mockup image (not a real screenshot)
 ## Settings and updates
 <!-- actions: -->
 
-- Settings cover theme, view, columns, shortcuts, autoplay, volume, and parallel processing. Parallel processing is off by default and helps most on many-core PCs with an SSD.
+- Settings cover theme, view, columns, shortcuts, autoplay, volume, and parallel processing. Parallel processing is off by default and helps most on many-core PCs with an SSD. Duplicate and photo checks read in parallel automatically within safe limits, regardless of this option.
+- The check cache is on by default. It stores file path, size, and modified time with hashes and photo fingerprints in scan-cache.txt in the settings folder, up to 50,000 entries, so the same file is not read again on the next check. Least-recently-used entries are removed first. If you do not want file paths stored, turn the check cache off in Settings or press Clear check cache. Turning it off stops new records; clearing deletes all stored paths, hashes, and fingerprints.
 - Updates are checked at startup and hourly. When a new version exists, click the badge right of the menu bar to install. This manual is built into the app and changes with the same version.
 - Version and update history are under Settings > Info and the Help menu.
 

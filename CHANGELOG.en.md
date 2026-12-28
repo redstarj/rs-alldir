@@ -2,6 +2,15 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.66 (2026-12-28)
+
+- Menu convenience: view mode, sort, panel count, preview, folder sizes, hidden files, file extensions, and theme are in the View menu; index, parallel processing, and the check cache toggles are in the Settings menu. Current values are checked, apply immediately, and stay in sync with the Settings window.
+- Photo cleanup and duplicate checks now read in parallel automatically (local up to 4 workers, network up to 2), regardless of the parallel-processing setting. Exact duplicates and cleanup candidates appear first while similar photos continue in the background; progress shows stage, count, speed, and estimated time left.
+- Added a check cache (Settings, on by default): path, size, and modified time with hashes/photo fingerprints are stored in scan-cache.txt in the settings folder, up to 50,000 entries, so unchanged files are not read again. It can be turned off or cleared. Large same-size files are filtered by a prefix hash before full hashing.
+- Disk usage map: opens on the current folder, target can be switched to a selected folder, a picked folder, or a drive, with path, basis, total, and file count shown. Bar length is now the true share of the total. Folder bars drill inside, with breadcrumb, Back/Parent, and an expandable subtree. Cleanup candidates with reasons, dates, and safety grades, kind/size/age/search filters, partial-scan counts, and interim results were added. Nothing is selected by default.
+- Choice popups (copy/move/delete/overwrite/cleanup) now use large box buttons: the chosen box is filled, bold, checked, and focus-bordered; confirm buttons name the action and dangerous actions are red; count, size, and representative paths are summarized. Arrow keys/Tab move, Enter runs, Esc cancels.
+- Note: The built-in manual was updated together with this version.
+
 ## 0.21.65 (2026-12-28)
 
 - Changed: File sizes are now shown with the familiar KB, MB, GB, and TB labels everywhere, including archive preview limits (video 512MB, audio 128MB) and photo-cleanup candidates (large photos 10MB or more). The underlying size calculations and limits are unchanged.

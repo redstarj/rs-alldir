@@ -292,12 +292,7 @@ pub fn dir_size_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBool) -> O
 pub use crate::duplicates::DupFile;
 
 /// 중복 검사 진행 숫자. 화면 스레드가 읽고 검사 스레드가 올린다.
-#[derive(Default)]
-pub struct DuplicateProgress {
-    pub scanned: std::sync::atomic::AtomicUsize,
-    pub hashed: std::sync::atomic::AtomicUsize,
-    pub hash_total: std::sync::atomic::AtomicUsize,
-}
+pub type DuplicateProgress = crate::scan_cache::ScanProgress;
 
 /// 폴더 아래를 훑어 내용이 같은 파일 묶음을 찾는다.
 /// 먼저 크기로 거르고, 크기가 같은 것만 SHA-256 해시를 비교한다. 빈 파일은 뺀다.
@@ -324,11 +319,22 @@ pub fn find_duplicates_progress(
 
 /// 여러 뿌리를 검사한다. 전체 검사에서는 시스템 폴더를 빼고, 파일 경로를
 /// 전부 메모리에 쌓지 않게 크기 개수만 먼저 센 뒤 같은 크기 파일만 모은다.
+#[allow(dead_code)]
 pub fn find_duplicates_roots(
     roots: &[PathBuf],
     exclude_system: bool,
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
+) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
+    find_duplicates_roots_cached(roots, exclude_system, cancel, progress, true)
+}
+
+pub fn find_duplicates_roots_cached(
+    roots: &[PathBuf],
+    exclude_system: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &DuplicateProgress,
+    cache_enabled: bool,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
     use std::sync::atomic::Ordering;
     let mut size_counts: HashMap<u64, usize> = HashMap::new();
@@ -346,49 +352,33 @@ pub fn find_duplicates_roots(
             candidates.push(file);
         }
     })?;
-    find_duplicates_files(candidates, scanned, cancel, progress)
+    find_duplicates_files_cached(candidates, scanned, cancel, progress, cache_enabled)
 }
 
 /// 색인이나 전체 스캔으로 이미 모은 같은 크기 후보의 내용을 비교한다.
+#[cfg(test)]
+#[allow(dead_code)]
 pub fn find_duplicates_files(
     files: Vec<DupFile>,
     scanned: usize,
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
+    find_duplicates_files_cached(files, scanned, cancel, progress, true)
+}
+
+pub fn find_duplicates_files_cached(
+    files: Vec<DupFile>,
+    scanned: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &DuplicateProgress,
+    cache_enabled: bool,
+) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
     use std::sync::atomic::Ordering;
     progress.scanned.store(scanned, Ordering::Relaxed);
-    let mut by_size: HashMap<u64, Vec<DupFile>> = HashMap::new();
-    for file in files {
-        if file.size > 0 {
-            by_size.entry(file.size).or_default().push(file);
-        }
-    }
-    let hash_total: usize = by_size.values().filter(|files| files.len() > 1).map(Vec::len).sum();
-    progress.hash_total.store(hash_total, Ordering::Relaxed);
-    let mut groups = Vec::new();
-    for (size, files) in by_size {
-        if files.len() < 2 {
-            continue;
-        }
-        let mut by_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
-        for file in files {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            if let Some(hash) = hash_file(&file.path) {
-                by_hash.entry(hash).or_default().push(file);
-            }
-            progress.hashed.fetch_add(1, Ordering::Relaxed);
-        }
-        for (_, mut files) in by_hash {
-            if files.len() > 1 {
-                files.sort_by(|a, b| a.path.cmp(&b.path));
-                groups.push((size, files));
-            }
-        }
-    }
-    groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1[0].path.cmp(&b.1[0].path)));
+    let cache = std::sync::Mutex::new(crate::scan_cache::ScanCache::load_default(cache_enabled));
+    let groups = crate::duplicates::exact_groups(&files, cancel, progress, &cache)?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).save();
     Some((groups, scanned))
 }
 
@@ -436,16 +426,56 @@ fn walk_files(
 }
 
 pub(crate) fn hash_file(path: &Path) -> Option<[u8; 32]> {
+    hash_file_cancel(path, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// 전체 해시. 취소 표시를 덩어리마다 봐서 큰 파일에서도 바로 멈춘다.
+pub(crate) fn hash_file_cancel(
+    path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<[u8; 32]> {
+    use std::sync::atomic::Ordering;
     let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let n = file.read(&mut buf).ok()?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
     }
+    Some(hasher.finish())
+}
+
+/// 앞부분 해시: 큰 파일은 처음 128KB만 읽어 먼저 거른다.
+/// 크기가 이미 같으므로, 앞부분까지 같은 후보만 전체를 읽는다.
+pub(crate) fn hash_file_prefix_cancel(
+    path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<[u8; 32]> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let n = file.read(&mut buf[filled..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(&buf[..filled]);
     Some(hasher.finish())
 }
 

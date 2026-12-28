@@ -821,16 +821,19 @@ impl App {
         let samples: Vec<AnyElement> = confirm.files.iter().take(8).map(|f| {
             div().text_size(px(12.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(f.path.display().to_string()).into_any_element()
         }).collect();
-        let button = |id: &'static str, label: String, danger: bool, enabled: bool, cx: &mut Context<Self>| {
+        let focus = self.dialog_focus;
+        let button = |id: &'static str, label: String, danger: bool, enabled: bool, index: usize, cx: &mut Context<Self>| {
+            let chosen = focus == index;
             div()
                 .id(id)
-                .px_3()
-                .py_1()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(t.border)
-                .when(danger && enabled, |d| d.bg(t.danger).text_color(rgb(0xffffff)))
+                .px_4()
+                .py_2()
+                .rounded(px(9.))
+                .border_2()
+                .border_color(if chosen { t.accent } else { t.border })
+                .when(danger && enabled, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
                 .when(!danger, |d| d.bg(t.input_bg))
+                .when(chosen && !danger, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
                 .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(t.hover_bg)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -839,7 +842,7 @@ impl App {
                     }
                     cx.notify();
                 }))
-                .child(label)
+                .child(if chosen { format!("✓ {label}") } else { label })
                 .into_any_element()
         };
         Some(
@@ -876,9 +879,10 @@ impl App {
                                 .justify_end()
                                 .gap_2()
                                 .pt_2()
-                                .child(button("cleanup_trash_cancel", tx("취소 (Esc)").into(), false, true, cx))
-                                .child(button("cleanup_trash_confirm", tf!("{}개 휴지통으로 보내기", count), true, typed_ok, cx)),
-                        ),
+                                .child(button("cleanup_trash_cancel", tx("취소 (Esc)").into(), false, true, 0, cx))
+                                .child(button("cleanup_trash_confirm", tf!("{}개 휴지통으로 보내기 (Enter)", count), true, typed_ok, 1, cx)),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.muted).child(tx("방향키·Tab으로 선택 박스를 옮기고 Enter로 실행, Esc로 취소합니다"))),
                 )
                 .into_any_element(),
         )
@@ -2023,22 +2027,28 @@ impl Render for App {
         };
 
         let delete_dialog: Option<AnyElement> = self.confirm_delete.as_ref().map(|(paths, permanent)| {
+            let total_size: u64 = paths.iter().filter_map(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
             let names: Vec<AnyElement> = paths
                 .iter()
                 .take(8)
-                .map(|p| div().child(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into_any_element())
+                .map(|p| div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(p.display().to_string()).into_any_element())
                 .collect();
-            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
+            let focus = self.dialog_focus;
+            let button = |id: &'static str, label: &'static str, danger: bool, index: usize, cx: &mut Context<Self>| {
+                let chosen = focus == index;
                 div()
                     .id(id)
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.))
+                    .px_4()
+                    .py_2()
+                    .rounded(px(9.))
+                    .border_2()
+                    .border_color(if chosen { t.accent } else { t.border })
                     .cursor_pointer()
                     .when(danger, |d| d.bg(rgb(0xc62f3a)).hover(|s| s.bg(rgb(0xdc3a46))).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
-                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
+                    .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                    .when(!danger && !chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(label)
+                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
             };
             // 뒤의 목록은 눌리지 않는다.
             let title = if *permanent { tx("영구 삭제").to_string() } else { tf!("{}개를 휴지통으로 보낼까요?", paths.len()) };
@@ -2062,7 +2072,9 @@ impl Render for App {
                                 .gap_2()
                                 .p_4()
                                 .when(*permanent, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.danger).child(tf!("{}개를 영구 삭제할까요? 되돌릴 수 없습니다.", paths.len()))))
-                                .child(div().flex().flex_col().gap_1().p_2().rounded(px(8.)).bg(t.input_bg).children(names).when(paths.len() > 8, |d| d.child(div().text_color(t.muted).child(tf!("… 외 {}개", paths.len() - 8)))))
+                                .child(div().flex().flex_col().gap_1().p_3().rounded(px(10.)).border_1().border_color(t.border).bg(t.header_bg)
+                                    .child(div().font_weight(FontWeight::BOLD).child(tf!("선택한 항목 {}개 · 파일 크기 합계 {}", paths.len(), fmt_size(total_size))))
+                                    .children(names).when(paths.len() > 8, |d| d.child(div().text_color(t.muted).child(tf!("… 외 {}개", paths.len() - 8)))))
                                 .child(
                                     div()
                                         .flex()
@@ -2070,9 +2082,10 @@ impl Render for App {
                                         .justify_between()
                                         .gap_2()
                                         .pt_2()
-                                        .child(button("delete_cancel", tx("취소 (Esc)"), false, cx))
-                                        .child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 (Enter)") }, *permanent, cx)),
-                                ),
+                                        .child(button("delete_cancel", tx("취소 (Esc)"), false, 0, cx))
+                                        .child(button("delete_confirmed", if *permanent { tx("영구 삭제 (Enter)") } else { tx("휴지통으로 보내기 (Enter)") }, *permanent, 1, cx)),
+                                )
+                                .child(div().text_size(px(12.)).text_color(t.muted).child(tx("방향키·Tab으로 선택 박스를 옮기고 Enter로 실행, Esc로 취소합니다"))),
                         ),
                 )
                 .into_any_element()
@@ -2084,17 +2097,22 @@ impl Render for App {
                 .take(8)
                 .map(|inner| div().child(inner.rsplit('/').next().unwrap_or(inner).to_string()).into_any_element())
                 .collect();
-            let button = |id: &'static str, label: &'static str, danger: bool, cx: &mut Context<Self>| {
+            let focus = self.dialog_focus;
+            let button = |id: &'static str, label: &'static str, danger: bool, index: usize, cx: &mut Context<Self>| {
+                let chosen = focus == index;
                 div()
                     .id(id)
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.))
+                    .px_4()
+                    .py_2()
+                    .rounded(px(9.))
+                    .border_2()
+                    .border_color(if chosen { t.accent } else { t.border })
                     .cursor_pointer()
                     .when(danger, |d| d.bg(rgb(0xc62f3a)).hover(|s| s.bg(rgb(0xdc3a46))).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
-                    .when(!danger, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
+                    .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                    .when(!danger && !chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(label)
+                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
             };
             modal_backdrop()
                 .child(
@@ -2129,9 +2147,10 @@ impl Render for App {
                                         .justify_between()
                                         .gap_2()
                                         .pt_2()
-                                        .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, cx))
-                                        .child(button("archive_delete_confirmed", tx("삭제 (Enter)"), true, cx)),
-                                ),
+                                        .child(button("archive_delete_cancel", tx("취소 (Esc)"), false, 0, cx))
+                                        .child(button("archive_delete_confirmed", tx("압축 안에서 삭제 (Enter)"), true, 1, cx)),
+                                )
+                                .child(div().text_size(px(12.)).text_color(t.muted).child(tx("방향키·Tab으로 선택 박스를 옮기고 Enter로 실행, Esc로 취소합니다"))),
                         ),
                 )
                 .into_any_element()
@@ -2139,17 +2158,22 @@ impl Render for App {
 
 
         let conflict_dialog: Option<AnyElement> = self.pending_conflict.as_ref().map(|(_, dest, moving, names)| {
-            let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let focus = self.dialog_focus;
+            let button = |id: &'static str, label: &'static str, index: usize, danger: bool, cx: &mut Context<Self>| {
+                let chosen = focus == index;
                 div()
                     .id(id)
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.))
+                    .px_4()
+                    .py_2()
+                    .rounded(px(9.))
+                    .border_2()
+                    .border_color(if chosen { t.accent } else { t.border })
                     .cursor_pointer()
-                    .bg(t.input_bg)
-                    .hover(|s| s.bg(t.hover_bg))
+                    .when(danger && chosen, |d| d.bg(t.danger).text_color(rgb(0xffffff)).font_weight(FontWeight::BOLD))
+                    .when(!danger && chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                    .when(!chosen, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                    .child(label)
+                    .child(if chosen { format!("✓ {label}") } else { label.to_string() })
             };
             modal_backdrop()
                 .child(
@@ -2164,10 +2188,14 @@ impl Render for App {
                         .bg(t.menu_bg)
                         .border_2()
                         .border_color(t.border)
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tf!("같은 이름이 {}개 있습니다. 어떻게 할까요?", names.len())))
-                        .child(div().text_size(px(12.5)).text_color(t.muted).child(dest.display().to_string()))
-                        .children(names.iter().take(8).map(|n| div().child(n.clone()).into_any_element()))
-                        .when(names.len() > 8, |d| d.child(tf!("… 외 {}개", names.len() - 8)))
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tf!("같은 이름이 {}개 있습니다. 어떻게 할까요?", names.len())))
+                        .child(
+                            div().flex().flex_col().gap_1().p_3().rounded(px(10.)).border_1().border_color(t.border).bg(t.header_bg)
+                                .child(div().font_weight(FontWeight::BOLD).child(tf!("충돌 항목 {}개", names.len())))
+                                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(tf!("대상 폴더 {}", dest.display())))
+                                .children(names.iter().take(8).map(|n| div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(n.clone()).into_any_element()))
+                                .when(names.len() > 8, |d| d.child(div().text_color(t.muted).child(tf!("… 외 {}개", names.len() - 8)))),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -2175,11 +2203,12 @@ impl Render for App {
                                 .flex_wrap()
                                 .gap_2()
                                 .pt_2()
-                                .child(button("conflict_cancel", tx("취소 (Esc)"), cx))
-                                .child(button("conflict_skip", tx("건너뛰기"), cx))
-                                .child(button("conflict_keep", tx("둘 다 남기기"), cx))
-                                .child(button("conflict_replace", if *moving { tx("덮어쓰고 이동") } else { tx("덮어쓰기") }, cx)),
-                        ),
+                                .child(button("conflict_cancel", tx("취소 (Esc)"), 0, false, cx))
+                                .child(button("conflict_skip", tx("건너뛰기"), 1, false, cx))
+                                .child(button("conflict_keep", tx("둘 다 남기기"), 2, false, cx))
+                                .child(button("conflict_replace", if *moving { tx("덮어쓰고 이동") } else { tx("덮어쓰기") }, 3, true, cx)),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.muted).child(tx("방향키·Tab으로 선택 박스를 옮기고 Enter로 실행, Esc로 취소합니다"))),
                 )
                 .into_any_element()
         });
@@ -2286,16 +2315,16 @@ impl Render for App {
                         .id(id)
                         .flex_none()
                         .whitespace_nowrap()
-                        .px_2()
-                        .py(px(2.))
-                        .rounded(px(12.))
+                        .px_3()
+                        .py_1()
+                        .rounded(px(9.))
                         .cursor_pointer()
-                        .border_1()
-                        .border_color(t.border)
-                        .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).border_color(t.selected_bg))
-                        .when(!on, |d| d.hover(|s| s.bg(t.hover_bg)))
+                        .border_2()
+                        .border_color(if on { t.accent } else { t.border })
+                        .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                        .when(!on, |d| d.bg(t.input_bg).hover(|s| s.bg(t.hover_bg)))
                         .on_click(cx.listener(move |this, _, _, cx| this.action(id, cx)))
-                        .child(label)
+                        .child(if on { format!("✓ {label}") } else { label })
                         .into_any_element()
                 };
                 let field_box = |id: &'static str, label: &'static str, body: AnyElement, active: bool, cx: &mut Context<Self>| {

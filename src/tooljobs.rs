@@ -9,6 +9,8 @@ pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
     Duplicates(scan_scope::ScanScope, Vec<(u64, Vec<tools::DupFile>)>, usize),
     PhotoCleanup(Box<photo_cleanup::PhotoCleanupState>),
+    PhotoSimilar(Vec<photo_cleanup::SimilarGroup>, usize),
+    PhotoSimilarCancelled(Vec<tools::DupFile>),
     Compared(PathBuf, PathBuf, tools::CompareReport),
     Space(space::SpaceReport),
     Cancelled,
@@ -80,13 +82,24 @@ impl App {
     /// tick마다: 동기 탐색으로 따라가고, 도구 작업 결과를 받는다.
     pub(crate) fn poll_tools(&mut self) -> bool {
         let mut changed = self.sync_tick();
+        if let Some(rx) = &self.space_tree_rx {
+            while let Ok((path, items)) = rx.try_recv() {
+                self.space_tree_loading.remove(&path);
+                self.space_tree_children.insert(path, items);
+                changed = true;
+            }
+        }
         if self.poll_dir_sizes() {
             changed = true;
         }
         if self.space_open && self.space_progress.is_some() {
             changed = true;
         }
-        if self.tools_open && (self.duplicate_scanning || self.photo_scanning) {
+        if self.tools_open
+            && (self.duplicate_scanning
+                || self.photo_scanning
+                || self.photo_state.as_ref().is_some_and(|state| state.similar_running))
+        {
             changed = true;
         }
         let Some(rx) = &self.tools_rx else { return changed };
@@ -433,6 +446,7 @@ impl App {
         let progress = std::sync::Arc::new(tools::DuplicateProgress::default());
         self.duplicate_progress = Some(progress.clone());
         let shared = self.indexing.shared_index();
+        let cache_enabled = self.settings.scan_cache;
         let label = tx("중복 파일 찾는 중… (크기 → 해시)").into();
         self.start_tools(
             move |cancel| {
@@ -448,14 +462,15 @@ impl App {
                         )
                     };
                     collected.and_then(|(files, scanned)| {
-                        tools::find_duplicates_files(files, scanned, cancel, &progress)
+                        tools::find_duplicates_files_cached(files, scanned, cancel, &progress, cache_enabled)
                     })
                 } else {
-                    tools::find_duplicates_roots(
+                    tools::find_duplicates_roots_cached(
                         &scope.roots,
                         scope.kind.excludes_system(),
                         cancel,
                         &progress,
+                        cache_enabled,
                     )
                 };
                 match result {
@@ -503,6 +518,7 @@ impl App {
     }
 
     pub(crate) fn open_cleanup_confirm(&mut self, title: String, scope: String, files: Vec<tools::DupFile>) {
+        self.dialog_focus = 1;
         self.cleanup_confirm = Some(CleanupConfirm { title, scope, files });
         self.input.clear();
         self.input_mode = if self.cleanup_confirm.as_ref().is_some_and(|c| c.needs_count_input()) {
@@ -538,6 +554,13 @@ impl App {
         if let Some(state) = &mut self.photo_state {
             state.remove_paths(&path_set);
         }
+        if let Some(report) = &mut self.space_report {
+            report.candidates.retain(|c| !path_set.contains(&c.path));
+            report.items.retain(|c| !path_set.contains(&c.path));
+            report.large_files.retain(|c| !path_set.contains(&c.path));
+        }
+        self.space_selected.retain(|p| !path_set.contains(p));
+        self.space_review = false;
         self.status = tf!("{}개를 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다", confirm.count());
     }
 
@@ -555,6 +578,7 @@ impl App {
         let progress = std::sync::Arc::new(photo_cleanup::PhotoProgress::default());
         self.photo_progress = Some(progress.clone());
         let shared = self.indexing.shared_index();
+        let cache_enabled = self.settings.scan_cache;
         let label = tx("그림 정리 검사 중…").into();
         self.start_tools(
             move |cancel| {
@@ -566,14 +590,14 @@ impl App {
                             &scope,
                             scan_scope::ScanTool::Photo,
                             cancel,
-                            &progress.scanned,
+                            &progress.scan.scanned,
                         )
                     };
                     collected.and_then(|(files, _)| {
-                        photo_cleanup::scan_photo_cleanup_files(&scope, files, cancel, &progress)
+                        photo_cleanup::scan_photo_cleanup_files(&scope, files, cancel, &progress, cache_enabled)
                     })
                 } else {
-                    photo_cleanup::scan_photo_cleanup_scope(&scope, cancel, &progress)
+                    photo_cleanup::scan_photo_cleanup_scope(&scope, cancel, &progress, cache_enabled)
                 };
                 match result {
                     Some(state) => Done::PhotoCleanup(Box::new(state)),
@@ -581,6 +605,30 @@ impl App {
                 }
             },
             label,
+        );
+    }
+
+    /// 중간 결과를 먼저 보여 준 뒤 비슷한 그림 검사를 이어서 돌린다.
+    pub(crate) fn start_photo_similar(&mut self) {
+        let Some(state) = &mut self.photo_state else { return };
+        if state.similar_running || state.similar_pending.is_empty() {
+            return;
+        }
+        let root = state.root.clone();
+        let pending = std::mem::take(&mut state.similar_pending);
+        state.similar_running = true;
+        let progress = std::sync::Arc::new(photo_cleanup::PhotoProgress::default());
+        progress.similar_total.store(pending.len(), std::sync::atomic::Ordering::Relaxed);
+        self.photo_progress = Some(progress.clone());
+        let cache_enabled = self.settings.scan_cache;
+        self.start_tools(
+            move |cancel| {
+                match photo_cleanup::scan_similar(&root, pending.clone(), cancel, &progress, cache_enabled) {
+                    Some((groups, checked)) => Done::PhotoSimilar(groups, checked),
+                    None => Done::PhotoSimilarCancelled(pending),
+                }
+            },
+            tx("비슷한 그림 후보 확인 중…").into(),
         );
     }
 
@@ -673,6 +721,14 @@ impl App {
     fn apply_tools(&mut self, done: Done) {
         match done {
             Done::Cancelled => {
+                if self.space_open {
+                    if let Some(root) = self.space_pending_root.take() {
+                        let large_tab = self.space_large_tab;
+                        self.space_progress = None;
+                        self.start_space(root, large_tab);
+                        return;
+                    }
+                }
                 self.scan_choice = None;
                 self.scan_scope_current = None;
                 self.space_progress = None;
@@ -686,6 +742,17 @@ impl App {
                 self.status = tx("도구 작업을 취소했습니다").into();
             }
             Done::Space(report) => {
+                if let Some(root) = self.space_pending_root.take() {
+                    if root != report.root {
+                        let large_tab = self.space_large_tab;
+                        self.space_progress = None;
+                        self.start_space(root, large_tab);
+                        return;
+                    }
+                }
+                if self.space_root.as_ref() != Some(&report.root) {
+                    return;
+                }
                 self.space_progress = None;
                 self.status = tf!("공간 정리: {} · 파일 {}개", fmt_size(report.total), report.scanned);
                 self.space_report = Some(report);
@@ -721,19 +788,50 @@ impl App {
                 let (selected_count, selected_size) = state.selected_summary();
                 self.photo_state = Some(*state);
                 self.photo_scanning = false;
-                self.photo_progress = None;
                 self.tools_title = tx("그림 정리").into();
                 self.tools_lines.clear();
                 self.tools_open = true;
                 self.status = tf!(
-                    "그림 {}개 검사 · 같은 그림 {}묶음 · 비슷한 그림 {}묶음 · 정리 후보 {}개 · 선택 {}개 · {}",
+                    "그림 {}개 검사 · 같은 그림 {}묶음 · 정리 후보 {}개 · 선택 {}개 · {} · 비슷한 그림은 뒤에서 확인 중입니다",
                     scanned,
                     exact_groups,
-                    similar_groups,
                     candidate_total,
                     selected_count,
                     fmt_size(selected_size)
                 );
+                let _ = similar_groups;
+                self.start_photo_similar();
+            }
+            Done::PhotoSimilar(groups, checked) => {
+                if let Some(state) = &mut self.photo_state {
+                    // 검사 중에 휴지통으로 보낸 파일은 결과에 남기지 않는다.
+                    state.similar = groups
+                        .into_iter()
+                        .map(|mut group| {
+                            group.files.retain(|f| f.path.exists());
+                            group
+                        })
+                        .filter(|group| group.files.len() > 1)
+                        .collect();
+                    state.similar_checked = checked;
+                    state.similar_running = false;
+                    state.similar_pending.clear();
+                    self.status = tf!("비슷한 그림 {}묶음 확인 완료", state.similar.len());
+                }
+                self.photo_progress = None;
+                self.tools_title = tx("그림 정리").into();
+                self.tools_open = true;
+            }
+            Done::PhotoSimilarCancelled(pending) => {
+                if let Some(state) = &mut self.photo_state {
+                    state.similar_running = false;
+                    state.similar_pending = pending;
+                }
+                self.photo_progress = None;
+                self.tools_title = tx("그림 정리").into();
+                self.tools_open = true;
+                self.tools_notice = Some(tx("비슷한 그림 검사를 취소했습니다. 같은 그림과 정리 후보는 그대로 볼 수 있습니다").into());
+                self.status = tx("비슷한 그림 검사를 취소했습니다").into();
             }
             Done::Compared(left, right, report) => {
                 let mut lines = vec![
@@ -881,6 +979,7 @@ impl App {
 
     // ------------------------------------------------------------ 공간 정리
 
+    /// 사용량 지도 기본 대상은 현재 폴더. 내 PC에서는 고른 드라이브가 기본이다.
     fn space_target(&self) -> Option<PathBuf> {
         let panel = &self.panels[self.active];
         if panel.archive_inner().is_some() || network::is_server_path(panel.path()) {
@@ -888,9 +987,6 @@ impl App {
         }
         if panel.is_mypc() {
             return panel.cursor.and_then(|i| panel.entries.get(i)).map(|e| PathBuf::from(&e.name)).filter(|p| p.is_dir());
-        }
-        if let Some(path) = panel.selected_paths().into_iter().find(|p| p.is_dir()) {
-            return Some(path);
         }
         Some(panel.path().clone())
     }
@@ -900,22 +996,35 @@ impl App {
             self.status = tx("이 위치에서는 공간 정리를 열 수 없습니다").into();
             return;
         };
+        let panel = &self.panels[self.active];
+        self.space_current_folder = if panel.is_mypc() { None } else { Some(panel.path().clone()) };
+        self.space_selected_folder = panel.selected_paths().into_iter().find(|p| p.is_dir());
         self.scan_choice = None;
         self.tools_open = false;
+        self.space_history.clear();
+        self.space_expanded.clear();
         self.start_space(root, large_tab);
     }
 
     pub(crate) fn start_space(&mut self, root: PathBuf, large_tab: bool) {
-        if self.tools_busy() {
-            return;
-        }
         self.space_open = true;
         self.space_large_tab = large_tab;
         self.space_root = Some(root.clone());
         self.space_report = None;
+        self.space_selected.clear();
+        self.space_review = false;
+        if self.tools_rx.is_some() {
+            // 대상을 바꾸면 돌던 검사를 취소하고, 취소가 끝나면 새 대상만 검사한다.
+            self.space_pending_root = Some(root);
+            self.cancel_tools();
+            self.status = tx("대상을 바꿔 다시 검사합니다").into();
+            return;
+        }
+        self.space_pending_root = None;
         let progress = std::sync::Arc::new(space::SpaceProgress::default());
         self.space_progress = Some(progress.clone());
         let use_index = self.indexing.ready_for_sizes(&root);
+        self.space_from_index = use_index;
         let shared = self.indexing.shared_index();
         let label = tx("공간 사용량 계산 중…").into();
         self.start_tools(
@@ -940,6 +1049,41 @@ impl App {
         );
     }
 
+    pub(crate) fn space_trash_selected(&mut self) {
+        let Some(report) = &self.space_report else { return };
+        let files: Vec<tools::DupFile> = report
+            .candidates
+            .iter()
+            .filter(|c| c.grade != space::SafetyGrade::SystemExcluded && self.space_selected.contains(&c.path))
+            .map(|c| tools::DupFile { path: c.path.clone(), size: c.size, modified: c.secs })
+            .collect();
+        if files.is_empty() {
+            self.status = tx("정리 후보를 먼저 고르세요").into();
+            return;
+        }
+        let scope = format!("{} · {}", tx("디스크 사용량 지도"), report.root.display());
+        self.open_cleanup_confirm(tx("정리 후보 휴지통으로 보내기").into(), scope, files);
+    }
+
+    pub(crate) fn toggle_space_expand(&mut self, path: PathBuf) {
+        if !self.space_expanded.remove(&path) {
+            self.space_expanded.insert(path.clone());
+            if !self.space_tree_children.contains_key(&path) && !self.space_tree_loading.contains(&path) {
+                self.space_tree_loading.insert(path.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.space_tree_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let progress = space::SpaceProgress::default();
+                    let cancel = std::sync::atomic::AtomicBool::new(false);
+                    let items = space::scan(&path, &cancel, &progress)
+                        .map(|report| report.items)
+                        .unwrap_or_default();
+                    let _ = tx.send((path, items));
+                });
+            }
+        }
+    }
+
     pub(crate) fn space_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.space_open {
             return None;
@@ -959,6 +1103,46 @@ impl App {
                 }))
         };
         let mut body: Vec<AnyElement> = Vec::new();
+        {
+            let basis = if self.space_progress.is_some() {
+                if self.space_from_index { tx("색인 기준") } else { tx("직접 검사") }
+            } else if let Some(report) = &self.space_report {
+                if report.from_index { tx("색인 기준") } else { tx("직접 검사") }
+            } else {
+                tx("직접 검사")
+            };
+            let (total_text, count_text) = if let Some(report) = &self.space_report {
+                (fmt_size(report.total), report.scanned)
+            } else if let Some(progress) = &self.space_progress {
+                (
+                    fmt_size(progress.bytes.load(std::sync::atomic::Ordering::Relaxed)),
+                    progress.scanned.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            } else {
+                (fmt_size(0), 0)
+            };
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(tf!("대상 {}", root.clone())))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("검사 기준 {} · 총 {} · 파일 {}개", basis, total_text, count_text)))
+                    .when_some(self.space_report.as_ref().filter(|r| r.skipped_folders > 0 || r.read_errors > 0), |d, report| {
+                        d.child(div().text_size(px(12.5)).text_color(t.muted).child(tf!(
+                            "부분 검사: 권한 등으로 건너뛴 폴더 {}개 · 읽기 오류 {}개",
+                            report.skipped_folders,
+                            report.read_errors
+                        )))
+                    })
+                    .into_any_element(),
+            );
+        }
         if let Some(progress) = &self.space_progress {
             let scanned = progress.scanned.load(std::sync::atomic::Ordering::Relaxed);
             let bytes = progress.bytes.load(std::sync::atomic::Ordering::Relaxed);
@@ -974,9 +1158,33 @@ impl App {
                     .bg(t.header_bg)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("공간 사용량 계산 중…")))
                     .child(div().text_color(t.muted).child(tf!("파일 {}개 · {}", scanned, fmt_size(bytes))))
-                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("취소할 수 있습니다. 삭제는 하지 않습니다")))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("취소할 수 있습니다. 삭제는 하지 않습니다. 취소해도 지금까지 찾은 결과는 남습니다")))
                     .into_any_element(),
             );
+            if let Ok(slot) = progress.partial.lock() {
+                if let Some(partial) = slot.as_ref() {
+                    body.push(div().font_weight(FontWeight::BOLD).child(tx("지금까지 찾은 큰 항목 (중간 결과)")).into_any_element());
+                    for item in partial.items.iter().take(12) {
+                        let percent = if partial.total > 0 { item.size as f64 * 100.0 / partial.total as f64 } else { 0.0 };
+                        body.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(t.border)
+                                .child(div().w(px(180.)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| item.path.display().to_string())))
+                                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(item.path.display().to_string()))
+                                .child(div().w(px(92.)).flex_none().child(fmt_size(item.size)))
+                                .child(div().w(px(76.)).flex_none().text_color(t.muted).child(tf!("전체 {}%", format!("{percent:.1}"))))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
         } else if let Some(report) = &self.space_report {
             let source = if report.from_index {
                 tx("색인 기준")
@@ -995,8 +1203,179 @@ impl App {
                     .child(div().text_color(t.muted).child(tf!("파일 {}개 · {}", report.scanned, source)))
                     .into_any_element(),
             );
+            // 필터와 정리 후보. 후보는 기본 선택 0개이며 이유·날짜·안전 등급을 함께 본다.
+            {
+                let query = if self.input_mode == InputMode::SpaceSearch {
+                    self.input.text.clone()
+                } else {
+                    self.space_query.clone()
+                };
+                let kind_labels = ["전체 종류", "영상", "그림", "음성", "압축", "문서", "기타"];
+                let mut filter_row = div().flex().flex_row().flex_wrap().items_center().gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("필터")));
+                for (i, label) in kind_labels.iter().enumerate() {
+                    let id = format!("space_kind:{i}");
+                    filter_row = filter_row.child(
+                        ui_panel::small_button(&t, ("space-kind", i))
+                            .when(self.space_kind_filter as usize == i, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                            .child(tx(label))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&id, cx);
+                                cx.notify();
+                            })),
+                    );
+                }
+                let size_label = if self.space_min_size == 0 {
+                    tx("크기 전체").to_string()
+                } else {
+                    tf!("{} 이상", fmt_size(self.space_min_size))
+                };
+                let age_label = if self.space_min_age_days == 0 {
+                    tx("오래된 정도 전체").to_string()
+                } else {
+                    tf!("{}일 이상 오래됨", self.space_min_age_days)
+                };
+                filter_row = filter_row
+                    .child(ui_panel::small_button(&t, "space_size_cycle").child(size_label).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_size_cycle", cx);
+                        cx.notify();
+                    })))
+                    .child(ui_panel::small_button(&t, "space_age_cycle").child(age_label).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_age_cycle", cx);
+                        cx.notify();
+                    })))
+                    .child(ui_panel::small_button(&t, "space_search").child(if query.is_empty() {
+                        tx("검색").to_string()
+                    } else {
+                        tf!("검색: {}", query)
+                    }).on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_search", cx);
+                        cx.notify();
+                    })));
+                if self.input_mode == InputMode::SpaceSearch {
+                    filter_row = filter_row.child(
+                        div().px_2().py_1().rounded(px(6.)).border_1().border_color(t.accent).bg(t.header_bg)
+                            .child(format!("{}▏", self.input.text)),
+                    );
+                }
+                body.push(filter_row.into_any_element());
+                body.push(
+                    div().text_size(px(12.5)).text_color(t.muted).child(tx(
+                        "색 구분: 영상 파랑 · 그림 초록 · 음성 보라 · 압축 주황 · 문서 청록 · 폴더/기타 회색",
+                    )).into_any_element(),
+                );
+
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let matches = |path: &PathBuf, size: u64, secs: u64, is_dir: bool| {
+                    let kind_ok = match self.space_kind_filter {
+                        0 => true,
+                        1 => !is_dir && space::file_kind(path) == space::FileKind::Video,
+                        2 => !is_dir && space::file_kind(path) == space::FileKind::Image,
+                        3 => !is_dir && space::file_kind(path) == space::FileKind::Audio,
+                        4 => !is_dir && space::file_kind(path) == space::FileKind::Archive,
+                        5 => !is_dir && space::file_kind(path) == space::FileKind::Document,
+                        _ => is_dir || space::file_kind(path) == space::FileKind::Other,
+                    };
+                    kind_ok
+                        && size >= self.space_min_size
+                        && (self.space_min_age_days == 0
+                            || now_secs.saturating_sub(secs) >= self.space_min_age_days * 86_400)
+                        && (query.is_empty()
+                            || path.to_string_lossy().to_lowercase().contains(&query.to_lowercase()))
+                };
+                let shown_candidates: Vec<(usize, &space::CleanupCandidate)> = report
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| matches(&c.path, c.size, c.secs, c.is_dir))
+                    .collect();
+                let selected: Vec<&space::CleanupCandidate> = report
+                    .candidates
+                    .iter()
+                    .filter(|c| c.grade != space::SafetyGrade::SystemExcluded && self.space_selected.contains(&c.path))
+                    .collect();
+                let selected_size: u64 = selected.iter().map(|c| c.size).sum();
+                body.push(
+                    div().flex().flex_row().items_center().gap_2()
+                        .child(div().flex_1().font_weight(FontWeight::BOLD).child(tf!(
+                            "정리 후보 추천 {}개 · 고른 것 {}개 · {}",
+                            shown_candidates.len(),
+                            selected.len(),
+                            fmt_size(selected_size)
+                        )))
+                        .child(ui_panel::small_button(&t, "space_review").child(tx("선택 항목 검토")).on_click(cx.listener(|this, _, _, cx| {
+                            this.action("space_review", cx);
+                            cx.notify();
+                        })))
+                        .into_any_element(),
+                );
+                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx(
+                    "이름만으로 지워도 된다고 단정하지 않습니다. 이유와 마지막 수정 날짜를 보고 직접 고르세요. 기본 선택은 0개입니다",
+                )).into_any_element());
+                if self.space_review {
+                    let mut review = div().flex().flex_col().gap_2().p_3().rounded(px(10.)).border_1()
+                        .border_color(t.accent).bg(t.header_bg)
+                        .child(div().font_weight(FontWeight::BOLD).child(tf!(
+                            "선택 항목 검토 · {}개 · 합계 {}",
+                            selected.len(),
+                            fmt_size(selected_size)
+                        )));
+                    for cand in selected.iter().take(30) {
+                        review = review.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                            .child(format!("{} · {}", fmt_size(cand.size), cand.path.display())));
+                    }
+                    if selected.len() > 30 {
+                        review = review.child(div().text_color(t.muted).child(tf!("외 {}개", selected.len() - 30)));
+                    }
+                    review = review.child(
+                        ui_panel::small_button(&t, "space_trash_selected")
+                            .child(tx("검토한 항목 휴지통으로 보내기"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.action("space_trash_selected", cx);
+                                cx.notify();
+                            })),
+                    );
+                    body.push(review.into_any_element());
+                }
+                for (i, cand) in shown_candidates.iter().take(40) {
+                    let select = format!("space_select:{i}");
+                    let checked = self.space_selected.contains(&cand.path);
+                    let selectable = cand.grade != space::SafetyGrade::SystemExcluded;
+                    body.push(
+                        div().flex_none().flex().flex_row().items_center().gap_2().px_2().py_1()
+                            .rounded(px(8.)).border_1().border_color(t.border)
+                            .child(
+                                ui_panel::small_button(&t, ("space-select", *i))
+                                    .when(checked, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                                    .when(!selectable, |d| d.text_color(t.disabled))
+                                    .child(if checked { "✓" } else { "○" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if selectable {
+                                            this.action(&select, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().w(px(92.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(fmt_size(cand.size)))
+                            .child(
+                                div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(1.))
+                                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(cand.path.display().to_string()))
+                                    .child(div().text_size(px(12.)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                                        .child(tf!("{} · 마지막 수정 {}", tx(cand.reason), fmt_date(cand.secs)))),
+                            )
+                            .child(div().flex_none().px_2().py_1().rounded(px(6.)).bg(t.header_bg)
+                                .child(tx(cand.grade.label())))
+                            .into_any_element(),
+                    );
+                }
+                if shown_candidates.is_empty() {
+                    body.push(div().text_color(t.muted).child(tx("필터에 맞는 정리 후보가 없습니다")).into_any_element());
+                }
+            }
             if self.space_large_tab {
-                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("현재 폴더·드라이브 아래 큰 파일 상위 목록입니다. 이름 검색의 size: 조건과는 별도입니다")).into_any_element());
+                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("고른 대상 아래 큰 파일 상위 목록입니다. 이름 검색의 size: 조건과는 별도입니다")).into_any_element());
                 for (i, item) in report.large_files.iter().enumerate() {
                     let reveal = format!("space_reveal:large:{i}");
                     let basket = format!("space_basket:large:{i}");
@@ -1030,51 +1409,148 @@ impl App {
                     body.push(div().text_color(t.muted).child(tx("큰 파일이 없습니다")).into_any_element());
                 }
             } else {
-                // 네모 지도: 큰 항목부터 한 줄씩, 폭이 크기에 비례한다.
-                let max = report.items.first().map_or(1, |i| i.size).max(1);
-                let colors = [0x3a7bd5u32, 0x2f9e6e, 0xf2c14e, 0xe07a5f, 0x7c6bd9, 0x3aa6a0];
+                // 막대: 길이는 전체 대비 비율 그대로다. 배경 전체 너비가 100%다.
                 for (i, item) in report.items.iter().take(24).enumerate() {
-                    let ratio = (item.size as f32 / max as f32).clamp(0.03, 1.0);
-                    let percent = if report.total > 0 {
-                        item.size as f64 * 100.0 / report.total as f64
+                    let ratio = if report.total > 0 {
+                        (item.size as f32 / report.total as f32).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
+                    let percent = ratio as f64 * 100.0;
                     let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| item.path.display().to_string());
-                    let open = format!("space_open:{i}");
+                    let open = if item.is_dir {
+                        format!("space_drill:{i}")
+                    } else {
+                        format!("space_reveal:item:{i}")
+                    };
+                    let color = if item.is_dir {
+                        0x8a8f98u32
+                    } else {
+                        match space::file_kind(&item.path) {
+                            space::FileKind::Video => 0x3a7bd5,
+                            space::FileKind::Image => 0x2f9e6e,
+                            space::FileKind::Audio => 0x7c6bd9,
+                            space::FileKind::Archive => 0xe07a5f,
+                            space::FileKind::Document => 0x3aa6a0,
+                            space::FileKind::Other => 0x8a8f98,
+                        }
+                    };
+                    let tip_text: gpui::SharedString = format!(
+                        "{} · {} · 전체 {:.1}%",
+                        item.path.display(),
+                        fmt_size(item.size),
+                        percent
+                    )
+                    .into();
+                    let bar = div()
+                        .id(("space-map", i))
+                        .flex_none()
+                        .relative()
+                        .h(px(38.))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.header_bg)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.action(&open, cx);
+                            cx.notify();
+                        }))
+                        .child(div().absolute().left(px(0.)).top(px(0.)).h_full().w(relative(ratio)).bg(rgba((color << 8) | 0x66)))
+                        .child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .text_color(t.text)
+                                .child(div().w(px(180.)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name))
+                                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(item.path.display().to_string()))
+                                .child(div().w(px(92.)).flex_none().text_right().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
+                                .child(div().w(px(76.)).flex_none().text_color(t.muted).child(tf!("전체 {}%", format!("{percent:.1}")))),
+                        );
+                    body.push(ui_panel::with_tip(bar, &t, tip_text).into_any_element());
+                }
+                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("폴더 막대를 누르면 그 폴더 안으로 들어가 하부를 봅니다")).into_any_element());
+                body.push(div().flex_none().pt_2().font_weight(FontWeight::BOLD).child(tx("하부 트리")).into_any_element());
+                body.push(div().text_size(px(12.5)).text_color(t.muted).child(tx("▶를 누르면 하위 항목을 펼치고, 폴더 이름을 누르면 안으로 들어갑니다")).into_any_element());
+                for (i, item) in report.items.iter().take(40).enumerate() {
+                    let percent = if report.total > 0 { item.size as f64 * 100.0 / report.total as f64 } else { 0.0 };
+                    let ratio = (percent / 100.0).clamp(0.0, 1.0) as f32;
+                    let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| item.path.display().to_string());
+                    let expanded = self.space_expanded.contains(&item.path);
+                    let expand = format!("space_expand:{i}");
+                    let drill = format!("space_drill:{i}");
                     body.push(
-                        div()
-                            .id(("space-map", i))
-                            .flex_none()
-                            .relative()
-                            .h(px(34.))
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(t.border)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.action(&open, cx);
-                                cx.notify();
-                            }))
-                            .child(div().absolute().left(px(0.)).top(px(0.)).h_full().w(relative(ratio)).bg(rgba((colors[i % colors.len()] << 8) | 0x66)))
+                        div().flex_none().relative().h(px(34.)).rounded(px(8.)).overflow_hidden().border_1().border_color(t.border).bg(t.header_bg)
+                            .child(div().absolute().left(px(0.)).top(px(0.)).h_full().w(relative(ratio)).bg(rgba(0x3a7bd566)))
                             .child(
-                                div()
-                                    .relative()
-                                    .h_full()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .text_color(t.text)
-                                    .child(div().flex_none().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name))
+                                div().relative().h_full().flex().flex_row().items_center().gap_2().px_2()
+                                    .child(if item.is_dir {
+                                        ui_panel::small_button(&t, ("space-expand", i))
+                                            .child(if expanded { "▼" } else { "▶" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action(&expand, cx);
+                                                cx.notify();
+                                            }))
+                                            .into_any_element()
+                                    } else {
+                                        div().w(px(24.)).flex_none().into_any_element()
+                                    })
+                                    .child(
+                                        div().id(("space-tree-name", i)).w(px(200.)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD)
+                                            .when(item.is_dir, |d| d.cursor_pointer())
+                                            .child(name)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action(&drill, cx);
+                                                cx.notify();
+                                            })),
+                                    )
                                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(item.path.display().to_string()))
-                                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
-                                    .child(div().flex_none().w(px(58.)).text_color(t.muted).child(tf!("전체 {}%", format!("{percent:.1}")))),
+                                    .child(div().w(px(92.)).flex_none().text_right().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
+                                    .child(div().w(px(76.)).flex_none().text_color(t.muted).child(tf!("전체 {}%", format!("{percent:.1}")))),
                             )
                             .into_any_element(),
                     );
+                    if expanded {
+                        if self.space_tree_loading.contains(&item.path) {
+                            body.push(div().pl(px(36.)).text_color(t.muted).child(tx("하위 항목 읽는 중…")).into_any_element());
+                        } else if let Some(children) = self.space_tree_children.get(&item.path) {
+                            for child in children.iter().take(30) {
+                                let child_percent = if report.total > 0 { child.size as f64 * 100.0 / report.total as f64 } else { 0.0 };
+                                let child_ratio = (child_percent / 100.0).clamp(0.0, 1.0) as f32;
+                                let child_name = child.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| child.path.display().to_string());
+                                let drill_path = format!("space_drill_path:{}", child.path.display());
+                                body.push(
+                                    div().flex_none().relative().h(px(32.)).ml(px(28.)).rounded(px(8.)).overflow_hidden().border_1().border_color(t.border).bg(t.header_bg)
+                                        .child(div().absolute().left(px(0.)).top(px(0.)).h_full().w(relative(child_ratio)).bg(rgba(0x2f9e6e55)))
+                                        .child(
+                                            div().relative().h_full().flex().flex_row().items_center().gap_2().px_2()
+                                                .child(
+                                                    div().id(child.path.display().to_string()).w(px(200.)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                                                        .when(child.is_dir, |d| d.cursor_pointer().font_weight(FontWeight::SEMIBOLD))
+                                                        .child(child_name)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.action(&drill_path, cx);
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(child.path.display().to_string()))
+                                                .child(div().w(px(92.)).flex_none().text_right().child(fmt_size(child.size)))
+                                                .child(div().w(px(76.)).flex_none().text_color(t.muted).child(tf!("전체 {}%", format!("{child_percent:.1}")))),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            if children.is_empty() {
+                                body.push(div().pl(px(36.)).text_color(t.muted).child(tx("하위 항목이 없습니다")).into_any_element());
+                            }
+                        }
+                    }
                 }
                 body.push(div().flex_none().pt_2().font_weight(FontWeight::BOLD).child(tx("큰 폴더·파일")).into_any_element());
                 for (i, item) in report.items.iter().enumerate() {
@@ -1116,6 +1592,93 @@ impl App {
             }
         }
 
+        let target_button = |id: String, label: String, active: bool, enabled: bool, cx: &mut Context<Self>| {
+            ui_panel::small_button(&t, id.clone())
+                .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if enabled {
+                        this.action(&id, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let current_root = self.space_root.clone();
+        let mut target_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tx("대상")))
+            .child(target_button(
+                "space_target:current".into(),
+                tx("현재 폴더").into(),
+                self.space_current_folder.is_some() && current_root == self.space_current_folder,
+                self.space_current_folder.is_some(),
+                cx,
+            ))
+            .child(target_button(
+                "space_target:selected".into(),
+                tx("목록에서 고른 폴더").into(),
+                self.space_selected_folder.is_some() && current_root == self.space_selected_folder,
+                self.space_selected_folder.is_some(),
+                cx,
+            ))
+            .child(target_button("space_pick".into(), tx("폴더 직접 고르기").into(), false, true, cx));
+        for drive in mypc::drive_roots() {
+            let root = PathBuf::from(&drive);
+            target_row = target_row.child(target_button(
+                format!("space_drive:{drive}"),
+                drive.clone(),
+                current_root.as_ref() == Some(&root),
+                true,
+                cx,
+            ));
+        }
+        let mut crumb_row = div().flex().flex_row().flex_wrap().items_center().gap_2()
+            .child(
+                ui_panel::small_button(&t, "space_back")
+                    .when(self.space_history.is_empty(), |d| d.text_color(t.disabled))
+                    .child(tx("뒤로"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_back", cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                ui_panel::small_button(&t, "space_up")
+                    .child(tx("상위 폴더"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.action("space_up", cx);
+                        cx.notify();
+                    })),
+            );
+        if let Some(root_path) = self.space_root.clone() {
+            let mut ancestors: Vec<PathBuf> = root_path.ancestors().map(|p| p.to_path_buf()).collect();
+            ancestors.reverse();
+            for (ci, ancestor) in ancestors.iter().enumerate() {
+                let label = ancestor
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| ancestor.display().to_string());
+                let id = format!("space_crumb:{}", ancestor.display());
+                let active = ancestor == &root_path;
+                crumb_row = crumb_row
+                    .child(div().text_color(t.muted).child("›"))
+                    .child(
+                        ui_panel::small_button(&t, ("space-crumb", ci))
+                            .when(active, |d| d.bg(t.selected_bg).text_color(t.selected_text).font_weight(FontWeight::BOLD))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&id, cx);
+                                cx.notify();
+                            })),
+                    );
+            }
+        }
         let panel = div()
             .id("spacepanel")
             .occlude()
@@ -1155,6 +1718,8 @@ impl App {
                         cx.notify();
                     }))),
             )
+            .child(target_row)
+            .child(crumb_row)
             .child(
                 div()
                     .id("spacebody")
@@ -1361,20 +1926,39 @@ impl App {
         )
     }
 
+    fn scan_progress_text(&self, progress: &scan_cache::ScanProgress) -> String {
+        let (stage, done, total, rate, eta) = progress.snapshot();
+        let label = match stage {
+            scan_cache::STAGE_PREFIX => tx("같은 크기 파일 앞부분 비교 중…"),
+            scan_cache::STAGE_FULL => tx("같은 크기 파일 내용 비교 중…"),
+            scan_cache::STAGE_SIMILAR => tx("비슷한 그림 후보 확인 중…"),
+            _ => tx("파일 확인 중…"),
+        };
+        let cached = progress.cached.load(std::sync::atomic::Ordering::Relaxed);
+        let workers = progress.workers.load(std::sync::atomic::Ordering::Relaxed);
+        if total == 0 {
+            return tf!("{} · {}개 확인", label, done);
+        }
+        let percent = (done.saturating_mul(100) / total).min(100);
+        match eta {
+            Some(seconds) => tf!(
+                "{} · {} / {}개 · {}% · 초당 {}개 · 남은 시간 약 {}초 · 캐시 {}개 · 일꾼 {}개",
+                label, done, total, percent, format!("{rate:.0}"), seconds, cached, workers
+            ),
+            None => tf!(
+                "{} · {} / {}개 · {}% · 캐시 {}개 · 일꾼 {}개",
+                label, done, total, percent, cached, workers
+            ),
+        }
+    }
+
     fn duplicate_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.duplicate_scanning {
-            let (scanned, hashed, hash_total) = self.duplicate_progress.as_ref().map_or((0, 0, 0), |p| {
-                (
-                    p.scanned.load(std::sync::atomic::Ordering::Relaxed),
-                    p.hashed.load(std::sync::atomic::Ordering::Relaxed),
-                    p.hash_total.load(std::sync::atomic::Ordering::Relaxed),
-                )
-            });
-            let stage = if hash_total == 0 {
-                tf!("파일 {}개 확인 중…", scanned)
-            } else {
-                tf!("같은 크기 파일 내용 비교 중… {} / {}", hashed, hash_total)
-            };
+            let stage = self
+                .duplicate_progress
+                .as_ref()
+                .map(|p| self.scan_progress_text(p))
+                .unwrap_or_default();
             let scope_text = self.scan_scope_current.as_ref().map(|scope| self.scope_summary(scope)).unwrap_or_default();
             return Some(
                 div()
@@ -1766,23 +2350,12 @@ impl App {
 
     fn photo_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.photo_scanning {
-            let (scanned, hashed, hash_total, similar, similar_total) = self.photo_progress.as_ref().map_or((0, 0, 0, 0, 0), |p| {
-                (
-                    p.scanned.load(std::sync::atomic::Ordering::Relaxed),
-                    p.hashed.load(std::sync::atomic::Ordering::Relaxed),
-                    p.hash_total.load(std::sync::atomic::Ordering::Relaxed),
-                    p.similar.load(std::sync::atomic::Ordering::Relaxed),
-                    p.similar_total.load(std::sync::atomic::Ordering::Relaxed),
-                )
-            });
             let scope_text = self.scan_scope_current.as_ref().map(|scope| self.scope_summary(scope)).unwrap_or_default();
-            let stage = if similar_total > 0 {
-                tf!("비슷한 그림 후보 확인 중… {} / {}", similar, similar_total)
-            } else if hash_total > 0 {
-                tf!("같은 크기 그림 내용 비교 중… {} / {}", hashed, hash_total)
-            } else {
-                tf!("그림 {}개 확인 중…", scanned)
-            };
+            let stage = self
+                .photo_progress
+                .as_ref()
+                .map(|p| self.scan_progress_text(&p.scan))
+                .unwrap_or_default();
             return Some(
                 div()
                     .flex_1()
@@ -1818,6 +2391,13 @@ impl App {
         let reclaimable = state.exact.reclaimable();
         let similar_limited = state.similar_limited;
         let similar_checked = state.similar_checked;
+        let similar_running = state.similar_running;
+        let similar_pending = state.similar_pending.len();
+        let similar_progress = self
+            .photo_progress
+            .as_ref()
+            .map(|p| self.scan_progress_text(&p.scan))
+            .unwrap_or_default();
         let shown_exact = state.shown_exact.min(exact_count);
         let shown_similar = state.shown_similar.min(similar_count);
         let shown_candidates = state.shown_candidates.min(state.candidates.len());
@@ -1871,6 +2451,34 @@ impl App {
                 )
                 .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root.clone()))
                 .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("완전히 같은 그림에서 아낄 수 있는 공간 {}", fmt_size(reclaimable))))
+                .when(similar_running, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_size(px(12.5)).text_color(t.accent).child(similar_progress.clone()))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("같은 그림과 정리 후보는 먼저 볼 수 있습니다")))
+                            .child(ui_panel::small_button(t, "photo_similar_cancel").child(tx("비슷한 그림 검사 취소")).on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_tools();
+                                cx.notify();
+                            }))),
+                    )
+                })
+                .when(!similar_running && similar_pending > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("비슷한 그림 검사가 남아 있습니다 · {}개", similar_pending)))
+                            .child(action_button("photo_similar_start", "비슷한 그림 검사 시작", true, cx)),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -1898,7 +2506,7 @@ impl App {
                 .into_any_element(),
         );
 
-        if exact_count == 0 && similar_count == 0 && candidate_total == 0 {
+        if exact_count == 0 && similar_count == 0 && candidate_total == 0 && !similar_running && similar_pending == 0 {
             body.push(
                 div()
                     .flex_none()
@@ -2007,7 +2615,14 @@ impl App {
                 .into_any_element(),
         );
         if similar_groups.is_empty() {
-            body.push(div().p_3().rounded(px(10.)).border_1().border_color(t.border).text_color(t.muted).child(tx("비슷한 그림 후보가 없습니다")).into_any_element());
+            let text = if similar_running {
+                similar_progress.clone()
+            } else if similar_pending > 0 {
+                tf!("비슷한 그림 검사가 남아 있습니다 · {}개", similar_pending)
+            } else {
+                tx("비슷한 그림 후보가 없습니다").to_string()
+            };
+            body.push(div().p_3().rounded(px(10.)).border_1().border_color(t.border).text_color(t.muted).child(text).into_any_element());
         }
         for (group_index, group) in similar_groups.iter().enumerate() {
             let mut cards = Vec::new();

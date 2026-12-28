@@ -1,6 +1,8 @@
 //! 중복 묶음의 추천·선택 상태. 화면과 떨어져 있어 다음 그림 정리 모드도 그대로 재사용한다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use crate::scan_scope::{ScanScope, ScopeKind};
 use std::path::{Path, PathBuf};
 
@@ -144,6 +146,108 @@ impl DuplicateState {
         self.selected.retain(|p| !paths.contains(p));
         self.shown_groups = self.shown_groups.min(self.groups.len().max(40));
     }
+}
+
+const PREFIX_HASH_MIN_BYTES: u64 = 1024 * 1024;
+
+/// 완전히 같은 파일 묶음. 같은 크기만 보고, 큰 파일은 앞부분 해시로
+/// 먼저 거른 뒤 남은 후보만 전체 해시한다. 설정 병렬 옵션과 무관하게
+/// 로컬 최대 4개, 네트워크 최대 2개로 나눠 읽는다.
+pub fn exact_groups(
+    files: &[DupFile],
+    cancel: &AtomicBool,
+    progress: &crate::scan_cache::ScanProgress,
+    cache: &Mutex<crate::scan_cache::ScanCache>,
+) -> Option<Vec<(u64, Vec<DupFile>)>> {
+    let mut by_size: HashMap<u64, Vec<DupFile>> = HashMap::new();
+    for file in files {
+        if file.size > 0 {
+            by_size.entry(file.size).or_default().push(file.clone());
+        }
+    }
+    let candidates: Vec<DupFile> = by_size
+        .values()
+        .filter(|files| files.len() > 1)
+        .flat_map(|files| files.iter().cloned())
+        .collect();
+    let workers = crate::scan_cache::scan_workers(candidates.iter().map(|f| f.path.as_path()));
+    progress.workers.store(workers, Ordering::Relaxed);
+
+    // 1단계: 큰 파일만 앞부분 해시. 작은 파일은 전체 해시가 곧 앞부분이다.
+    let large: Vec<DupFile> = candidates.iter().filter(|f| f.size > PREFIX_HASH_MIN_BYTES).cloned().collect();
+    let mut prefix_groups: HashMap<(u64, [u8; 32]), Vec<DupFile>> = HashMap::new();
+    if !large.is_empty() {
+        progress.set_stage(crate::scan_cache::STAGE_PREFIX, large.len());
+        let hashes = crate::parallel::map_ordered_limit(&large, workers, |file| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(hash) = cache.lock().unwrap_or_else(|e| e.into_inner()).prefix(file) {
+                progress.cached.fetch_add(1, Ordering::Relaxed);
+                progress.hashed.fetch_add(1, Ordering::Relaxed);
+                return Some(hash);
+            }
+            let hash = crate::tools::hash_file_prefix_cancel(&file.path, cancel);
+            if let Some(hash) = hash {
+                cache.lock().unwrap_or_else(|e| e.into_inner()).put_prefix(file, hash);
+            }
+            progress.hashed.fetch_add(1, Ordering::Relaxed);
+            hash
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        for (file, hash) in large.into_iter().zip(hashes) {
+            if let Some(hash) = hash {
+                prefix_groups.entry((file.size, hash)).or_default().push(file);
+            }
+        }
+    }
+
+    // 2단계: 작은 파일 전부 + 앞부분이 같은 큰 파일만 전체 해시.
+    let mut full_candidates: Vec<DupFile> =
+        candidates.into_iter().filter(|f| f.size <= PREFIX_HASH_MIN_BYTES).collect();
+    for (_, files) in prefix_groups {
+        if files.len() > 1 {
+            full_candidates.extend(files);
+        }
+    }
+    progress.set_stage(crate::scan_cache::STAGE_FULL, full_candidates.len());
+    let hashes = crate::parallel::map_ordered_limit(&full_candidates, workers, |file| {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(hash) = cache.lock().unwrap_or_else(|e| e.into_inner()).full(file) {
+            progress.cached.fetch_add(1, Ordering::Relaxed);
+            progress.hashed.fetch_add(1, Ordering::Relaxed);
+            return Some(hash);
+        }
+        let hash = crate::tools::hash_file_cancel(&file.path, cancel);
+        if let Some(hash) = hash {
+            cache.lock().unwrap_or_else(|e| e.into_inner()).put_full(file, hash);
+        }
+        progress.hashed.fetch_add(1, Ordering::Relaxed);
+        hash
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut by_hash: HashMap<(u64, [u8; 32]), Vec<DupFile>> = HashMap::new();
+    for (file, hash) in full_candidates.into_iter().zip(hashes) {
+        if let Some(hash) = hash {
+            by_hash.entry((file.size, hash)).or_default().push(file);
+        }
+    }
+    let mut groups: Vec<(u64, Vec<DupFile>)> = by_hash
+        .into_iter()
+        .filter(|(_, files)| files.len() > 1)
+        .map(|((size, _), mut files)| {
+            files.sort_by(|a, b| a.path.cmp(&b.path));
+            (size, files)
+        })
+        .collect();
+    groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1[0].path.cmp(&b.1[0].path)));
+    Some(groups)
 }
 
 pub(crate) fn copy_like_name(path: &Path) -> bool {

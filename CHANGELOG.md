@@ -2,6 +2,26 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.66 (2026-12-28)
+
+### English
+
+- Menu convenience: view mode, sort, panel count, preview, folder sizes, hidden files, file extensions, and theme are in the View menu; index, parallel processing, and the check cache toggles are in the Settings menu. Current values are checked, apply immediately, and stay in sync with the Settings window.
+- Photo cleanup and duplicate checks now read in parallel automatically (local up to 4 workers, network up to 2), regardless of the parallel-processing setting. Exact duplicates and cleanup candidates appear first while similar photos continue in the background; progress shows stage, count, speed, and estimated time left.
+- Added a check cache (Settings, on by default): path, size, and modified time with hashes/photo fingerprints are stored in scan-cache.txt in the settings folder, up to 50,000 entries, so unchanged files are not read again. It can be turned off or cleared. Large same-size files are filtered by a prefix hash before full hashing.
+- Disk usage map: opens on the current folder, target can be switched to a selected folder, a picked folder, or a drive, with path, basis, total, and file count shown. Bar length is now the true share of the total. Folder bars drill inside, with breadcrumb, Back/Parent, and an expandable subtree. Cleanup candidates with reasons, dates, and safety grades, kind/size/age/search filters, partial-scan counts, and interim results were added. Nothing is selected by default.
+- Choice popups (copy/move/delete/overwrite/cleanup) now use large box buttons: the chosen box is filled, bold, checked, and focus-bordered; confirm buttons name the action and dangerous actions are red; count, size, and representative paths are summarized. Arrow keys/Tab move, Enter runs, Esc cancels.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 메뉴 편의: 보기 방식·정렬·패널 수·미리보기·폴더 크기·숨김 파일·파일 확장명·테마를 보기 메뉴에서, 색인·병렬처리·검사 캐시를 설정 메뉴에서 바로 바꿉니다. 지금 값에 체크가 붙고 바로 적용·저장되며 설정 창과 같은 값을 봅니다.
+- 그림 정리와 중복 검사가 설정 병렬 옵션과 무관하게 자동으로 나눠 읽습니다(로컬 최대 4개, 네트워크 최대 2개). 완전히 같은 그림과 정리 후보를 먼저 보여 주고 비슷한 그림은 뒤에서 이어서 검사하며, 진행 단계·개수·속도·남은 시간을 표시합니다.
+- 검사 캐시를 추가했습니다(설정, 기본 켜짐). 파일 경로·크기·수정시각과 해시·그림 지문을 설정 폴더 scan-cache.txt에 최대 50,000개까지 저장해 바뀌지 않은 파일을 다시 읽지 않습니다. 끄기와 지우기가 됩니다. 큰 같은 크기 파일은 앞부분 해시로 먼저 거른 뒤 전체를 읽습니다.
+- 디스크 사용량 지도: 현재 폴더를 기본으로 열고, 목록에서 고른 폴더·직접 고른 폴더·드라이브로 대상을 바꿀 수 있으며 실제 경로·검사 기준·총 크기·파일 수를 표시합니다. 막대 길이는 전체 대비 비율 그대로입니다. 폴더 막대를 누르면 안으로 들어가고, 위쪽 경로·뒤로·상위 버튼과 펼치는 하부 트리가 있습니다. 이유·날짜·안전 등급이 있는 정리 후보, 종류·크기·오래된 정도·검색 필터, 부분 검사 표시, 중간 결과를 추가했습니다. 기본 선택은 0개입니다.
+- 복사·이동·삭제·덮어쓰기·정리 확인 팝업의 선택지를 큰 박스 버튼으로 만들었습니다. 고른 박스는 색 채움·굵은 글자·체크·포커스 테두리로 표시되고, 확인 버튼에는 동작 이름이 적히며 위험한 동작은 빨간색입니다. 개수·크기·대표 경로를 요약합니다. 방향키·Tab 이동, Enter 실행, Esc 취소가 됩니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
 ## 0.21.65 (2026-12-28)
 
 ### English

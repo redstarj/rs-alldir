@@ -1109,6 +1109,8 @@ impl App {
                             row(&t, tx("동기 탐색"), tx("한 패널이 옮기면 다른 패널도 같은 상대 위치로 따라갑니다"), switch(&t, "sync_nav", s.sync_nav, cx)),
                             row(&t, tx("폴더 크기 표시"), tx("기본 꺼짐. 켜면 보이는 폴더만 뒤에서 계산합니다. 끄면 돌던 계산도 멈춥니다"), switch(&t, "folder_size", s.folder_size, cx)),
                             row(&t, tx("병렬처리 (고사양 PC 추천)"), tx("기본 꺼짐. 켜면 압축 풀기와 문서 내용 검색을 여러 코어에 나눠 돌립니다. 코어가 많고 SSD인 PC에서 체감이 크고, 오래된 PC나 HDD에서는 오히려 느려지거나 다른 작업이 버벅일 수 있습니다"), switch(&t, "parallel", s.parallel, cx)),
+                            row(&t, tx("검사 캐시"), tx("기본 켬. 중복·그림 검사의 해시와 그림 지문을 설정 폴더에 저장해 다시 검사할 때 파일을 또 읽지 않습니다. 파일 경로가 저장되므로 싫으면 끄세요. 최대 50,000개까지만 두고 오래 안 쓴 기록부터 지웁니다"), switch(&t, "scan_cache", s.scan_cache, cx)),
+                            row(&t, tx("검사 캐시 지우기"), tx("저장된 파일 경로·해시·그림 지문을 모두 지웁니다. 다음 검사는 처음부터 다시 읽습니다"), button(&t, tx("지우기"), "scan_cache_clear", cx)),
                             row(&t, tx("작업공간·확장자 색상"), tx("저장·복원과 색상 규칙은 도구 창에서"), button(&t, tx("도구 열기"), "tools_open", cx)),
                         ],
                     ),
@@ -1794,6 +1796,11 @@ impl App {
                 "parallel" => {
                     self.settings.parallel = !self.settings.parallel;
                     crate::parallel::set_enabled(self.settings.parallel);
+                }
+                "scan_cache" => self.settings.scan_cache = !self.settings.scan_cache,
+                "scan_cache_clear" => {
+                    crate::scan_cache::clear_default();
+                    self.status = tx("검사 캐시를 지웠습니다").into();
                 }
                 "mem_trim" => {
                     crate::memtrim::trim("manual");

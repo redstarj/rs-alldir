@@ -75,6 +75,7 @@ mod command_palette;
 mod space;
 mod duplicates;
 mod photo_cleanup;
+mod scan_cache;
 mod scan_scope;
 mod manual;
 
@@ -222,6 +223,8 @@ enum InputMode {
     ManualSearch,
     /// 대량 휴지통 이동 안전 확인 개수 입력.
     CleanupCount,
+    /// 사용량 지도 검색 입력.
+    SpaceSearch,
 }
 
 /// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
@@ -702,6 +705,21 @@ struct App {
     space_open: bool,
     space_large_tab: bool,
     space_root: Option<PathBuf>,
+    space_current_folder: Option<PathBuf>,
+    space_selected_folder: Option<PathBuf>,
+    space_pending_root: Option<PathBuf>,
+    space_from_index: bool,
+    space_kind_filter: u8,
+    space_min_size: u64,
+    space_min_age_days: u64,
+    space_query: String,
+    space_selected: std::collections::HashSet<PathBuf>,
+    space_review: bool,
+    space_history: Vec<PathBuf>,
+    space_expanded: std::collections::HashSet<PathBuf>,
+    space_tree_children: std::collections::HashMap<PathBuf, Vec<space::SpaceItem>>,
+    space_tree_loading: std::collections::HashSet<PathBuf>,
+    space_tree_rx: Option<Receiver<(PathBuf, Vec<space::SpaceItem>)>>,
     space_report: Option<space::SpaceReport>,
     space_progress: Option<std::sync::Arc<space::SpaceProgress>>,
     space_scroll: gpui::ScrollHandle,
@@ -761,6 +779,7 @@ struct App {
     window_handle: Option<AnyWindowHandle>,
     window_saved: Option<winstate::WindowState>,
     confirm_delete: Option<(Vec<PathBuf>, bool)>,
+    dialog_focus: usize,
     /// 압축 안에서 지우기 전에 물을 때의 (zip 경로, 내부 경로들). 휴지통이 없어 항상 묻는다.
     confirm_archive_delete: Option<(PathBuf, Vec<String>)>,
     /// 이름이 겹쳐 어떻게 할지 묻는 중인 (원본들, 대상 폴더, 이동인지, 겹친 이름들).
@@ -2385,6 +2404,28 @@ impl App {
                 });
             }
             "tools" => self.tools_open = !self.tools_open,
+            "toggle_ext" => {
+                self.settings.show_ext = !self.settings.show_ext;
+                self.settings.save();
+                self.status = tx(if self.settings.show_ext { "파일 확장명을 표시합니다" } else { "파일 확장명을 숨깁니다" }).into();
+            }
+            "toggle_index" => {
+                self.settings.index_on = !self.settings.index_on;
+                self.apply_index_options();
+                self.settings.save();
+                self.status = tx(if self.settings.index_on { "색인을 켰습니다" } else { "색인을 껐습니다" }).into();
+            }
+            "toggle_parallel" => {
+                self.settings.parallel = !self.settings.parallel;
+                crate::parallel::set_enabled(self.settings.parallel);
+                self.settings.save();
+                self.status = tx(if self.settings.parallel { "병렬처리를 켰습니다" } else { "병렬처리를 껐습니다" }).into();
+            }
+            "toggle_scan_cache" => {
+                self.settings.scan_cache = !self.settings.scan_cache;
+                self.settings.save();
+                self.status = tx(if self.settings.scan_cache { "검사 캐시를 켰습니다" } else { "검사 캐시를 껐습니다" }).into();
+            }
             "toggle_sync" => self.toggle_sync_nav(),
             "toggle_folder_size" => self.toggle_folder_size(),
             "export_csv" => self.export_list("csv"),
@@ -2451,6 +2492,7 @@ impl App {
                 }
             }
             "photo_cleanup" => self.open_photo_cleanup(),
+            "photo_similar_start" => self.start_photo_similar(),
             "photo_apply" => {
                 if let Some(state) = &mut self.photo_state { state.apply_exact_recommendations(); }
             }
@@ -2528,6 +2570,109 @@ impl App {
             "space_cancel" => self.cancel_tools(),
             "space_refresh" => {
                 if let Some(root) = self.space_root.clone() {
+                    self.start_space(root, self.space_large_tab);
+                }
+            }
+            "space_target:current" => {
+                if let Some(root) = self.space_current_folder.clone() {
+                    self.start_space(root, self.space_large_tab);
+                }
+            }
+            "space_target:selected" => {
+                if let Some(root) = self.space_selected_folder.clone() {
+                    self.start_space(root, self.space_large_tab);
+                }
+            }
+            "space_pick" => {
+                self.pick(true, tx("사용량 지도 폴더 고르기"), cx, move |this, path| {
+                    this.space_open = true;
+                    this.start_space(path, this.space_large_tab);
+                });
+            }
+            "space_search" => {
+                let query = self.space_query.clone();
+                self.start_input(InputMode::SpaceSearch, &query);
+            }
+            _ if id.starts_with("space_kind:") => {
+                self.space_kind_filter = id.strip_prefix("space_kind:").and_then(|v| v.parse().ok()).unwrap_or(0);
+            }
+            "space_size_cycle" => {
+                self.space_min_size = match self.space_min_size {
+                    0 => 10 * 1024 * 1024,
+                    10_485_760 => 100 * 1024 * 1024,
+                    104_857_600 => 1024 * 1024 * 1024,
+                    _ => 0,
+                };
+            }
+            "space_age_cycle" => {
+                self.space_min_age_days = match self.space_min_age_days {
+                    0 => 90,
+                    90 => 365,
+                    365 => 1095,
+                    _ => 0,
+                };
+            }
+            _ if id.starts_with("space_select:") => {
+                if let Some(path) = id.strip_prefix("space_select:").and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|i| self.space_report.as_ref().and_then(|r| r.candidates.get(i)).map(|c| c.path.clone()))
+                {
+                    if !self.space_selected.remove(&path) {
+                        self.space_selected.insert(path);
+                    }
+                }
+            }
+            "space_review" => self.space_review = !self.space_review,
+            "space_trash_selected" => self.space_trash_selected(),
+            _ if id.starts_with("space_drill:") => {
+                if let Some(item) = id.strip_prefix("space_drill:").and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|i| self.space_report.as_ref().and_then(|r| r.items.get(i)).cloned())
+                {
+                    if item.is_dir {
+                        if let Some(root) = self.space_root.clone() {
+                            self.space_history.push(root);
+                        }
+                        self.start_space(item.path, self.space_large_tab);
+                    }
+                }
+            }
+            _ if id.starts_with("space_drill_path:") => {
+                if let Some(path) = id.strip_prefix("space_drill_path:").map(PathBuf::from) {
+                    if let Some(root) = self.space_root.clone() {
+                        self.space_history.push(root);
+                    }
+                    self.start_space(path, self.space_large_tab);
+                }
+            }
+            "space_back" => {
+                if let Some(root) = self.space_history.pop() {
+                    self.start_space(root, self.space_large_tab);
+                }
+            }
+            "space_up" => {
+                if let Some(parent) = self.space_root.as_ref().and_then(|r| r.parent()).map(|p| p.to_path_buf()) {
+                    if let Some(root) = self.space_root.clone() {
+                        self.space_history.push(root);
+                    }
+                    self.start_space(parent, self.space_large_tab);
+                }
+            }
+            _ if id.starts_with("space_crumb:") => {
+                if let Some(path) = id.strip_prefix("space_crumb:").map(PathBuf::from) {
+                    if let Some(root) = self.space_root.clone() {
+                        self.space_history.push(root);
+                    }
+                    self.start_space(path, self.space_large_tab);
+                }
+            }
+            _ if id.starts_with("space_expand:") => {
+                if let Some(item) = id.strip_prefix("space_expand:").and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|i| self.space_report.as_ref().and_then(|r| r.items.get(i)).cloned())
+                {
+                    self.toggle_space_expand(item.path);
+                }
+            }
+            _ if id.starts_with("space_drive:") => {
+                if let Some(root) = id.strip_prefix("space_drive:").map(PathBuf::from) {
                     self.start_space(root, self.space_large_tab);
                 }
             }
@@ -2718,13 +2863,16 @@ impl App {
                                 .into_iter()
                                 .map(|name| if inner.is_empty() { name } else { format!("{inner}/{name}") })
                                 .collect();
+                            self.dialog_focus = 0;
                             self.confirm_archive_delete = Some((zip, inners));
                         }
                     } else if permanent {
+                        self.dialog_focus = 0;
                         self.confirm_delete = Some((self.panels[a].selected_paths(), true));
                     } else if self.settings.trash && !self.settings.confirm_trash {
                         self.delete(self.panels[a].selected_paths(), false);
                     } else {
+                        self.dialog_focus = 1;
                         self.confirm_delete = Some((self.panels[a].selected_paths(), !self.settings.trash));
                     }
                 }
@@ -3325,6 +3473,7 @@ impl App {
                 }
             }
             InputMode::CleanupCount => self.confirm_cleanup_trash(),
+            InputMode::SpaceSearch => self.space_query = text,
             InputMode::None | InputMode::SettingsFind | InputMode::CommandPalette | InputMode::ManualSearch => {}
         }
         self.cancel_input();
@@ -3484,35 +3633,34 @@ impl App {
         let key = ks.key.as_str();
         let mods = ks.modifiers;
 
-        if self.confirm_delete.is_some() {
-            if key == "enter" {
-                self.action("delete_confirmed", cx);
-            } else if key == "escape" {
-                self.action("delete_cancel", cx);
+        // 선택 팝업: 방향키·Tab으로 박스를 옮기고 Enter로 고른 박스를 실행한다.
+        let dialog_actions: Option<&[&str]> = if self.confirm_delete.is_some() {
+            Some(&["delete_cancel", "delete_confirmed"])
+        } else if self.pending_conflict.is_some() {
+            Some(&["conflict_cancel", "conflict_skip", "conflict_keep", "conflict_replace"])
+        } else if self.confirm_archive_delete.is_some() {
+            Some(&["archive_delete_cancel", "archive_delete_confirmed"])
+        } else if self.cleanup_confirm.is_some() && self.input_mode != InputMode::CleanupCount {
+            Some(&["cleanup_trash_cancel", "cleanup_trash_confirm"])
+        } else {
+            None
+        };
+        if let Some(actions) = dialog_actions {
+            if self.dialog_focus >= actions.len() {
+                self.dialog_focus = actions.len() - 1;
             }
-            return;
-        }
-        if self.pending_conflict.is_some() {
-            if key == "escape" {
-                self.action("conflict_cancel", cx);
+            match key {
+                "tab" | "right" | "down" => {
+                    self.dialog_focus = (self.dialog_focus + 1) % actions.len();
+                }
+                "left" | "up" => {
+                    self.dialog_focus = (self.dialog_focus + actions.len() - 1) % actions.len();
+                }
+                "enter" => self.action(actions[self.dialog_focus], cx),
+                "escape" => self.action(actions[0], cx),
+                _ => {}
             }
-            return;
-        }
-        if self.confirm_archive_delete.is_some() {
-            if key == "enter" {
-                self.action("archive_delete_confirmed", cx);
-            } else if key == "escape" {
-                self.action("archive_delete_cancel", cx);
-            }
-            return;
-        }
-
-        if self.cleanup_confirm.is_some() && self.input_mode != InputMode::CleanupCount {
-            if key == "escape" {
-                self.action("cleanup_trash_cancel", cx);
-            } else if key == "enter" {
-                self.action("cleanup_trash_confirm", cx);
-            }
+            cx.notify();
             return;
         }
 
@@ -4248,6 +4396,10 @@ impl App {
         let panel = &self.panels[self.active];
         Some(match id {
             "toggle_hidden" => self.settings.show_hidden,
+            "toggle_ext" => self.settings.show_ext,
+            "toggle_index" => self.settings.index_on,
+            "toggle_parallel" => self.settings.parallel,
+            "toggle_scan_cache" => self.settings.scan_cache,
             "toggle_sync" => self.settings.sync_nav,
             "toggle_folder_size" => self.settings.folder_size,
             "toggle_preview" => self.settings.preview,
@@ -5292,6 +5444,21 @@ fn main() {
                         space_open: false,
                         space_large_tab: false,
                         space_root: None,
+                        space_current_folder: None,
+                        space_selected_folder: None,
+                        space_pending_root: None,
+                        space_from_index: false,
+                        space_kind_filter: 0,
+                        space_min_size: 0,
+                        space_min_age_days: 0,
+                        space_query: String::new(),
+                        space_selected: std::collections::HashSet::new(),
+                        space_review: false,
+                        space_history: Vec::new(),
+                        space_expanded: std::collections::HashSet::new(),
+                        space_tree_children: std::collections::HashMap::new(),
+                        space_tree_loading: std::collections::HashSet::new(),
+                        space_tree_rx: None,
                         space_report: None,
                         space_progress: None,
                         space_scroll: gpui::ScrollHandle::new(),
@@ -5335,6 +5502,7 @@ fn main() {
                         window_handle: Some(window.window_handle()),
                         window_saved: None,
                         confirm_delete: None,
+                        dialog_focus: 1,
                         confirm_archive_delete: None,
                         pending_conflict: None,
                         pending_archive_copy: None,

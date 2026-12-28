@@ -439,12 +439,20 @@ impl Index {
                 .map(|(path, (size, secs, is_dir))| crate::space::SpaceItem { path, size, secs, is_dir })
                 .collect(),
         );
+        let large_files = large.finish();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let candidates = crate::space::candidates_from_items(&items, &large_files, now_secs);
         Some(crate::space::SpaceReport {
             root: root.to_path_buf(),
             total,
             scanned,
             items,
-            large_files: large.finish(),
+            large_files,
+            candidates,
+            skipped_folders: 0,
+            read_errors: 0,
             from_index: true,
             partial: false,
         })

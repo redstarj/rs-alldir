@@ -29,7 +29,17 @@ pub fn workers() -> usize {
 /// 항목마다 `work`를 돌리고 결과를 입력 순서대로 돌려준다.
 /// 일꾼이 하나거나 항목이 적으면 스레드를 만들지 않고 차례로 돌린다.
 pub fn map_ordered<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = workers().min(items.len());
+    map_ordered_limit(items, workers(), work)
+}
+
+/// 설정 병렬 옵션과 무관하게, 호출한 쪽이 정한 상한 안에서만 나눠 돌린다.
+/// 중복·그림 검사처럼 기다림이 긴 일에 쓴다.
+pub fn map_ordered_limit<T: Sync, R: Send>(
+    items: &[T],
+    max_workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = max_workers.clamp(1, 8).min(items.len());
     if workers <= 1 || items.len() < 4 {
         return items.iter().map(&work).collect();
     }
