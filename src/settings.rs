@@ -16,9 +16,9 @@ use std::path::PathBuf;
 pub const MAX_PANELS: usize = 4;
 /// 이름·날짜·유형·크기 칸의 기본 너비와 최소·최대 너비.
 /// 날짜 최소값은 "2026-12-28 08:31"이 겹치지 않는 폭이다.
-pub const DEFAULT_COL_WIDTHS: [u32; 4] = [160, 112, 72, 64];
-pub const MIN_COL_WIDTHS: [u32; 4] = [90, 112, 64, 56];
-pub const MAX_COL_WIDTHS: [u32; 4] = [600, 400, 400, 400];
+pub const DEFAULT_COL_WIDTHS: [u32; 8] = [160, 112, 72, 64, 112, 180, 64, 120];
+pub const MIN_COL_WIDTHS: [u32; 8] = [90, 112, 64, 56, 112, 80, 48, 64];
+pub const MAX_COL_WIDTHS: [u32; 8] = [600, 400, 400, 400, 400, 600, 200, 400];
 
 /// 최근 폴더 목록에 남길 최대 개수.
 pub const RECENT_DIRS_MAX: usize = 15;
@@ -48,8 +48,12 @@ pub struct Settings {
     pub col_date: bool,
     pub col_type: bool,
     pub col_size: bool,
-    /// 이름·날짜·유형·크기 칸의 너비. 패널마다 따로다.
-    pub col_widths: [[u32; 4]; MAX_PANELS],
+    pub col_created: bool,
+    pub col_link: bool,
+    pub col_attrs: bool,
+    pub col_tags: bool,
+    /// 이름·날짜·유형·크기·만든 날짜·링크 대상·속성·태그 칸의 너비. 패널마다 따로다.
+    pub col_widths: [[u32; 8]; MAX_PANELS],
     pub sort: String,
     pub view: String,
     pub ntfs_index: bool,
@@ -131,6 +135,9 @@ pub struct Settings {
     pub basket: Vec<crate::basket::BasketItem>,
     /// 명령 팔레트 최근 실행 동작 id. 최대 12개.
     pub recent_commands: Vec<String>,
+    /// 경로 기준 라벨·태그 기록. 파일에 쓰지 않으므로 복사본에는 따라가지 않는다.
+    pub tag_records: Vec<crate::classify::TagRecord>,
+    pub saved_searches: Vec<crate::classify::SavedSearch>,
 }
 
 impl Settings {
@@ -190,6 +197,10 @@ impl Default for Settings {
             col_date: true,
             col_type: true,
             col_size: true,
+            col_created: false,
+            col_link: false,
+            col_attrs: false,
+            col_tags: true,
             col_widths: [DEFAULT_COL_WIDTHS; MAX_PANELS],
             sort: "name".into(),
             view: "list".into(),
@@ -241,6 +252,8 @@ impl Default for Settings {
             user_commands: Vec::new(),
             basket: Vec::new(),
             recent_commands: Vec::new(),
+            tag_records: Vec::new(),
+            saved_searches: Vec::new(),
         }
     }
 }
@@ -537,6 +550,10 @@ impl Settings {
         line("col_date", bool_text(self.col_date));
         line("col_type", bool_text(self.col_type));
         line("col_size", bool_text(self.col_size));
+        line("col_created", bool_text(self.col_created));
+        line("col_link", bool_text(self.col_link));
+        line("col_attrs", bool_text(self.col_attrs));
+        line("col_tags", bool_text(self.col_tags));
         // 첫 패널은 예전 이름 그대로 적는다. 2번부터는 col_widths2, col_widths3…
         for (i, widths) in self.col_widths.iter().enumerate() {
             let key = if i == 0 { "col_widths".to_string() } else { format!("col_widths{}", i + 1) };
@@ -619,6 +636,12 @@ impl Settings {
         for id in &self.recent_commands {
             line("recent_command", id);
         }
+        for record in &self.tag_records {
+            line("tag_record", &record.encode());
+        }
+        for saved in &self.saved_searches {
+            line("saved_search", &saved.encode());
+        }
         for (action, key) in &self.shortcuts {
             // 명령 이름과 단축키는 탭으로 나눈다 (둘 다 '='를 품을 수 있다).
             line("shortcut", &format!("{}\t{}", one_line(action), one_line(key)));
@@ -645,6 +668,8 @@ impl Settings {
         let mut seen_user_commands = false;
         let mut seen_basket = false;
         let mut seen_recent_commands = false;
+        let mut seen_tag_records = false;
+        let mut seen_saved_searches = false;
         for raw in text.lines() {
             let line = raw.trim_start();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -778,6 +803,32 @@ impl Settings {
                     }
                     continue;
                 }
+                "tag_record" => {
+                    if !seen_tag_records {
+                        s.tag_records.clear();
+                        seen_tag_records = true;
+                    }
+                    if s.tag_records.len() < crate::classify::MAX_TAG_RECORDS {
+                        if let Some(record) = crate::classify::TagRecord::decode(value) {
+                            if !record.is_empty() {
+                                s.tag_records.push(record);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                "saved_search" => {
+                    if !seen_saved_searches {
+                        s.saved_searches.clear();
+                        seen_saved_searches = true;
+                    }
+                    if s.saved_searches.len() < crate::classify::MAX_SAVED_SEARCHES {
+                        if let Some(saved) = crate::classify::SavedSearch::decode(value) {
+                            s.saved_searches.push(saved);
+                        }
+                    }
+                    continue;
+                }
                 "shortcut" => {
                     if !seen_shortcuts {
                         s.shortcuts.clear();
@@ -810,6 +861,10 @@ impl Settings {
                 "col_date" => set_bool(&mut s.col_date, value),
                 "col_type" => set_bool(&mut s.col_type, value),
                 "col_size" => set_bool(&mut s.col_size, value),
+                "col_created" => set_bool(&mut s.col_created, value),
+                "col_link" => set_bool(&mut s.col_link, value),
+                "col_attrs" => set_bool(&mut s.col_attrs, value),
+                "col_tags" => set_bool(&mut s.col_tags, value),
                 // 예전 파일에는 col_widths 한 줄뿐이라 모든 패널에 적용하고, 뒤의 번호 붙은 줄이 덮는다.
                 "col_widths" => {
                     let mut widths = s.col_widths[0];
@@ -883,7 +938,7 @@ fn bool_text(value: bool) -> &'static str {
 
 /// "이름,날짜,유형,크기" 너비를 읽는다. 예전 "날짜,유형,크기" 세 값도 받아
 /// 이름 칸은 기본값으로 둔다. 읽지 못한 칸은 그대로 둔다.
-fn set_widths(slots: &mut [u32; 4], value: &str) {
+fn set_widths(slots: &mut [u32; 8], value: &str) {
     let parts: Vec<&str> = value.split(',').collect();
     let offset = if parts.len() == 3 { 1 } else { 0 };
     for (i, part) in parts.into_iter().enumerate() {
@@ -909,13 +964,13 @@ mod tests {
         // 예전 파일은 한 줄뿐이라 모든 패널이 그 값으로 시작한다.
         // 예전 세 값은 날짜·유형·크기로 읽고 이름 칸은 기본값으로 채운다.
         let old = Settings::parse("col_widths=120,90,70\n");
-        assert_eq!(old.col_widths, [[160, 120, 90, 70]; MAX_PANELS]);
+        assert_eq!(old.col_widths, [[160, 120, 90, 70, 112, 180, 64, 120]; MAX_PANELS]);
         let new = Settings::parse("col_widths=120,90,70\ncol_widths2=260,200,50,9999\n");
-        assert_eq!(new.col_widths[0], [160, 120, 90, 70]);
-        assert_eq!(new.col_widths[1], [260, 200, 64, 400]);
-        assert_eq!(new.col_widths[2], [160, 120, 90, 70]);
+        assert_eq!(new.col_widths[0], [160, 120, 90, 70, 112, 180, 64, 120]);
+        assert_eq!(new.col_widths[1], [260, 200, 64, 400, 112, 180, 64, 120]);
+        assert_eq!(new.col_widths[2], [160, 120, 90, 70, 112, 180, 64, 120]);
         // 너무 좁게 저장된 날짜 칸도 글자가 겹치지 않는 최소값으로 올린다.
-        assert_eq!(Settings::parse("col_widths=40,40,40,40\n").col_widths[0], MIN_COL_WIDTHS);
+        assert_eq!(Settings::parse("col_widths=40,40,40,40\n").col_widths[0], [90, 112, 64, 56, 112, 180, 64, 120]);
     }
 
     #[test]
@@ -958,7 +1013,11 @@ mod tests {
             col_date: false,
             col_type: false,
             col_size: false,
-            col_widths: [[180, 120, 90, 70], [190, 130, 100, 80], [160, 112, 72, 64], [200, 140, 64, 56]],
+            col_created: true,
+            col_link: true,
+            col_attrs: true,
+            col_tags: false,
+            col_widths: [[180, 120, 90, 70, 112, 180, 64, 120], [190, 130, 100, 80, 112, 180, 64, 120], [160, 112, 72, 64, 112, 180, 64, 120], [200, 140, 64, 56, 112, 180, 64, 120]],
             sort: "modified".into(),
             view: "grid".into(),
             ntfs_index: false,
@@ -1008,6 +1067,8 @@ mod tests {
             user_commands: vec![crate::user_commands::UserCommand::new("사진 줄이기", "magick {files} -resize 50%").unwrap()],
             basket: vec![crate::basket::BasketItem::new(PathBuf::from(r"C:\영상\a.mp4"), 123, false)],
             recent_commands: vec!["find_duplicates".into(), "basket_open".into()],
+            tag_records: vec![crate::classify::TagRecord { path: PathBuf::from(r"C:\영상\a.mp4"), label: 1, tags: vec!["작업".into()] }],
+            saved_searches: vec![crate::classify::SavedSearch { name: "작업 영상".into(), query: "tag:작업".into(), all: true, kinds: 8, content: false }],
             workspaces: vec![crate::tools::workspace_encode(&crate::tools::Workspace {
                 name: "작업".into(),
                 panels: vec![(0, vec![PathBuf::from(r"C:\a")])],

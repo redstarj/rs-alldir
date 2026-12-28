@@ -108,15 +108,17 @@ pub struct JobDone {
     pub outcome: JobOutcome,
     /// 전부 성공했는지. 잘라내기 클립보드는 성공한 뒤에만 비운다.
     pub ok: bool,
+    /// 앱 안에서 이름 변경·이동한 (원래, 새) 경로. 라벨·태그 기록을 따라 옮긴다.
+    pub tag_remap: Vec<(PathBuf, PathBuf)>,
 }
 
 impl JobDone {
     pub(crate) fn status(status: impl Into<String>) -> Self {
-        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Success, ok: true }
+        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Success, ok: true, tag_remap: Vec::new() }
     }
 
     pub(crate) fn failed(status: impl Into<String>) -> Self {
-        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Failed, ok: false }
+        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Failed, ok: false, tag_remap: Vec::new() }
     }
 }
 
@@ -146,7 +148,12 @@ fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str, control: Option<std
         status.push_str(&tf!(" · 오류: {error}"; error));
     }
     let outcome = if ok { JobOutcome::Success } else if report.aborted && count == 0 { JobOutcome::Cancelled } else if count > 0 { JobOutcome::Partial } else { JobOutcome::Failed };
-    JobDone { status, undo, redo: None, outcome, ok }
+    let tag_remap = if matches!(kind, ops::Kind::Move) {
+        report.done.iter().filter_map(|d| Some((d.from.clone(), d.to.clone()?))).collect()
+    } else {
+        Vec::new()
+    };
+    JobDone { status, undo, redo: None, outcome, ok, tag_remap }
 }
 
 fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>, conflict: fs_ops::Conflict, style: fs_ops::NameStyle, control: Option<std::sync::Arc<ops::Control>>, owner: Option<isize>) -> Result<(), String> {
@@ -265,6 +272,9 @@ fn undo_job(entry: undo::UndoEntry) -> JobDone {
                 None if report.done < total => JobDone { outcome: JobOutcome::Partial, ..JobDone::failed(tf!("되돌리기: {}개 완료", report.done)) },
                 None => JobDone::status(tf!("되돌리기: {}개 완료", report.done)),
             };
+            if let Some(undo::UndoEntry::Rename(pairs) | undo::UndoEntry::Move(pairs)) = &report.undone {
+                result.tag_remap = pairs.iter().map(|(was, now)| (now.clone(), was.clone())).collect();
+            }
             result.redo = report.undone.filter(|e| !e.is_empty());
             result
         }
@@ -305,6 +315,7 @@ fn redo_job(entry: undo::UndoEntry, conflict: fs_ops::Conflict, control: Option<
                 None => JobDone::status(tf!("다시 실행: {}개 완료", report.done)),
             };
             if report.done > 0 {
+                result.tag_remap = pairs.clone();
                 result.undo = Some(undo::UndoEntry::Rename(pairs));
             }
             result
@@ -825,6 +836,11 @@ impl App {
                             }
                         }
                     }
+                }
+                if !done.tag_remap.is_empty()
+                    && crate::classify::remap(&mut self.settings.tag_records, &done.tag_remap) > 0
+                {
+                    self.save_settings();
                 }
                 if let Some(entry) = done.undo {
                     // 다시 실행으로 생긴 되돌리기 기록은 남은 다시 실행 갈래를 지우지 않는다.

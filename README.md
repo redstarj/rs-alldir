@@ -15,15 +15,19 @@ instead of opening four separate tools.
 ## Features
 
 - **1–4 panels** with tabs (reopen closed tabs), address bar (subfolder completion), favorites and recent folders
-- **File list:** name / date / type / size columns, sorting, list filter and pattern select, list and grid (thumbnail) views,
-  extension colors, optional folder-size column
+- **File list:** name / date / type / size columns plus optional date created, link target, attributes and tags columns,
+  sorting, list filter and pattern select, list and grid (thumbnail) views, extension colors,
+  optional folder-size column, and a flat subfolder list grouped by date, type, or size
 - **Preview:** images, text, PDF (built-in Windows.Data.Pdf, no extra DLL), video/audio (built-in Media Foundation, panel only),
   Word / Excel / PowerPoint / Hangul (hwp, hwpx) documents with tables and headings,
   two-file compare preview
 - **Instant search:** indexed file names across drives (NTFS change journal keeps it fresh;
   optional fast NTFS index reads the file table directly).
   Syntax: `a | b` (or), `!word` (exclude), `(a|b) c` (groups), `ext:jpg;png`,
-  `size:>10mb`, `date:today`, wildcards `*` and `?`
+  `size:>10mb`, `date:today`, `date:last7d`, `tag:work`, `label:red`, wildcards `*` and `?`.
+  Frequent searches can be named and saved. Color labels and text tags are saved by path
+  in this PC's app settings: renaming or moving inside R.S AllDir carries them, but copies,
+  outside moves/renames, and other PCs do not
 - **Document content search** (opt-in): search inside documents and text files,
   with the matching passage shown. Off by default so everyday search stays fast
 - **Archives** (zip, cbz, 7z, cb7): browse and extract like folders, passwords supported;

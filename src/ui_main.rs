@@ -507,6 +507,121 @@ impl App {
         )
     }
 
+
+    fn tag_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tag_open || self.input_mode != InputMode::TagEdit {
+            return None;
+        }
+        let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel_bg)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.action(&action, cx);
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element()
+        };
+        let labels: Vec<AnyElement> = classify::LABEL_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let chosen = self.tag_label == i as u8;
+                div()
+                    .id(("tag-label", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if chosen { t.accent } else { t.border })
+                    .when(chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.action(&format!("tag_label:{i}"), cx);
+                        cx.notify();
+                    }))
+                    .when(i != 0, |d| {
+                        d.child(div().w(px(10.)).h(px(10.)).rounded(px(5.)).bg(rgb(classify::LABEL_COLORS[i])))
+                    })
+                    .child(tx(name).to_string())
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000066))
+                .child(
+                    div()
+                        .w(px(560.))
+                        .max_w(relative(0.94))
+                        .p_4()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.panel_bg)
+                        .text_color(t.text)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::BOLD).child(tx("라벨·태그")))
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("{}개 항목에 적용합니다", self.input_targets.len())))
+                        .child(div().flex().flex_row().flex_wrap().gap_2().children(labels))
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("태그는 쉼표로 나눠 입력하세요. 예: 작업, 중요")))
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(t.accent)
+                                .bg(t.input_bg)
+                                .child(if self.input.text.is_empty() {
+                                    div().text_color(t.muted).child(tx("태그 입력")).into_any_element()
+                                } else {
+                                    input_line(&self.input, t)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(t.muted)
+                                .child(tx("라벨·태그는 파일 안에 넣지 않고 이 PC의 앱 설정에 경로 기준으로 저장합니다. 이 앱 안에서 이름 변경·이동하면 따라가지만, 복사본, 앱 밖에서 옮기거나 이름 바꾼 파일, 다른 PC에서는 따라가지 않습니다. 기록은 조용히 지우지 않으므로 원래 경로에 파일이 다시 생기면 다시 보입니다")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .child(small_button("tag-clear".into(), tx("지우기").into(), "tag_clear".into(), cx))
+                                .child(small_button("tag-close".into(), tx("취소").into(), "tag_close".into(), cx))
+                                .child(small_button("tag-save".into(), tx("저장 (Enter)").into(), "tag_save".into(), cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn jobs_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.jobs_open {
             return None;
@@ -1569,6 +1684,7 @@ impl Render for App {
                 | InputMode::UserCommandCommand
                 | InputMode::Filter
                 | InputMode::SelectPattern
+                | InputMode::SavedSearchName
         )
         .then(|| {
             let (title, desc, confirm): (&str, String, &str) = match self.input_mode {
@@ -1628,6 +1744,11 @@ impl Render for App {
                     tx("패턴으로 고르기"),
                     tx("맞는 파일을 고른 것에 더합니다 (예: *.jpg; *.png)").to_string(),
                     tx("고르기 (Enter)"),
+                ),
+                InputMode::SavedSearchName => (
+                    tx("저장 검색 이름"),
+                    tf!("검색 조건: {}", self.search_query),
+                    tx("저장 (Enter)"),
                 ),
                 InputMode::UserCommandCommand => (
                     tx("실행할 명령"),
@@ -2156,6 +2277,7 @@ impl Render for App {
             .when_some(archive_delete_dialog, |d, p| d.child(p))
             .when_some(conflict_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
+            .when_some(self.tag_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.jobs_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))

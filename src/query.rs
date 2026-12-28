@@ -12,7 +12,8 @@
 //!   b·kb·mb·gb·tb(1024씩), 단위가 없으면 바이트, `1.5gb`처럼 소수도 된다.
 //!   비교 기호가 없으면 정확히 그 크기, 범위는 양쪽 끝을 포함한다.
 //! - `date:>2026-01-01`, `date:2026-01-01..2026-01-31`, `date:today`,
-//!   `date:yesterday`: 수정한 날짜(이 PC 시간대 기준). `modified:`·`dm:`도 같다.
+//!   `date:yesterday`, `date:last7d`: 수정한 날짜(이 PC 시간대 기준). `modified:`·`dm:`도 같다.
+//! - `tag:작업`, `label:빨강`/`label:red`: 앱 설정에 경로 기준으로 저장한 라벨·태그.
 //!   날짜는 그 하루 전체를 뜻하므로 `>2026-01-01`은 1월 2일부터,
 //!   `<=2026-01-01`은 1월 1일까지다. `date:2026`, `date:2026-01`처럼
 //!   해·달만 적으면 그 기간 전체다.
@@ -36,6 +37,10 @@ enum Term {
     Size { lo: Option<u64>, hi: Option<u64> },
     /// 수정 시각 범위(유닉스 초). `lo` 이상, `hi` 미만.
     Date { lo: Option<i64>, hi: Option<i64> },
+    /// `tag:작업` 텍스트 태그.
+    Tag(String),
+    /// `label:빨강` 색상 라벨 번호.
+    Label(u8),
 }
 
 enum Expr {
@@ -48,6 +53,7 @@ enum Expr {
 pub struct Query {
     root: Option<Expr>,
     has_meta: bool,
+    has_classify: bool,
     /// 와일드카드를 맞출 때 쓰는 소문자 글자. 이름마다 새로 잡지 않고 돌려 쓴다.
     scratch: std::cell::RefCell<Vec<char>>,
 }
@@ -55,9 +61,9 @@ pub struct Query {
 impl Query {
     pub fn new(query: &str) -> Self {
         let lower = query.to_lowercase();
-        let mut parser = Parser { text: &lower, pos: 0, has_meta: false };
+        let mut parser = Parser { text: &lower, pos: 0, has_meta: false, has_classify: false };
         let root = parser.parse_or(0);
-        Self { root, has_meta: parser.has_meta, scratch: Default::default() }
+        Self { root, has_meta: parser.has_meta, has_classify: parser.has_classify, scratch: Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -67,6 +73,11 @@ impl Query {
     /// 크기·날짜 조건이 들어 있는지. 있으면 [`Query::matches_meta`]로 평가해야 한다.
     pub fn has_meta(&self) -> bool {
         self.has_meta
+    }
+
+    /// 라벨·태그 조건이 들어 있는지. 있으면 경로까지 넣어 평가해야 한다.
+    pub fn has_classify(&self) -> bool {
+        self.has_classify
     }
 
     /// 파일 이름만으로 평가한다 (대소문자 구분 없음).
@@ -82,24 +93,47 @@ impl Query {
         self.eval(name, Some((size, secs))) == Some(true)
     }
 
+    /// 이름·크기·수정 시각·경로까지 넣어 정확히 평가한다.
+    pub fn matches_path(&self, name: &str, size: u64, secs: u64, path: &std::path::Path) -> bool {
+        self.eval_path(name, Some((size, secs)), Some(path)) == Some(true)
+    }
+
+    /// 문서 내용 검색에서 내용 낱말로 읽지 않을 분류 조건을 뺀 검색어.
+    /// 분류 조건은 후보 경로를 거르는 데 따로 쓴다.
+    pub fn content_terms(query: &str) -> Vec<String> {
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .filter(|word| {
+                let word = word.trim_start_matches('!');
+                !word.starts_with("tag:") && !word.starts_with("label:")
+            })
+            .map(String::from)
+            .collect()
+    }
+
     /// 메타 조건을 모르면 `None`(모름)이 섞여 나올 수 있는 세 값 평가.
     /// AND는 하나라도 거짓이면 거짓, OR는 하나라도 참이면 참이라
     /// 모르는 조건이 있어도 이름만으로 결론이 나는 경우가 있다.
     fn eval(&self, name: &str, meta: Option<(u64, u64)>) -> Option<bool> {
+        self.eval_path(name, meta, None)
+    }
+
+    fn eval_path(&self, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
         match &self.root {
             None => Some(true),
-            Some(root) => self.eval_expr(root, name, meta),
+            Some(root) => self.eval_expr(root, name, meta, path),
         }
     }
 
-    fn eval_expr(&self, expr: &Expr, name: &str, meta: Option<(u64, u64)>) -> Option<bool> {
+    fn eval_expr(&self, expr: &Expr, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
         match expr {
-            Expr::Term(term) => self.eval_term(term, name, meta),
-            Expr::Not(inner) => self.eval_expr(inner, name, meta).map(|b| !b),
+            Expr::Term(term) => self.eval_term(term, name, meta, path),
+            Expr::Not(inner) => self.eval_expr(inner, name, meta, path).map(|b| !b),
             Expr::And(list) => {
                 let mut unknown = false;
                 for inner in list {
-                    match self.eval_expr(inner, name, meta) {
+                    match self.eval_expr(inner, name, meta, path) {
                         Some(false) => return Some(false),
                         None => unknown = true,
                         Some(true) => {}
@@ -110,7 +144,7 @@ impl Query {
             Expr::Or(list) => {
                 let mut unknown = false;
                 for inner in list {
-                    match self.eval_expr(inner, name, meta) {
+                    match self.eval_expr(inner, name, meta, path) {
                         Some(true) => return Some(true),
                         None => unknown = true,
                         Some(false) => {}
@@ -121,7 +155,7 @@ impl Query {
         }
     }
 
-    fn eval_term(&self, term: &Term, name: &str, meta: Option<(u64, u64)>) -> Option<bool> {
+    fn eval_term(&self, term: &Term, name: &str, meta: Option<(u64, u64)>, path: Option<&std::path::Path>) -> Option<bool> {
         Some(match term {
             Term::Part(p) => contains(name, p),
             Term::Suffix(s) => ends_with(name, s),
@@ -145,6 +179,14 @@ impl Query {
                 let secs = secs.min(i64::MAX as u64) as i64;
                 return Some(lo.map_or(true, |lo| secs >= lo) && hi.map_or(true, |hi| secs < hi));
             }
+            Term::Tag(tag) => {
+                let path = path?;
+                return Some(crate::classify::record_matches(crate::classify::lookup(path).as_ref(), tag));
+            }
+            Term::Label(label) => {
+                let path = path?;
+                return Some(crate::classify::lookup(path).map_or(0, |record| record.label) == *label);
+            }
         })
     }
 }
@@ -154,6 +196,7 @@ struct Parser<'a> {
     text: &'a str,
     pos: usize,
     has_meta: bool,
+    has_classify: bool,
 }
 
 /// 괄호와 `!`가 겹칠 수 있는 깊이. 넘으면 그 글자는 버린다.
@@ -268,6 +311,23 @@ impl Parser<'_> {
                 }
                 None => Term::Part(word.to_string()),
             }
+        } else if let Some(tag) = word.strip_prefix("tag:") {
+            if tag.is_empty() {
+                Term::Part(word.to_string())
+            } else {
+                self.has_classify = true;
+                self.has_meta = true;
+                Term::Tag(tag.trim_start_matches('#').to_string())
+            }
+        } else if let Some(label) = word.strip_prefix("label:") {
+            match crate::classify::label_id(label) {
+                Some(label) => {
+                    self.has_classify = true;
+                    self.has_meta = true;
+                    Term::Label(label)
+                }
+                None => Term::Part(word.to_string()),
+            }
         } else if word.contains(['*', '?']) {
             wild_term(word)
         } else {
@@ -354,6 +414,13 @@ fn size_value(text: &str) -> Option<f64> {
 
 /// `date:` 뒤를 수정 시각 범위로. 잘못 적었으면 `None`(낱말 그대로 찾는다).
 fn parse_date(rest: &str) -> Option<Term> {
+    if let Some(days) = rest.strip_prefix("last").and_then(|v| v.strip_suffix('d')).and_then(|v| v.parse::<i64>().ok()) {
+        if (1..=3650).contains(&days) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            return Some(Term::Date { lo: Some(now - days * 86_400), hi: None });
+        }
+        return None;
+    }
     let (cmp, rest) = split_cmp(rest);
     if let Some((a, b)) = rest.split_once("..") {
         if cmp.is_some() || (a.is_empty() && b.is_empty()) {
@@ -662,6 +729,21 @@ mod tests {
         assert!(Query::new("!size:>10mb").matches("아무거나"), "NOT 뒤의 메타 조건은 모름");
         assert!(!Query::new("보고서").has_meta());
         assert!(!Query::new("ext:jpg|png").has_meta());
+    }
+
+    #[test]
+    fn tag_and_label_conditions_use_path_records() {
+        let path = std::path::PathBuf::from(r"C:\작업\회의.mp4");
+        crate::classify::set_records(&[crate::classify::TagRecord { path: path.clone(), label: 1, tags: vec!["작업".into()] }]);
+        assert!(Query::new("tag:작업").matches_path("회의.mp4", 0, 0, &path));
+        assert!(Query::new("label:빨강 ext:mp4").matches_path("회의.mp4", 0, 0, &path));
+        assert!(Query::new("tag:보관|label:red").matches_path("회의.mp4", 0, 0, &path));
+        assert!(!Query::new("!tag:작업").matches_path("회의.mp4", 0, 0, &path));
+        assert!(Query::new("tag:작업").matches("회의.mp4"), "경로 전에는 모름으로 통과");
+        crate::classify::set_records(&[]);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!(mm("date:last7d", "a.txt", 0, now));
+        assert!(!mm("date:last7d", "a.txt", 0, now - 8 * 86_400));
     }
 
     #[test]

@@ -6,6 +6,8 @@ use gpui::{ScrollStrategy, UniformListScrollHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// 폴더 읽기를 화면 스레드에서 기다리는 최대 시간. 이 안에 끝나면 예전처럼 바로 보이고,
@@ -31,16 +33,62 @@ pub(crate) struct Loading {
     keep: Option<Keep>,
     /// 읽는 동안 또 새로 고침이 오면 끝난 뒤 한 번만 더 읽는다(폴더 감시가 몰아쳐도 끝나게).
     again: Option<(bool, String)>,
+    flat: bool,
 }
 
-#[derive(Clone)]
+/// 하위 폴더 한 목록 읽기의 진행 숫자. 화면이 읽고, 취소 단추가 멈춘다.
+#[derive(Default)]
+pub(crate) struct FlatProgress {
+    pub(crate) visited: AtomicUsize,
+    pub(crate) found: AtomicUsize,
+    pub(crate) capped: AtomicBool,
+    pub(crate) cancelled: AtomicBool,
+}
+
+impl FlatProgress {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn snapshot(&self) -> (usize, usize, bool) {
+        (
+            self.visited.load(Ordering::Relaxed),
+            self.found.load(Ordering::Relaxed),
+            self.capped.load(Ordering::Relaxed),
+        )
+    }
+}
+
+pub(crate) const FLAT_ENTRY_LIMIT: usize = 20_000;
+pub(crate) const FLAT_VISIT_LIMIT: usize = 300_000;
+
+#[derive(Clone, Default)]
 pub(crate) struct Entry {
     pub(crate) name: String,
     pub(crate) is_dir: bool,
     pub(crate) size: u64,
     pub(crate) modified: u64, // 유닉스 초
+    pub(crate) created: u64,
+    pub(crate) attrs: u32,
+    pub(crate) link_target: String,
+    pub(crate) label: u8,
+    pub(crate) tags: String,
+    /// 그룹 머리글 줄이면 참. 파일처럼 고르거나 열면 안 된다.
+    pub(crate) group_header: bool,
     /// 내 PC 화면의 줄이면 표시 정보. 이때 `name`은 전체 경로다.
     pub(crate) pc: Option<mypc::Item>,
+}
+
+impl Entry {
+    pub(crate) fn attrs_text(&self) -> String {
+        let mut out = String::new();
+        if self.is_dir { out.push('D'); }
+        if self.attrs & 0x1 != 0 { out.push('R'); }
+        if self.attrs & 0x2 != 0 { out.push('H'); }
+        if self.attrs & 0x4 != 0 { out.push('S'); }
+        if self.attrs & 0x20 != 0 { out.push('A'); }
+        if self.attrs & 0x400 != 0 || !self.link_target.is_empty() { out.push('L'); }
+        out
+    }
 }
 
 #[derive(Clone)]
@@ -86,6 +134,13 @@ pub(crate) struct Panel {
     pub(crate) filtered_out: Vec<Entry>,
     /// 필터를 건 곳(경로, 압축 안 폴더). 탭을 바꿔 다른 곳을 읽으면 필터를 푼다.
     filter_at: Option<(PathBuf, Option<String>)>,
+    /// 하위 폴더 한 목록 보기의 뿌리. 지금 경로와 같을 때만 켜진 것이다.
+    pub(crate) flat_root: Option<PathBuf>,
+    /// "" 없음, "date", "kind", "size".
+    pub(crate) flat_group: String,
+    pub(crate) flat_progress: Option<Arc<FlatProgress>>,
+    pub(crate) flat_capped: bool,
+    pub(crate) flat_visited: usize,
 }
 
 /// `*`·`?` 와일드카드 맞추기. 대소문자는 가리지 않는다.
@@ -161,6 +216,50 @@ fn describe_read_error(e: &std::io::Error) -> String {
     }
 }
 
+fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> u64 {
+    time.ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn attrs_of(md: Option<&std::fs::Metadata>, _name: &str, link_target: &str) -> u32 {
+    #[cfg(windows)]
+    let mut attrs = {
+        use std::os::windows::fs::MetadataExt;
+        md.map(|m| m.file_attributes()).unwrap_or(0)
+    };
+    #[cfg(not(windows))]
+    let mut attrs = {
+        let mut value = 0;
+        if md.is_some_and(|m| m.permissions().readonly()) { value |= 0x1; }
+        if _name.starts_with('.') { value |= 0x2; }
+        value
+    };
+    if !link_target.is_empty() {
+        attrs |= 0x400;
+    }
+    attrs
+}
+
+fn make_entry(full: &std::path::Path, name: String, md: Option<std::fs::Metadata>, is_dir: bool) -> Entry {
+    let link_target = std::fs::read_link(full).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let record = crate::classify::lookup(full);
+    Entry {
+        attrs: attrs_of(md.as_ref(), &name, &link_target),
+        name,
+        is_dir,
+        size: if is_dir { 0 } else { md.as_ref().map(|m| m.len()).unwrap_or(0) },
+        modified: md.as_ref().map(|m| unix_secs(m.modified())).unwrap_or(0),
+        created: md.as_ref().map(|m| unix_secs(m.created())).unwrap_or(0),
+        link_target,
+        label: record.as_ref().map_or(0, |r| r.label),
+        tags: record.map(|r| r.tags.join(", ")).unwrap_or_default(),
+        group_header: false,
+        pc: None,
+    }
+}
+
 /// 실제 폴더 하나를 읽는다 (백그라운드 스레드에서 부른다).
 fn read_folder(path: &std::path::Path, show_hidden: bool) -> ReadResult {
     let rd = std::fs::read_dir(path).map_err(|e| describe_read_error(&e))?;
@@ -172,29 +271,129 @@ fn read_folder(path: &std::path::Path, show_hidden: bool) -> ReadResult {
             if !show_hidden && is_hidden(&name, md.as_ref()) {
                 return None;
             }
-            let modified = md
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             // DirEntry::metadata는 링크를 따라가지 않아 정션·심볼릭 링크 폴더가 파일로 잡힌다.
             let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false) || e.path().is_dir();
-            Some(Entry {
-                name,
-                is_dir,
-                size: if is_dir { 0 } else { md.map(|m| m.len()).unwrap_or(0) },
-                modified,
-                pc: None,
-            })
+            Some(make_entry(&e.path(), name, md, is_dir))
         })
         .collect())
+}
+
+/// 현재 폴더 아래를 한 목록으로 펼친다. 링크 폴더는 따라가지 않아 순환을 막는다.
+fn read_flat(root: &std::path::Path, show_hidden: bool, progress: Arc<FlatProgress>) -> ReadResult {
+    let mut entries = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                if dir == root {
+                    return Err(describe_read_error(&e));
+                }
+                continue;
+            }
+        };
+        for item in rd.filter_map(|e| e.ok()) {
+            visited += 1;
+            if visited % 256 == 0 {
+                progress.visited.store(visited, Ordering::Relaxed);
+                progress.found.store(entries.len(), Ordering::Relaxed);
+                if progress.cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            if visited > FLAT_VISIT_LIMIT || entries.len() >= FLAT_ENTRY_LIMIT {
+                progress.capped.store(true, Ordering::Relaxed);
+                progress.visited.store(visited, Ordering::Relaxed);
+                progress.found.store(entries.len(), Ordering::Relaxed);
+                return Ok(entries);
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            let md = item.metadata().ok();
+            if !show_hidden && is_hidden(&name, md.as_ref()) {
+                continue;
+            }
+            let real_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let is_dir = real_dir || item.path().is_dir();
+            let relative = item.path().strip_prefix(root).unwrap_or(&item.path()).to_string_lossy().into_owned();
+            entries.push(make_entry(&item.path(), relative, md, is_dir));
+            if real_dir {
+                stack.push(item.path());
+            }
+        }
+    }
+    progress.visited.store(visited, Ordering::Relaxed);
+    progress.found.store(entries.len(), Ordering::Relaxed);
+    Ok(entries)
+}
+
+fn group_bucket(entry: &Entry, group: &str) -> (usize, &'static str) {
+    match group {
+        "date" => {
+            if entry.modified == 0 {
+                (5, "날짜 없음")
+            } else {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let age = now.saturating_sub(entry.modified);
+                if age < 86_400 { (0, "오늘") }
+                else if age < 7 * 86_400 { (1, "최근 7일") }
+                else if age < 30 * 86_400 { (2, "최근 30일") }
+                else if age < 365 * 86_400 { (3, "최근 1년") }
+                else { (4, "이전") }
+            }
+        }
+        "size" => {
+            if entry.is_dir { (0, "폴더") }
+            else if entry.size < 1024 * 1024 { (1, "1MB 미만") }
+            else if entry.size < 10 * 1024 * 1024 { (2, "1~10MB") }
+            else if entry.size < 100 * 1024 * 1024 { (3, "10~100MB") }
+            else if entry.size < 1024 * 1024 * 1024 { (4, "100MB~1GB") }
+            else { (5, "1GB 이상") }
+        }
+        _ => {
+            if entry.is_dir {
+                return (0, "폴더");
+            }
+            let ext = entry.name.rsplit('.').next().unwrap_or("").to_lowercase();
+            match ext.as_str() {
+                "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "ico" => (1, "이미지"),
+                "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "m4v" => (2, "영상"),
+                "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "wma" => (3, "음성"),
+                "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "cbz" | "cb7" => (4, "압축"),
+                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "hwp" | "hwpx" | "txt" | "md" => (5, "문서"),
+                _ => (6, "기타"),
+            }
+        }
+    }
+}
+
+/// 그룹 머리글을 끼워 넣는다. 원래 정렬 순서는 그룹 안에서 그대로 둔다.
+pub(crate) fn group_entries(entries: Vec<Entry>, group: &str) -> Vec<Entry> {
+    if group.is_empty() {
+        return entries.into_iter().filter(|e| !e.group_header).collect();
+    }
+    let mut real: Vec<Entry> = entries.into_iter().filter(|e| !e.group_header).collect();
+    real.sort_by_key(|e| group_bucket(e, group).0);
+    let mut out = Vec::with_capacity(real.len() + 8);
+    let mut last = None;
+    for entry in real {
+        let (bucket, label) = group_bucket(&entry, group);
+        if last != Some(bucket) {
+            out.push(Entry { name: label.to_string(), group_header: true, ..Default::default() });
+            last = Some(bucket);
+        }
+        out.push(entry);
+    }
+    out
 }
 
 /// 압축 파일 안 한 폴더를 읽는다 (백그라운드 스레드에서 부른다).
 fn read_archive(path: &std::path::Path, inner: &str, pw: Option<&str>) -> ReadResult {
     archive::list_pw(path, inner, pw)
-        .map(|items| items.into_iter().map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, modified: 0, pc: None }).collect())
+        .map(|items| items.into_iter().map(|it| Entry { name: it.name, is_dir: it.is_dir, size: it.size, ..Default::default() }).collect())
         .map_err(|e| tf!("압축 파일을 읽지 못했습니다: {e}"; e))
 }
 
@@ -310,6 +509,7 @@ pub(crate) fn sort_entries(entries: &mut [Entry], sort: &str) {
         Size(u64),
         Date(u64),
         Ext(String),
+        Text(String),
     }
     // 거꾸로 정렬은 기준값만 뒤집고, 폴더 먼저·이름 순서는 그대로 둔다.
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -323,6 +523,10 @@ pub(crate) fn sort_entries(entries: &mut [Entry], sort: &str) {
             "size" => Primary::Size(e.size),
             "date" => Primary::Date(e.modified),
             "ext" => Primary::Ext(e.name.rsplit('.').next().unwrap_or("").to_lowercase()),
+            "created" => Primary::Date(e.created),
+            "link" => Primary::Text(e.link_target.to_lowercase()),
+            "attrs" => Primary::Text(e.attrs_text()),
+            "tags" => Primary::Text(e.tags.to_lowercase()),
             _ => Primary::Name(name.clone()),
         };
         let directed = if desc { Directed::Desc(std::cmp::Reverse(primary)) } else { Directed::Asc(primary) };
@@ -367,6 +571,11 @@ impl Panel {
             filter: String::new(),
             filtered_out: vec![],
             filter_at: None,
+            flat_root: None,
+            flat_group: String::new(),
+            flat_progress: None,
+            flat_capped: false,
+            flat_visited: 0,
         }
     }
     /// 아직 백그라운드에서 읽는 중인지.
@@ -387,7 +596,55 @@ impl Panel {
     }
     /// 아이콘 보기 설정이 켜졌을 때 이 패널을 격자로 그릴지.
     pub(crate) fn draws_grid(&self, icon_view: bool) -> bool {
-        icon_view && !self.is_mypc()
+        icon_view && !self.is_mypc() && self.flat_root.is_none()
+    }
+    pub(crate) fn is_flat(&self) -> bool {
+        self.flat_root.as_ref() == Some(self.path()) && self.archive_inner().is_none()
+    }
+    pub(crate) fn start_flat(&mut self, group: &str, show_hidden: bool, sort: &str) {
+        if self.archive_inner().is_some() || self.is_mypc() || network::is_server_path(self.path()) {
+            return;
+        }
+        if let Some(progress) = &self.flat_progress {
+            progress.cancel();
+        }
+        self.flat_root = Some(self.path().clone());
+        self.flat_group = group.to_string();
+        self.flat_capped = false;
+        self.flat_visited = 0;
+        self.filter.clear();
+        self.filtered_out.clear();
+        self.filter_at = None;
+        self.reload(show_hidden, sort);
+    }
+    pub(crate) fn stop_flat(&mut self, show_hidden: bool, sort: &str) {
+        if let Some(progress) = &self.flat_progress {
+            progress.cancel();
+        }
+        self.flat_root = None;
+        self.flat_group.clear();
+        self.flat_progress = None;
+        self.flat_capped = false;
+        self.flat_visited = 0;
+        self.reload(show_hidden, sort);
+    }
+    pub(crate) fn cancel_flat(&self) {
+        if let Some(progress) = &self.flat_progress {
+            progress.cancel();
+        }
+    }
+    pub(crate) fn set_flat_group(&mut self, group: &str, sort: &str) {
+        self.flat_group = group.to_string();
+        let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i)).filter(|e| !e.group_header).map(|e| e.name.clone()).collect();
+        let cursor = self.cursor.and_then(|i| self.entries.get(i)).filter(|e| !e.group_header).map(|e| e.name.clone());
+        let mut real: Vec<Entry> = std::mem::take(&mut self.entries).into_iter().filter(|e| !e.group_header).collect();
+        sort_entries(&mut real, self.effective_sort(sort));
+        self.entries = group_entries(real, &self.flat_group.clone());
+        self.selected = (0..self.entries.len()).filter(|&i| !self.entries[i].group_header && selected.contains(&self.entries[i].name)).collect();
+        self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name)).or_else(|| self.entries.iter().position(|e| !e.group_header));
+        self.anchor = self.cursor;
+        self.generation += 1;
+        self.scroll_to_top();
     }
     pub(crate) fn display_path(&self) -> String {
         if self.is_mypc() {
@@ -429,9 +686,12 @@ impl Panel {
         let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
         let anchor = self.anchor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
-        sort_entries(&mut self.entries, sort);
+        let mut real: Vec<Entry> = std::mem::take(&mut self.entries).into_iter().filter(|e| !e.group_header).collect();
+        sort_entries(&mut real, sort);
+        self.entries = if self.is_flat() { group_entries(real, &self.flat_group.clone()) } else { real };
+        self.filtered_out.retain(|e| !e.group_header);
         sort_entries(&mut self.filtered_out, sort);
-        self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
+        self.selected = (0..self.entries.len()).filter(|&i| !self.entries[i].group_header && selected.contains(&self.entries[i].name)).collect();
         self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name));
         self.anchor = anchor.and_then(|name| self.entries.iter().position(|e| e.name == name));
         self.generation += 1;
@@ -468,11 +728,19 @@ impl Panel {
         if keep.is_none() {
             // 다른 곳으로 가면 앞서 고르려던 이름은 잊는다.
             self.pending_select = None;
+            if self.flat_root.as_ref().is_some_and(|root| root != self.path()) || self.archive_inner().is_some() {
+                if let Some(progress) = &self.flat_progress {
+                    progress.cancel();
+                }
+                self.flat_root = None;
+                self.flat_group.clear();
+                self.flat_progress = None;
+            }
         }
         if self.is_mypc() {
             let entries = mypc::items()
                 .into_iter()
-                .map(|(path, item)| Entry { name: path.to_string_lossy().into_owned(), is_dir: true, size: item.total, modified: 0, pc: Some(item) })
+                .map(|(path, item)| Entry { name: path.to_string_lossy().into_owned(), is_dir: true, size: item.total, pc: Some(item), ..Default::default() })
                 .collect();
             self.apply(Ok(entries), None, keep);
             return;
@@ -495,6 +763,7 @@ impl Panel {
                         group: 2,
                         drive: mypc::DriveKind::Network,
                     }),
+                    ..Default::default()
                 })
                 .collect();
             self.apply(Ok(entries), None, keep);
@@ -504,19 +773,34 @@ impl Panel {
         let inner = self.tabs[self.tab].archive_inner.clone();
         let sort = self.effective_sort(sort).to_string();
         let pw = if inner.is_some() { crate::archive_password(&path) } else { None };
+        let flat = self.is_flat();
+        let progress = flat.then(|| {
+            let progress = Arc::new(FlatProgress::default());
+            self.flat_progress = Some(progress.clone());
+            progress
+        });
+        let sync_progress = progress.clone();
         let (sender, rx) = mpsc::channel();
         {
             let (path, inner) = (path.clone(), inner.clone());
             std::thread::spawn(move || {
                 let result = match &inner {
                     Some(inner) => read_archive(&path, inner, pw.as_deref()),
+                    None if flat => read_flat(&path, show_hidden, progress.unwrap()),
                     None => read_folder(&path, show_hidden),
                 };
                 let _ = sender.send(result);
             });
         }
         match rx.recv_timeout(SYNC_BUDGET) {
-            Ok(result) => self.apply(result, Some(&sort), keep),
+            Ok(result) => {
+                if let Some(progress) = &sync_progress {
+                    let (visited, _, capped) = progress.snapshot();
+                    self.flat_visited = visited;
+                    self.flat_capped = capped;
+                }
+                self.apply(result, Some(&sort), keep)
+            }
             Err(RecvTimeoutError::Disconnected) => self.apply(Err(tx("폴더 읽기가 중단되었습니다").to_string()), None, keep),
             Err(RecvTimeoutError::Timeout) => {
                 // 오래 걸린다. 다른 폴더로 왔으면 옛 목록을 지우고 "읽는 중"을 보이고,
@@ -530,7 +814,7 @@ impl Panel {
                     self.error_fresh = false;
                     self.scroll_to_top();
                 }
-                self.loading = Some(Loading { rx, path, inner, sort, keep, again: None });
+                self.loading = Some(Loading { rx, path, inner, sort, keep, again: None, flat });
             }
         }
     }
@@ -538,6 +822,7 @@ impl Panel {
     fn apply(&mut self, result: ReadResult, sort: Option<&str>, keep: Option<Keep>) {
         match result {
             Ok(mut entries) => {
+                entries.retain(|e| !e.group_header);
                 if let Some(sort) = sort {
                     sort_entries(&mut entries, sort);
                 }
@@ -548,6 +833,9 @@ impl Panel {
                     let (shown, hidden): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| name_matches(&filter, &e.name));
                     entries = shown;
                     self.filtered_out = hidden;
+                }
+                if self.is_flat() && !self.flat_group.is_empty() {
+                    entries = group_entries(entries, &self.flat_group.clone());
                 }
                 self.entries = entries;
                 self.error = None;
@@ -563,17 +851,18 @@ impl Panel {
         }
         match keep {
             Some(keep) => {
-                self.selected = (0..self.entries.len()).filter(|&i| keep.selected.contains(&self.entries[i].name)).collect();
+                self.selected = (0..self.entries.len()).filter(|&i| !self.entries[i].group_header && keep.selected.contains(&self.entries[i].name)).collect();
                 if let Some((old, name)) = keep.cursor {
-                    let last = self.entries.len().checked_sub(1);
-                    self.cursor = self.entries.iter().position(|e| e.name == name).or(last.map(|l| old.min(l)));
-                } else if self.cursor.is_some_and(|c| c >= self.entries.len()) {
-                    self.cursor = self.entries.len().checked_sub(1);
+                    self.cursor = self.entries.iter().position(|e| !e.group_header && e.name == name)
+                        .or_else(|| self.entries.iter().rposition(|e| !e.group_header).map(|l| old.min(l)))
+                        .or_else(|| self.entries.iter().position(|e| !e.group_header));
+                } else if self.cursor.is_none_or(|c| c >= self.entries.len() || self.entries.get(c).is_some_and(|e| e.group_header)) {
+                    self.cursor = self.entries.iter().position(|e| !e.group_header);
                 }
                 self.anchor = self.cursor;
             }
             None => {
-                self.cursor = if self.entries.is_empty() { None } else { Some(0) };
+                self.cursor = self.entries.iter().position(|e| !e.group_header);
                 self.selected.clear();
                 self.anchor = self.cursor;
                 self.scroll_to_top();
@@ -595,6 +884,13 @@ impl Panel {
         // 그사이 다른 곳으로 갔으면(채널을 버렸어야 하지만 혹시 몰라) 버린다.
         if loading.path != *self.path() || loading.inner != self.tabs[self.tab].archive_inner {
             return false;
+        }
+        if loading.flat {
+            if let Some(progress) = &self.flat_progress {
+                let (visited, _, capped) = progress.snapshot();
+                self.flat_visited = visited;
+                self.flat_capped = capped;
+            }
         }
         self.generation += 1;
         self.apply(result, Some(&loading.sort), loading.keep);
@@ -632,7 +928,7 @@ impl Panel {
     }
     /// 목록에서 ".." 줄이 차지하는 칸 수. 숨기면 0이라 커서·선택 계산이 그대로 맞는다.
     pub(crate) fn parent_offset(&self) -> usize {
-        usize::from(self.show_parent && self.has_parent())
+        usize::from(self.show_parent && self.has_parent() && !self.is_flat())
     }
     pub(crate) fn go(&mut self, path: PathBuf, inner: Option<String>, show_hidden: bool, sort: &str) {
         let cur = (self.path().clone(), self.tabs[self.tab].archive_inner.clone());
@@ -710,8 +1006,9 @@ impl Panel {
         let selected: HashSet<String> = self.selected.iter().filter_map(|&i| self.entries.get(i).map(|e| e.name.clone())).collect();
         let cursor = self.cursor.and_then(|i| self.entries.get(i).map(|e| e.name.clone()));
         let sort = self.effective_sort(sort).to_string();
-        let mut all = std::mem::take(&mut self.entries);
+        let mut all: Vec<Entry> = std::mem::take(&mut self.entries).into_iter().filter(|e| !e.group_header).collect();
         all.append(&mut self.filtered_out);
+        all.retain(|e| !e.group_header);
         sort_entries(&mut all, &sort);
         self.filter = filter.to_string();
         self.filter_at = (!self.filter.is_empty()).then(|| (self.path().clone(), self.tabs[self.tab].archive_inner.clone()));
@@ -722,8 +1019,11 @@ impl Panel {
             self.entries = shown;
             self.filtered_out = hidden;
         }
-        self.selected = (0..self.entries.len()).filter(|&i| selected.contains(&self.entries[i].name)).collect();
-        self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| e.name == name)).or((!self.entries.is_empty()).then_some(0));
+        if self.is_flat() && !self.flat_group.is_empty() {
+            self.entries = group_entries(std::mem::take(&mut self.entries), &self.flat_group.clone());
+        }
+        self.selected = (0..self.entries.len()).filter(|&i| !self.entries[i].group_header && selected.contains(&self.entries[i].name)).collect();
+        self.cursor = cursor.and_then(|name| self.entries.iter().position(|e| !e.group_header && e.name == name)).or_else(|| self.entries.iter().position(|e| !e.group_header));
         self.anchor = self.cursor;
         self.generation += 1;
         self.scroll_to_top();
@@ -733,7 +1033,7 @@ impl Panel {
     pub(crate) fn select_matching(&mut self, pattern: &str) -> usize {
         let mut added = 0;
         for (i, e) in self.entries.iter().enumerate() {
-            if !e.is_dir && e.pc.is_none() && name_matches(pattern, &e.name) && self.selected.insert(i) {
+            if !e.group_header && !e.is_dir && e.pc.is_none() && name_matches(pattern, &e.name) && self.selected.insert(i) {
                 added += 1;
             }
         }
@@ -746,7 +1046,7 @@ impl Panel {
     /// 고른 것을 뒤집는다(보이는 항목 안에서).
     pub(crate) fn invert_selection(&mut self) {
         let n = self.entries.len();
-        self.selected = (0..n).filter(|i| !self.selected.contains(i)).collect();
+        self.selected = (0..n).filter(|i| !self.entries[*i].group_header && !self.selected.contains(i)).collect();
         if let Some(first) = self.selected.iter().min().copied() {
             if self.cursor.is_none_or(|c| !self.selected.contains(&c)) {
                 self.cursor = Some(first);
@@ -762,7 +1062,7 @@ impl Panel {
         };
         idx.sort();
         idx.into_iter()
-            .filter_map(|i| self.entries.get(i).map(|e| e.name.clone()))
+            .filter_map(|i| self.entries.get(i).filter(|e| !e.group_header).map(|e| e.name.clone()))
             .collect()
     }
     /// 압축 파일의 기본 이름(확장자 없이).
@@ -939,6 +1239,24 @@ mod tests {
         p.go(dir.join("..").canonicalize().unwrap(), None, true, "name");
         p.wait_for_load();
         assert!(p.filter.is_empty(), "다른 폴더로 가면 필터를 푼다");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flat_view_flattens_groups_and_caps() {
+        let dir = std::env::temp_dir().join(format!("rsalldir-flat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/one.txt"), b"x").unwrap();
+        std::fs::write(dir.join("a/b/two.mp4"), b"xx").unwrap();
+        let progress = Arc::new(FlatProgress::default());
+        let entries = read_flat(&dir, true, progress.clone()).unwrap();
+        assert!(entries.iter().any(|e| e.name.contains("one.txt")));
+        assert!(entries.iter().any(|e| e.name.contains("two.mp4")));
+        let grouped = group_entries(entries, "kind");
+        assert!(grouped.iter().any(|e| e.group_header && e.name == "영상"));
+        progress.cancel();
+        assert!(read_flat(&dir, true, progress).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -371,7 +371,8 @@ fn search_in_with(
     extract: impl Fn(&Path) -> Option<String> + Sync,
     progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
-    let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    let terms = crate::query::Query::content_terms(query);
+    let classify_query = crate::query::Query::new(query);
     if let Some(p) = progress {
         p.set_total(candidates.len().min(MAX_CANDIDATES));
         if candidates.len() > MAX_CANDIDATES {
@@ -382,7 +383,24 @@ fn search_in_with(
         return Vec::new();
     }
     let epoch = lock(cache).epoch;
-    let candidates: Vec<PathBuf> = candidates.into_iter().take(MAX_CANDIDATES).collect();
+    let candidates: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|path| {
+            if !classify_query.has_classify() {
+                return true;
+            }
+            let metadata = std::fs::metadata(path).ok();
+            let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+            let secs = metadata
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            classify_query.matches_path(&name, size, secs, path)
+        })
+        .take(MAX_CANDIDATES)
+        .collect();
     // 병렬처리 옵션이 켜졌으면 추출을 코어에 나눈다. 캐시 잠금은 짧게만 잡는다.
     let found = std::sync::atomic::AtomicUsize::new(0);
     let results = crate::parallel::map_ordered(&candidates, |path| {

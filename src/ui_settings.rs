@@ -234,7 +234,15 @@ fn filter_card(card: Card, query: &str) -> Option<Card> {
 fn column_chips(t: &Theme, s: &settings::Settings, cx: &mut Context<App>) -> AnyElement {
     let hover = t.hover_bg;
     let mut row = div().flex().flex_row().flex_wrap().justify_end().gap(px(4.));
-    for (label, on, action) in [(tx("수정한 날짜"), s.col_date, "col_date"), (tx("유형"), s.col_type, "col_type"), (tx("크기"), s.col_size, "col_size")] {
+    for (label, on, action) in [
+        (tx("수정한 날짜"), s.col_date, "col_date"),
+        (tx("유형"), s.col_type, "col_type"),
+        (tx("크기"), s.col_size, "col_size"),
+        (tx("만든 날짜"), s.col_created, "col_created"),
+        (tx("링크 대상"), s.col_link, "col_link"),
+        (tx("파일 속성"), s.col_attrs, "col_attrs"),
+        (tx("태그"), s.col_tags, "col_tags"),
+    ] {
         let action: SharedString = action.into();
         row = row.child(
             div()
@@ -1064,14 +1072,24 @@ impl App {
                         tx("목록"),
                         vec![
                             row(&t, tx("보기 방식"), "", choices(&t, views.to_vec(), cx)),
-                            row(&t, tx("표시할 열"), tx("이름은 항상 보입니다. 칩을 눌러 켜고 끕니다. 패널이 좁으면 유형, 날짜, 크기 순서로 감춥니다"), column_chips(&t, s, cx)),
+                            row(&t, tx("표시할 열"), tx("이름은 항상 보입니다. 칩을 눌러 켜고 끕니다. 패널이 좁으면 링크 대상, 파일 속성, 태그, 유형, 만든 날짜, 수정한 날짜, 크기 순서로 감춥니다"), column_chips(&t, s, cx)),
+                            row(&t, tx("라벨·태그 저장"), tf!("{}개 기록 · 경로 기준으로 앱 설정에 저장합니다. 앱 안 이름 변경·이동은 따라가고, 복사·앱 밖 이동이나 다른 PC에서는 따라가지 않습니다", s.tag_records.len()), div().into_any_element()),
                         ],
                     ),
                 ]
             }
             2 => {
                 let key = s.sort.strip_suffix("_desc").unwrap_or(&s.sort);
-                let sorts = [("name", tx("이름")), ("size", tx("크기")), ("date", tx("수정한 날짜")), ("ext", tx("유형"))]
+                let sorts = [
+                    ("name", tx("이름")),
+                    ("size", tx("크기")),
+                    ("date", tx("수정한 날짜")),
+                    ("ext", tx("유형")),
+                    ("created", tx("만든 날짜")),
+                    ("link", tx("링크 대상")),
+                    ("attrs", tx("파일 속성")),
+                    ("tags", tx("태그")),
+                ]
                     .map(|(value, label)| pick(label, key == value, format!("sort={value}")));
                 vec![
                     card(
@@ -1866,6 +1884,10 @@ impl App {
             "col_date" => self.settings.col_date = !self.settings.col_date,
             "col_type" => self.settings.col_type = !self.settings.col_type,
             "col_size" => self.settings.col_size = !self.settings.col_size,
+            "col_created" => self.settings.col_created = !self.settings.col_created,
+            "col_link" => self.settings.col_link = !self.settings.col_link,
+            "col_attrs" => self.settings.col_attrs = !self.settings.col_attrs,
+            "col_tags" => self.settings.col_tags = !self.settings.col_tags,
                 "fav_add_current" => {
                     let here = self.panels[self.active].path().to_path_buf();
                     if !crate::mypc::is(&here) && !self.settings.favorites.contains(&here) {

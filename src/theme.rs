@@ -226,6 +226,7 @@ pub const MENUS: &[MenuDef] = &[
             ("미리보기", "submenu_preview"),
             ("숨김 파일 표시", "toggle_hidden"),
             ("보기 방식", "submenu_view_mode"),
+            ("하위 폴더 한 목록 보기", "flat_toggle"),
             ("정렬", "submenu_sort"),
             ("", ""),
             ("패널", "submenu_panels"),
@@ -266,6 +267,8 @@ pub const MENUS: &[MenuDef] = &[
             ("명령 팔레트 (Ctrl+K)", "command_palette"),
             ("담기 바구니에 담기 (Ctrl+B)", "basket_add"),
             ("담기 바구니 열기 (Ctrl+Shift+B)", "basket_open"),
+    ("라벨·태그…", "tag_edit"),
+            ("라벨·태그…", "tag_edit"),
             ("", ""),
             ("중복 파일 찾기", "find_duplicates"),
             ("디스크 사용량 지도", "space_map"),
@@ -378,6 +381,10 @@ pub fn submenu(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("정렬: 크기", "sort_size"),
             ("정렬: 수정일", "sort_date"),
             ("정렬: 종류", "sort_ext"),
+            ("정렬: 만든 날짜", "sort_created"),
+            ("정렬: 링크 대상", "sort_link"),
+            ("정렬: 파일 속성", "sort_attrs"),
+            ("정렬: 태그", "sort_tags"),
         ]),
         "submenu_panels" => Some(&[
             ("패널 수 1", "panels_1"),
@@ -446,6 +453,8 @@ pub const EXTRA_ITEMS: &[(&str, &str)] = &[
     ("새 텍스트 파일", "new_text"),
     ("새로 고침", "refresh"),
     ("모두 선택 (Ctrl+A)", "select_all"),
+    ("라벨·태그…", "tag_edit"),
+    ("하위 폴더 한 목록 보기", "flat_toggle"),
 ];
 
 /// 우클릭 메뉴에서 하위 메뉴로 접히는 묶음: (부모 라벨, 부모 id).
@@ -493,6 +502,10 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
             ("정렬: 크기", "sort_size"),
             ("정렬: 수정일", "sort_date"),
             ("정렬: 종류", "sort_ext"),
+            ("정렬: 만든 날짜", "sort_created"),
+            ("정렬: 링크 대상", "sort_link"),
+            ("정렬: 파일 속성", "sort_attrs"),
+            ("정렬: 태그", "sort_tags"),
         ]),
         "ctx_tools" => Some(&[
             ("목록 내보내기 CSV", "export_csv"),
@@ -500,6 +513,8 @@ pub fn context_submenu(id: &str) -> Option<&'static [(&'static str, &'static str
             ("디스크 사용량 지도", "space_map"),
             ("큰 파일 목록", "space_large"),
             ("폴더 비교 (반대 패널과)", "compare_folders"),
+            ("라벨·태그…", "tag_edit"),
+            ("하위 폴더 한 목록 보기", "flat_toggle"),
             ("도구 열기", "tools"),
         ]),
         _ => None,

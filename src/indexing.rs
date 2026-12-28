@@ -648,10 +648,20 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
     let no_extension = |name: &str| Path::new(name).extension().is_none();
     // 크기·날짜 조건이 있을 때만 색인에 든 값을 함께 평가한다.
     let has_meta = query.has_meta();
+    let has_classify = query.has_classify();
     let mut found = Vec::with_capacity(limit.min(2_000));
     for item in index.items() {
         let Some(name) = item.name() else { continue };
-        if !query.is_empty() && !(if has_meta { query.matches_meta(name, item.size(), item.secs()) } else { query.matches(name) }) {
+        if !query.is_empty()
+            && !(if has_classify {
+                // 태그 조건일 때만 경로를 만든다. 평소 검색 속도는 그대로 둔다.
+                query.matches_path(name, item.size(), item.secs(), &item.path())
+            } else if has_meta {
+                query.matches_meta(name, item.size(), item.secs())
+            } else {
+                query.matches(name)
+            })
+        {
             continue;
         }
         if !drives.is_empty() && !item.drive_letter().is_some_and(|c| drives.contains(&c)) {
@@ -677,6 +687,39 @@ pub fn search_in(index: &Index, query: &str, kinds: u8, drives: &[char], limit: 
         found.push(crate::search::Found { path: item.path(), is_dir, size: item.size(), secs: item.secs(), snippet: String::new() });
         if found.len() >= limit {
             break;
+        }
+    }
+    // 색인에 없는 NAS·FAT·클라우드 경로도 태그 기록만으로 찾을 수 있게 합친다.
+    // 기록 자체는 지우지 않으며, 실제로 없는 경로는 결과에 넣지 않는다.
+    if has_classify && found.len() < limit {
+        let seen: std::collections::HashSet<String> = found.iter().map(|hit| crate::classify::path_key(&hit.path)).collect();
+        for record in crate::classify::records_snapshot() {
+            if found.len() >= limit {
+                break;
+            }
+            if seen.contains(&crate::classify::path_key(&record.path)) {
+                continue;
+            }
+            let Some(name) = record.path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Ok(meta) = std::fs::metadata(&record.path) else { continue };
+            let is_dir = meta.is_dir();
+            let size = if is_dir { 0 } else { meta.len() };
+            let secs = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            if !query.matches_path(&name, size, secs, &record.path) {
+                continue;
+            }
+            if !drives.is_empty() {
+                let letter = record.path.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
+                if !letter.is_some_and(|c| drives.contains(&c)) {
+                    continue;
+                }
+            }
+            let kind_ok = kinds == 0
+                || (is_dir && want_folders)
+                || (!is_dir && file_kinds != 0 && kinds::name_in(file_kinds, &name));
+            if kind_ok {
+                found.push(crate::search::Found { path: record.path, is_dir, size, secs, snippet: String::new() });
+            }
         }
     }
     if kinds == 0 {

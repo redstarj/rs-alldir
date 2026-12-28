@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.56 (2026-12-28)
+
+### English
+
+- Added: Color labels and text tags for files and folders. Select items and use Tools > Labels & tags, the right-click menu, or the search overlay button. Label dots and a Tags column distinguish items in lists and search results. Search with `tag:work`, `label:red`, or combine them with existing conditions such as `tag:work ext:mp4;mkv`. Records are capped at 20,000 and saved by path in this PC's app settings, not inside the file or NTFS alternate data. Renaming or moving inside R.S AllDir carries the record, including records below a moved folder; copies, moves or renames outside the app, and other PCs do not. Records are not silently deleted when a path disappears, so they reappear if a file returns to the original path. This also lets tagged NAS, FAT, or cloud-sync paths be found by tag even when they are not in the name index, as long as the same path still exists.
+- Added: Saved searches and frequent-search presets. Save the current query with a name from the search overlay, reopen or delete it there, in the separate search window, or from the command palette. Scope, kind chips, and the document-content switch are saved too, up to 100 searches, and they survive restart. Presets cover videos from the last 7 days (`date:last7d`), files over 100 MB, and document-content search.
+- Added: A flat subfolder list for the current real folder (View > Show subfolders in one list). Everything below the folder is shown in one details list with relative paths, optional grouping by date, type, or size, progress, cancel, and caps of 20,000 shown items / 300,000 visited items. Link folders are not followed, so cycles cannot trap the scan. This is separate from search, which finds by condition, and from the list filter, which narrows the current list by name.
+- Added: Date created, Link target, Attributes, and Tags columns. Each can be shown or hidden in Settings, sorted from its header, resized from its right boundary, and keeps its width per panel. In a narrow panel they hide before the older columns so name, size, and modified date stay readable. Video duration and resolution columns were not added: duration already appears on visible video thumbnails, and probing every list row for resolution could slow scrolling.
+
+### 한국어
+
+- 추가: 파일·폴더에 색상 라벨과 텍스트 태그를 붙일 수 있습니다. 항목을 고른 뒤 도구 > 라벨·태그, 우클릭 메뉴, 검색 오버레이 버튼에서 편집합니다. 목록과 검색 결과에 라벨 점과 태그 열로 구분해 보여 주고, `tag:작업`, `label:빨강`, `tag:작업 ext:mp4;mkv`처럼 기존 조건과 함께 검색할 수 있습니다. 기록은 최대 20,000개이며 파일 안이나 NTFS 부가 데이터가 아니라 이 PC의 앱 설정에 경로 기준으로 저장합니다. R.S AllDir 안에서 이름 변경·이동하면 폴더 아래 기록까지 따라가지만, 복사본, 앱 밖에서 옮기거나 이름 바꾼 파일, 다른 PC에서는 따라가지 않습니다. 경로가 사라져도 기록을 조용히 지우지 않으므로 원래 경로에 파일이 다시 생기면 다시 보입니다. 같은 경로가 남아 있으면 이름 색인에 없는 NAS·FAT·클라우드 동기화 경로도 태그로 찾을 수 있습니다.
+- 추가: 저장 검색과 자주 쓰는 검색 프리셋을 넣었습니다. 검색 오버레이에서 지금 검색어를 이름 붙여 저장하고, 그곳·따로 뜨는 검색 창·명령 팔레트에서 다시 열거나 지울 수 있습니다. 전체/현재 폴더 범위, 종류 칩, 문서 내용 스위치까지 최대 100개 저장되며 재시작 뒤에도 남습니다. 프리셋은 최근 7일 영상(`date:last7d`), 100MB 넘는 파일, 문서 내용 검색입니다.
+- 추가: 현재 실제 폴더의 하위 폴더 한 목록 보기를 넣었습니다(보기 > 하위 폴더 한 목록 보기). 폴더 아래를 상대 경로와 함께 한 상세 목록으로 펼치고 날짜·유형·크기 그룹, 진행 표시, 취소, 표시 20,000개·확인 300,000개 상한을 둡니다. 링크 폴더는 따라가지 않아 순환에 걸리지 않습니다. 조건으로 찾는 검색, 지금 목록을 이름으로 좁히는 필터와 역할이 다릅니다.
+- 추가: 만든 날짜, 링크 대상, 파일 속성, 태그 열을 넣었습니다. 설정에서 각각 켜고 끄고, 머리글 정렬, 오른쪽 경계 너비 조절, 패널별 너비 저장이 됩니다. 패널이 좁으면 기존 열보다 먼저 감춰 이름·크기·수정한 날짜가 읽히게 합니다. 영상 길이·해상도 열은 넣지 않았습니다. 길이는 보이는 영상 섬네일에 이미 나오고, 목록 행마다 해상도를 확인하면 스크롤이 느려질 수 있기 때문입니다.
+
 ## 0.21.55 (2026-12-28)
 
 ### English

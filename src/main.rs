@@ -69,6 +69,7 @@ mod format;
 mod status_line;
 mod user_commands;
 mod basket;
+mod classify;
 mod command_palette;
 mod space;
 
@@ -208,6 +209,10 @@ enum InputMode {
     SelectPattern,
     /// 명령 팔레트 기능 이름 입력.
     CommandPalette,
+    /// 라벨·태그 글자 입력.
+    TagEdit,
+    /// 저장 검색 이름 입력.
+    SavedSearchName,
 }
 
 /// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
@@ -769,6 +774,10 @@ struct App {
     pending_basket_clear: Option<Vec<PathBuf>>,
     /// 명령 팔레트에서 방향키로 고른 줄.
     palette_sel: usize,
+    /// 라벨·태그 창이 열려 있는지.
+    tag_open: bool,
+    /// 라벨·태그 창에서 고른 색상 라벨(0 없음, 1~6).
+    tag_label: u8,
 }
 
 /// 도움말 > 변경 기록이 여는 곳.
@@ -807,7 +816,15 @@ impl App {
     }
 
     fn wanted_columns(&self) -> Columns {
-        Columns { date: self.settings.col_date, kind: self.settings.col_type, size: self.settings.col_size }
+        Columns {
+            date: self.settings.col_date,
+            kind: self.settings.col_type,
+            size: self.settings.col_size,
+            created: self.settings.col_created,
+            link: self.settings.col_link,
+            attrs: self.settings.col_attrs,
+            tags: self.settings.col_tags,
+        }
     }
 
     fn show_hidden(&self) -> bool {
@@ -894,6 +911,153 @@ impl App {
         } else {
             tx("이미 담겨 있습니다").into()
         };
+    }
+
+
+    fn open_tag_editor(&mut self) {
+        if self.panels[self.active].archive_inner().is_some() {
+            self.status = tx("압축 파일 안 항목에는 라벨·태그를 붙일 수 없습니다").into();
+            return;
+        }
+        let mut targets = self.panels[self.active].selected_paths();
+        if self.search_open {
+            if let Some(hit) = self.search_sel.and_then(|i| self.search_hits.get(i)) {
+                targets = vec![hit.path.clone()];
+            }
+        }
+        if targets.is_empty() {
+            self.status = tx("라벨·태그를 붙일 파일이나 폴더를 먼저 고르세요").into();
+            return;
+        }
+        let first = classify::lookup(&targets[0]);
+        self.tag_label = first.as_ref().map_or(0, |r| r.label);
+        let tags = first.map_or_else(String::new, |r| r.tags.join(", "));
+        self.start_input(InputMode::TagEdit, &tags);
+        self.input_targets = targets;
+        self.tag_open = true;
+    }
+
+    fn apply_tag_editor(&mut self, targets: Vec<PathBuf>) {
+        let tags = classify::parse_tags(&self.input.text);
+        let count = targets.len();
+        let changed = classify::apply(&mut self.settings.tag_records, &targets, self.tag_label, tags);
+        self.tag_open = false;
+        self.input_mode = InputMode::None;
+        if changed < count {
+            self.save_settings();
+            self.status = tx("라벨·태그 기록이 상한 20,000개에 닿아 일부만 저장했습니다").into();
+            return;
+        }
+        self.save_settings();
+        for panel in &mut self.panels {
+            let base = panel.path().clone();
+            for entry in &mut panel.entries {
+                if entry.group_header {
+                    continue;
+                }
+                if let Some(record) = classify::lookup(&base.join(&entry.name)) {
+                    entry.label = record.label;
+                    entry.tags = record.tags.join(", ");
+                } else {
+                    entry.label = 0;
+                    entry.tags.clear();
+                }
+            }
+        }
+        self.status = tf!("{}개 항목의 라벨·태그를 저장했습니다", count).into();
+    }
+
+    fn toggle_flat(&mut self) {
+        let a = self.active;
+        if self.panels[a].is_mypc() || self.panels[a].archive_inner().is_some() || network::is_server_path(self.panels[a].path()) {
+            self.status = tx("하위 폴더 한 목록 보기는 실제 폴더에서만 쓸 수 있습니다").into();
+            return;
+        }
+        let sort = self.panels[a].effective_sort(&self.settings.sort).to_string();
+        if self.panels[a].is_flat() {
+            self.panels[a].stop_flat(self.settings.show_hidden, &sort);
+            self.status = tx("하위 폴더 한 목록 보기를 껐습니다").into();
+        } else {
+            self.settings.view = "details".to_string();
+            self.panels[a].start_flat("", self.settings.show_hidden, &sort);
+            self.status = tx("하위 폴더를 한 목록으로 펼쳤습니다. 검색과 달리 이 폴더 아래를 전부 봅니다").into();
+            self.save_settings();
+        }
+    }
+
+    fn prompt_saved_search(&mut self) {
+        let query = self.input.text.trim().to_string();
+        if query.is_empty() {
+            self.status = tx("저장할 검색어를 먼저 입력하세요").into();
+            return;
+        }
+        self.search_query = query.clone();
+        if self.settings.saved_searches.len() >= classify::MAX_SAVED_SEARCHES
+            && !self.settings.saved_searches.iter().any(|s| s.name == query)
+        {
+            self.status = tx("저장 검색은 최대 100개까지 보관합니다").into();
+            return;
+        }
+        self.start_input(InputMode::SavedSearchName, &query);
+    }
+
+    fn apply_saved_search_name(&mut self) {
+        let name = self.input.text.trim().to_string();
+        self.input_mode = InputMode::Search;
+        if name.is_empty() {
+            self.status = tx("저장 검색 이름을 입력하세요").into();
+            self.input.set(self.search_query.clone());
+            return;
+        }
+        let saved = classify::SavedSearch {
+            name: name.clone(),
+            query: self.search_query.clone(),
+            all: self.search_all,
+            kinds: self.search_kinds,
+            content: self.search_content,
+        };
+        if let Some(old) = self.settings.saved_searches.iter_mut().find(|s| s.name == name) {
+            *old = saved;
+        } else if self.settings.saved_searches.len() < classify::MAX_SAVED_SEARCHES {
+            self.settings.saved_searches.push(saved);
+        } else {
+            self.status = tx("저장 검색은 최대 100개까지 보관합니다").into();
+            self.input.set(self.search_query.clone());
+            return;
+        }
+        self.save_settings();
+        self.input.set(self.search_query.clone());
+        self.status = tf!("검색을 저장했습니다: {}", name).into();
+    }
+
+    fn open_saved_search(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(saved) = self.settings.saved_searches.get(index).cloned() else { return };
+        self.search_all = saved.all;
+        self.search_kinds = saved.kinds;
+        self.search_content = saved.content;
+        self.search_open = true;
+        self.search_sel = None;
+        self.input_mode = InputMode::Search;
+        self.input.set(saved.query.clone());
+        self.run_search(cx);
+        self.status = tf!("저장 검색을 열었습니다: {}", saved.name).into();
+    }
+
+    fn open_search_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        let (query, kinds, content) = match preset {
+            "recent_video" => ("date:last7d ext:mp4;mkv;mov;avi;wmv;webm;m4v", kinds::Kind::Video.bit(), false),
+            "large" => ("size:>100mb", 0, false),
+            "content" => ("", 0, true),
+            _ => return,
+        };
+        self.search_all = true;
+        self.search_kinds = kinds;
+        self.search_content = content;
+        self.search_open = true;
+        self.search_sel = None;
+        self.input_mode = InputMode::Search;
+        self.input.set(query);
+        self.run_search(cx);
     }
 
     fn basket_add_selected(&mut self) {
@@ -1036,6 +1200,14 @@ impl App {
         for (i, (name, _)) in ui_settings::PAGES.iter().enumerate() {
             push(&format!("settings_page:{i}"), tf!("설정: {}", tx(name)), tx("설정").into(), format!("settings {name}"));
         }
+        for (i, saved) in self.settings.saved_searches.iter().enumerate() {
+            push(
+                &format!("saved_search_open:{i}"),
+                format!("{}: {}", tx("저장 검색"), saved.name),
+                tx("검색").into(),
+                format!("saved search {}", saved.query),
+            );
+        }
         command_palette::filter(out, &self.input.text, &self.settings.recent_commands)
     }
 
@@ -1132,6 +1304,9 @@ impl App {
 
     fn open_entry(&mut self, panel: usize, index: usize) {
         let Some(entry) = self.panels[panel].entries.get(index).cloned() else { return };
+        if entry.group_header {
+            return;
+        }
         let (h, s) = (self.show_hidden(), self.sort());
         if let Some(inner) = self.panels[panel].archive_inner().map(|x| x.to_string()) {
             if entry.is_dir {
@@ -1206,6 +1381,11 @@ impl App {
     }
 
     fn click(&mut self, panel: usize, index: usize, count: usize, mods: Modifiers, cx: &mut Context<Self>) {
+        if self.panels[panel].entries.get(index).is_some_and(|e| e.group_header) {
+            self.active = panel;
+            cx.notify();
+            return;
+        }
         self.active = panel;
         self.context_menu = None;
         self.open_menu = None;
@@ -1224,7 +1404,7 @@ impl App {
         if mods.shift {
             if let Some(anchor) = p.anchor {
                 let (lo, hi) = if anchor <= index { (anchor, index) } else { (index, anchor) };
-                p.selected = (lo..=hi).collect();
+                p.selected = (lo..=hi).filter(|&i| !p.entries.get(i).is_some_and(|e| e.group_header)).collect();
             }
         } else if mods.control {
             if !p.selected.remove(&index) {
@@ -1537,6 +1717,16 @@ impl App {
     }
 
     fn cancel_input(&mut self) {
+        if self.input_mode == InputMode::TagEdit {
+            self.tag_open = false;
+        }
+        if self.input_mode == InputMode::SavedSearchName {
+            self.input_mode = InputMode::Search;
+            self.input.set(self.search_query.clone());
+            self.input_targets.clear();
+            self.input_archive = None;
+            return;
+        }
         if self.input_mode == InputMode::Password && self.blocked_job.is_some() {
             self.pending_archive = None;
             self.cancel_blocked_job();
@@ -1952,7 +2142,7 @@ impl App {
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
             && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "redo" | "jobs_open" | "jobs_close" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
-            && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh")
+            && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh" | "flat_toggle" | "flat_close" | "flat_cancel" | "saved_search_save" | "tag_close")
             && !id.starts_with("space_")
             && !id.starts_with("basket_")
             && !id.starts_with("workspace_restore:")
@@ -1960,6 +2150,10 @@ impl App {
             && !id.starts_with("go_fav:")
             && !id.starts_with("go_recent:")
             && !id.starts_with("archive_opt_")
+            && !id.starts_with("flat_group:")
+            && !id.starts_with("saved_search_open:")
+            && !id.starts_with("saved_search_delete:")
+            && !id.starts_with("saved_search_preset:")
             && !id.starts_with("sort_")
             && !id.starts_with("view_")
             && !id.starts_with("panels_")
@@ -1970,6 +2164,52 @@ impl App {
             return;
         }
         match id {
+            "tag_edit" => self.open_tag_editor(),
+            "tag_clear" => {
+                self.tag_label = 0;
+                self.input.clear();
+            }
+            "tag_save" => self.confirm_input(cx),
+            "tag_close" => self.cancel_input(),
+            _ if id.starts_with("tag_label:") => {
+                if let Some(label) = id.strip_prefix("tag_label:").and_then(|v| v.parse::<u8>().ok()) {
+                    self.tag_label = label.min(6);
+                }
+            }
+            "flat_toggle" => self.toggle_flat(),
+            "flat_cancel" => {
+                self.panels[a].cancel_flat();
+                self.status = tx("하위 폴더 읽기를 멈췄습니다. 읽은 만큼만 보입니다").into();
+            }
+            "flat_close" => {
+                let sort = self.panels[a].effective_sort(&self.settings.sort).to_string();
+                self.panels[a].stop_flat(self.settings.show_hidden, &sort);
+                self.status = tx("하위 폴더 한 목록 보기를 껐습니다").into();
+            }
+            _ if id.starts_with("flat_group:") => {
+                let group = id.strip_prefix("flat_group:").unwrap_or_default().to_string();
+                let sort = self.panels[a].effective_sort(&self.settings.sort).to_string();
+                self.panels[a].set_flat_group(&group, &sort);
+            }
+            "saved_search_save" => self.prompt_saved_search(),
+            _ if id.starts_with("saved_search_open:") => {
+                if let Some(i) = id.strip_prefix("saved_search_open:").and_then(|v| v.parse::<usize>().ok()) {
+                    self.open_saved_search(i, cx);
+                }
+            }
+            _ if id.starts_with("saved_search_delete:") => {
+                if let Some(i) = id.strip_prefix("saved_search_delete:").and_then(|v| v.parse::<usize>().ok()) {
+                    if i < self.settings.saved_searches.len() {
+                        let removed = self.settings.saved_searches.remove(i);
+                        self.save_settings();
+                        self.status = tf!("저장 검색을 지웠습니다: {}", removed.name).into();
+                    }
+                }
+            }
+            _ if id.starts_with("saved_search_preset:") => {
+                let preset = id.strip_prefix("saved_search_preset:").unwrap_or_default().to_string();
+                self.open_search_preset(&preset, cx);
+            }
             "basket_add" => self.basket_add_selected(),
             "basket_open" => self.basket_open = !self.basket_open,
             "basket_close" => self.basket_open = false,
@@ -2610,6 +2850,16 @@ impl App {
         let text = self.input.text.trim().to_string();
         let targets = std::mem::take(&mut self.input_targets);
         match self.input_mode {
+            InputMode::TagEdit => {
+                self.apply_tag_editor(targets);
+                cx.notify();
+                return;
+            }
+            InputMode::SavedSearchName => {
+                self.apply_saved_search_name();
+                cx.notify();
+                return;
+            }
             InputMode::Rename => {
                 if let Some((zip, inner_dir)) = self.input_archive.take() {
                     if let Some(from) = targets.first() {
@@ -2638,6 +2888,9 @@ impl App {
                     if from.file_name().is_some_and(|n| n.to_string_lossy() != text) {
                         match fs_ops::rename_one(from, &text) {
                             Ok(pairs) => {
+                                if classify::remap(&mut self.settings.tag_records, &pairs) > 0 {
+                                    self.save_settings();
+                                }
                                 self.undo.push_rename(pairs);
                                 self.status = tf!("이름 변경: {text}"; text);
                                 self.record_completed_job(tx("이름 변경").into(), 1, from.clone(), jobs::JobState::Success, self.status.clone());
@@ -2769,7 +3022,7 @@ impl App {
                 let rules = batch_rename::Rules { pattern: text.clone(), ..Default::default() };
                 let planned = batch_rename::plan(&items, &rules);
                 match batch_rename::apply(&planned) {
-                    Ok(pairs) => { let n = pairs.len(); let path = pairs.first().map(|(from, _)| from.clone()).unwrap_or_default(); self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 ({key} 되돌리기)"; n, key = self.keymap.label(keymap::Action::Undo)); self.record_completed_job(tx("일괄 이름 변경").into(), n, path, jobs::JobState::Success, self.status.clone()); }
+                    Ok(pairs) => { let n = pairs.len(); let path = pairs.first().map(|(from, _)| from.clone()).unwrap_or_default(); if classify::remap(&mut self.settings.tag_records, &pairs) > 0 { self.save_settings(); } self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 ({key} 되돌리기)"; n, key = self.keymap.label(keymap::Action::Undo)); self.record_completed_job(tx("일괄 이름 변경").into(), n, path, jobs::JobState::Success, self.status.clone()); }
                     Err(e) => { self.status = tf!("일괄 이름 변경 실패: {e}"; e); self.record_completed_job(tx("일괄 이름 변경").into(), items.len(), items.first().cloned().unwrap_or_default(), jobs::JobState::Failed, self.status.clone()); }
                 }
                 self.refresh_all();
@@ -3355,7 +3608,7 @@ impl App {
         let grid = grid && !p.is_mypc();
         let last = p.entries.len() - 1;
         let cur = p.cursor.unwrap_or(0).min(last);
-        let next = match key {
+        let mut next = match key {
             "up" if grid => p.grid_neighbor(cur, false).unwrap_or(cur.saturating_sub(1)),
             "down" if grid => p.grid_neighbor(cur, true).unwrap_or((cur + 1).min(last)),
             "left" if grid => cur.saturating_sub(1),
@@ -3368,13 +3621,28 @@ impl App {
             "pageup" => cur.saturating_sub(20),
             _ => (cur + 20).min(last),
         };
+        if p.entries.get(next).is_some_and(|e| e.group_header) {
+            let forward = matches!(key, "down" | "right" | "end" | "pagedown");
+            if forward {
+                while next < last && p.entries[next].group_header {
+                    next += 1;
+                }
+            } else {
+                while next > 0 && p.entries[next].group_header {
+                    next -= 1;
+                }
+            }
+            if p.entries.get(next).is_some_and(|e| e.group_header) {
+                return;
+            }
+        }
         if range {
             let anchor = p.anchor.unwrap_or(cur).min(last);
             let span = anchor.min(next)..=anchor.max(next);
             if !keep {
                 p.selected.clear();
             }
-            p.selected.extend(span);
+            p.selected.extend(span.filter(|&i| !p.entries.get(i).is_some_and(|e| e.group_header)));
         } else if !keep {
             p.selected.clear();
             p.selected.insert(next);
@@ -3533,46 +3801,82 @@ struct Band {
 }
 
 /// 이름 옆에 붙는 칸.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Columns {
     date: bool,
     kind: bool,
     size: bool,
+    created: bool,
+    link: bool,
+    attrs: bool,
+    tags: bool,
 }
 
-/// 이름·날짜·유형·크기 칸의 너비.
+/// 열 너비. 이름까지 여덟 칸이고 패널마다 따로 저장한다.
+/// 순서: 이름, 수정한 날짜, 유형, 크기, 만든 날짜, 링크 대상, 속성, 태그.
 #[derive(Clone, Copy)]
 struct Widths {
     name: f32,
     date: f32,
     kind: f32,
     size: f32,
+    created: f32,
+    link: f32,
+    attrs: f32,
+    tags: f32,
 }
 
 impl Widths {
-    fn of(w: [u32; 4]) -> Self {
-        Widths { name: w[0] as f32, date: w[1] as f32, kind: w[2] as f32, size: w[3] as f32 }
+    fn of(w: [u32; 8]) -> Self {
+        let mut v = w;
+        for i in 0..8 {
+            v[i] = v[i].clamp(settings::MIN_COL_WIDTHS[i], settings::MAX_COL_WIDTHS[i]);
+        }
+        Widths {
+            name: v[0] as f32,
+            date: v[1] as f32,
+            kind: v[2] as f32,
+            size: v[3] as f32,
+            created: v[4] as f32,
+            link: v[5] as f32,
+            attrs: v[6] as f32,
+            tags: v[7] as f32,
+        }
+    }
+
+    fn others(self, shown: Columns) -> f32 {
+        [
+            (shown.date, self.date),
+            (shown.kind, self.kind),
+            (shown.size, self.size),
+            (shown.created, self.created),
+            (shown.link, self.link),
+            (shown.attrs, self.attrs),
+            (shown.tags, self.tags),
+        ]
+        .iter()
+        .filter(|c| c.0)
+        .map(|c| c.1 + COLUMN_GAP)
+        .sum()
     }
 }
 
 /// 경계를 끈 뒤의 칸 너비. 오른쪽으로 끌면 그 칸이 넓어지고 왼쪽으로 끌면 좁아진다.
+/// 열 번호는 이름 0부터 태그 7까지다.
 fn dragged_width(column: usize, start_width: f32, from_x: f32, x: f32) -> u32 {
-    let min = settings::MIN_COL_WIDTHS[column.min(3)] as f32;
-    let max = settings::MAX_COL_WIDTHS[column.min(3)] as f32;
-    (start_width + x - from_x).clamp(min, max) as u32
+    let column = column.min(7);
+    let min = settings::MIN_COL_WIDTHS[column] as f32;
+    let max = settings::MAX_COL_WIDTHS[column] as f32;
+    (start_width + x - from_x).round().clamp(min, max) as u32
 }
 
 /// 패널이 저장된 이름 너비보다 좁을 때 실제로 그릴 이름 너비.
 fn effective_name_width(panel_width: f32, widths: Widths, shown: Columns) -> f32 {
-    let others = [(shown.date, widths.date), (shown.kind, widths.kind), (shown.size, widths.size)]
-        .iter()
-        .filter(|c| c.0)
-        .map(|c| c.1 + COLUMN_GAP)
-        .sum::<f32>();
-    widths.name.min((panel_width - 34. - others).max(NAME_WIDTH))
+    widths.name.min((panel_width - 34. - widths.others(shown)).max(NAME_WIDTH))
 }
 
-/// 설정에서 켠 칸 가운데 이 패널 폭에 들어가는 것. 좁으면 유형, 날짜, 크기 순서로 감춘다.
+/// 설정에서 켠 칸 가운데 이 패널 폭에 들어가는 것.
+/// 좁으면 링크 대상, 속성, 태그, 유형, 만든 날짜, 수정한 날짜, 크기 순서로 감춘다.
 fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
     let mut room = panel_width - 34. - widths.name.max(NAME_WIDTH);
     let mut fits = |wanted: bool, width: f32| {
@@ -3585,8 +3889,12 @@ fn columns(panel_width: f32, wanted: Columns, widths: Widths) -> Columns {
     // 자리를 먼저 잡는 순서가 남는 우선순위다.
     let size = fits(wanted.size, widths.size);
     let date = fits(wanted.date, widths.date);
+    let created = fits(wanted.created, widths.created);
     let kind = fits(wanted.kind, widths.kind);
-    Columns { date, kind, size }
+    let tags = fits(wanted.tags, widths.tags);
+    let attrs = fits(wanted.attrs, widths.attrs);
+    let link = fits(wanted.link, widths.link);
+    Columns { date, kind, size, created, link, attrs, tags }
 }
 
 /// 단축키를 따로 보여 주는 항목은 라벨 뒤 `(Ctrl+…)` 표기를 뗀다.
@@ -3674,6 +3982,11 @@ impl App {
             "compare_preview" => self.settings.compare_preview,
             "tools" => self.tools_open,
             "settings" => self.show_settings,
+            "flat_toggle" => panel.is_flat(),
+            "flat_group:" => panel.flat_group.is_empty(),
+            "flat_group:date" => panel.flat_group == "date",
+            "flat_group:kind" => panel.flat_group == "kind",
+            "flat_group:size" => panel.flat_group == "size",
             "theme_dark" => self.settings.theme == "dark",
             "theme_light" => self.settings.theme == "light",
             _ => {
@@ -3702,6 +4015,22 @@ impl App {
         match id {
             "open" | "properties" | "open_with" | "shell_menu" | "fav_add" | "reveal" | "copy_path" => {
                 (!has_cursor && !special_place).then_some("파일을 먼저 선택하세요")
+            }
+            "tag_edit" => {
+                if in_archive {
+                    Some("압축 파일 안 항목에는 라벨·태그를 붙일 수 없습니다")
+                } else if special_place || (!has_paths && !self.search_open) {
+                    Some("라벨·태그를 붙일 파일이나 폴더를 먼저 고르세요")
+                } else {
+                    None
+                }
+            }
+            "flat_toggle" => {
+                if special_place || in_archive {
+                    Some("하위 폴더 한 목록 보기는 실제 폴더에서만 쓸 수 있습니다")
+                } else {
+                    None
+                }
             }
             "edit" => {
                 if in_archive {
@@ -3931,6 +4260,9 @@ impl App {
                     None
                 };
                 let sub = if selected { t.selected_text } else { t.muted };
+                let record = classify::lookup(&hit.path);
+                let label = record.as_ref().map_or(0, |r| r.label);
+                let tags = record.map_or_else(String::new, |r| r.tags.join(", "));
                 let size = if hit.is_dir || hit.size == 0 && hit.secs == 0 { String::new() } else { fmt_size(hit.size) };
                 let date = fmt_date(hit.secs);
                 Some(
@@ -3987,7 +4319,22 @@ impl App {
                                 .min_w(px(0.))
                                 .flex()
                                 .flex_col()
-                                .child(div().h(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                .child(
+                                    div()
+                                        .h(px(20.))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .overflow_hidden()
+                                        .when(label != 0, |d| {
+                                            d.child(div().flex_none().w(px(9.)).h(px(9.)).rounded(px(4.5)).bg(rgb(classify::LABEL_COLORS[label.min(6) as usize])))
+                                        })
+                                        .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                        .when(!tags.is_empty(), |d| {
+                                            d.child(div().flex_none().text_size(px(12.)).text_color(sub).child(tags.clone()))
+                                        }),
+                                )
                                 .child(div().h(px(16.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(sub).child(folder)),
                         )
                         .child(div().flex_none().w(px(W_SIZE)).text_right().text_size(px(12.5)).text_color(sub).child(size))
@@ -4037,6 +4384,56 @@ impl App {
                     this.run_search(cx);
                     cx.notify();
                 }))
+            })
+            .collect();
+
+        let preset_chips: Vec<AnyElement> = [
+            ("recent_video", "최근 7일 영상"),
+            ("large", "100MB 넘는 파일"),
+            ("content", "문서 내용 검색"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (preset, label))| {
+            chip(("spreset", n), tx(label).to_string(), false)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.action(&format!("saved_search_preset:{preset}"), cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+        .collect();
+        let saved_chips: Vec<AnyElement> = self
+            .settings
+            .saved_searches
+            .iter()
+            .enumerate()
+            .take(24)
+            .map(|(i, saved)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(chip(("ssaved", i), saved.name.clone(), false).on_click(cx.listener(move |this, _, _, cx| {
+                        this.action(&format!("saved_search_open:{i}"), cx);
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .id(("ssaved-del", i))
+                            .px_1()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_color(t.muted)
+                            .hover(|s| s.bg(t.hover_bg).text_color(t.danger))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&format!("saved_search_delete:{i}"), cx);
+                                cx.notify();
+                            }))
+                            .child("✕"),
+                    )
+                    .into_any_element()
             })
             .collect();
 
@@ -4095,7 +4492,7 @@ impl App {
 
         let status = if self.search_content && self.input.text.trim().is_empty() {
             tx("문서 내용에서 찾을 낱말을 입력하세요").to_string()
-        } else if self.search_all && self.indexing.len() == 0 {
+        } else if self.search_all && self.indexing.len() == 0 && !query::Query::new(&self.input.text).has_classify() {
             tx("색인이 꺼져 있거나 비어 있어 전체 검색을 쓸 수 없습니다. 설정 → 검색에서 색인을 켜세요").to_string()
         } else if self.input.text.trim().is_empty() && self.search_kinds == 0 {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
@@ -4252,6 +4649,36 @@ impl App {
                         cx.notify();
                     }))),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(div().text_color(t.muted).pr_1().child(tx("자주 쓰는 검색")))
+                    .children(preset_chips)
+                    .child(action("search_save", "지금 검색 저장").on_click(cx.listener(|this, _, _, cx| {
+                        this.action("saved_search_save", cx);
+                        cx.notify();
+                    })))
+                    .child(action("search_tag", "라벨·태그…").on_click(cx.listener(|this, _, _, cx| {
+                        this.action("tag_edit", cx);
+                        cx.notify();
+                    }))),
+            )
+            .when(!saved_chips.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(div().text_color(t.muted).pr_1().child(tx("저장 검색")))
+                        .children(saved_chips),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -4477,6 +4904,7 @@ fn main() {
                 });
                 cx.new(|cx| {
                     let settings = settings::load();
+                    classify::set_records(&settings.tag_records);
                     lang::set_current(lang::Lang::parse(&settings.language));
                     settings::FONT_SIZE.store(settings.font_size, Ordering::Relaxed);
                     parallel::set_enabled(settings.parallel);
@@ -4649,6 +5077,8 @@ fn main() {
                         basket_missing: None,
                         pending_basket_clear: None,
                         palette_sel: 0,
+                        tag_open: false,
+                        tag_label: 0,
                     };
                     app.apply_theme();
                     let n = app.settings.panel_count;
@@ -4778,7 +5208,7 @@ mod sort_tests {
     }
 
     fn names(sort: &str) -> Vec<String> {
-        let e = |name: &str, is_dir: bool, size: u64, modified: u64| Entry { name: name.into(), is_dir, size, modified, pc: None };
+        let e = |name: &str, is_dir: bool, size: u64, modified: u64| Entry { name: name.into(), is_dir, size, modified, ..Default::default() };
         let mut list = vec![e("b.txt", false, 1, 30), e("z", true, 0, 1), e("a.zip", false, 9, 20), e("c.txt", false, 1, 10)];
         sort_entries(&mut list, sort);
         list.into_iter().map(|e| e.name).collect()
@@ -4803,8 +5233,8 @@ mod sort_tests {
 mod column_tests {
     use super::{dragged_width, effective_name_width, Widths, columns, fmt_local, Columns};
 
-    const STD: Widths = Widths { name: 160., date: 112., kind: 72., size: 64. };
-    const ALL: Columns = Columns { date: true, kind: true, size: true };
+    const STD: Widths = Widths { name: 160., date: 112., kind: 72., size: 64., created: 112., link: 180., attrs: 64., tags: 120. };
+    const ALL: Columns = Columns { date: true, kind: true, size: true, created: false, link: false, attrs: false, tags: false };
 
     #[test]
     fn narrow_panels_drop_type_then_date_then_size() {
@@ -4832,6 +5262,7 @@ mod column_tests {
         assert_eq!(dragged_width(0, 160., 300., 260.), 120);
         assert_eq!(dragged_width(1, 112., 300., 200.), 112);
         assert_eq!(dragged_width(3, 64., 300., 900.), 400);
+        assert_eq!(dragged_width(7, 120., 300., 340.), 160);
     }
 
     #[test]

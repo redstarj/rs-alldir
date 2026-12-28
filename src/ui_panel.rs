@@ -946,7 +946,111 @@ fn column_headers(app: &App, idx: usize, cx: &mut Context<App>) -> impl IntoElem
             let cell = head("size", "colsize", tx("크기"), cx);
             d.child(div().relative().flex_none().w(px(w.size)).text_right().child(grip(idx, 3, w.size, cx)).child(cell))
         })
+        .when(shown.created, |d| {
+            let cell = head("created", "colcreated", tx("만든 날짜"), cx);
+            d.child(div().relative().flex_none().w(px(w.created)).child(grip(idx, 4, w.created, cx)).child(cell))
+        })
+        .when(shown.link, |d| {
+            let cell = head("link", "collink", tx("링크 대상"), cx);
+            d.child(div().relative().flex_none().w(px(w.link)).child(grip(idx, 5, w.link, cx)).child(cell))
+        })
+        .when(shown.attrs, |d| {
+            let cell = head("attrs", "colattrs", tx("파일 속성"), cx);
+            d.child(div().relative().flex_none().w(px(w.attrs)).child(grip(idx, 6, w.attrs, cx)).child(cell))
+        })
+        .when(shown.tags, |d| {
+            let cell = head("tags", "coltags", tx("태그"), cx);
+            d.child(div().relative().flex_none().w(px(w.tags)).child(grip(idx, 7, w.tags, cx)).child(cell))
+        })
         .child(div().flex_1().min_w(px(0.)))
+}
+
+
+fn flat_banner(app: &App, idx: usize, cx: &mut Context<App>) -> Option<AnyElement> {
+    let panel = &app.panels[idx];
+    if !panel.is_flat() {
+        return None;
+    }
+    let t = &app.theme;
+    let real = panel.entries.iter().filter(|e| !e.group_header).count();
+    let (visited, found, capped) = panel
+        .flat_progress
+        .as_ref()
+        .map(|p| p.snapshot())
+        .unwrap_or((panel.flat_visited, real, panel.flat_capped));
+    let loading = panel.is_loading();
+    let status = if loading {
+        tf!("하위 폴더 읽는 중… {}개 확인 · {}개 찾음", visited, found)
+    } else if capped || panel.flat_capped {
+        tf!("하위 폴더 한 목록 · {}개 표시 · 상한에 닿아 일부만 보입니다", real)
+    } else {
+        tf!("하위 폴더 한 목록 · {}개", real)
+    };
+    let chip = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<App>| {
+        div()
+            .id((id, idx))
+            .px_2()
+            .py(px(2.))
+            .rounded(px(12.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(t.border)
+            .when(on, |d| d.bg(t.selected_bg).text_color(t.selected_text).border_color(t.selected_bg))
+            .when(!on, |d| d.hover(|s| s.bg(t.hover_bg)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.active = idx;
+                this.action(id, cx);
+                cx.notify();
+            }))
+            .child(tx(label))
+            .into_any_element()
+    };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .px_2()
+            .py(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.header_bg)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
+                    .child(div().text_color(t.muted).child(tx("그룹")))
+                    .child(chip("flat_group:", "없음", panel.flat_group.is_empty(), cx))
+                    .child(chip("flat_group:date", "날짜", panel.flat_group == "date", cx))
+                    .child(chip("flat_group:kind", "유형", panel.flat_group == "kind", cx))
+                    .child(chip("flat_group:size", "크기", panel.flat_group == "size", cx))
+                    .child(div().flex_1().min_w(px(0.)))
+                    .when(loading, |d| {
+                        d.child(small_button(t, ("flat-cancel", idx)).child(tx("읽기 멈추기")).on_click(cx.listener(move |this, _, _, cx| {
+                            this.active = idx;
+                            this.action("flat_cancel", cx);
+                            cx.notify();
+                        })))
+                    })
+                    .child(small_button(t, ("flat-close", idx)).child(tx("한 목록 끄기")).on_click(cx.listener(move |this, _, _, cx| {
+                        this.active = idx;
+                        this.action("flat_close", cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .text_color(t.muted)
+                    .child(tx("이 폴더 아래를 전부 한 목록으로 봅니다. 검색은 조건으로 찾고, 필터는 지금 목록을 이름으로 좁힙니다")),
+            )
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> impl IntoElement {
@@ -1100,6 +1204,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
     let tools = tool_bar(app, idx, cx);
     let address = address_row(app, idx, cx);
     let header = (!app.panels[idx].grid_mode && !simple).then(|| column_headers(app, idx, cx));
+    let flat = flat_banner(app, idx, cx);
     let t = &app.theme;
 
     div()
@@ -1157,6 +1262,7 @@ pub(crate) fn render_panel(app: &mut App, idx: usize, cx: &mut Context<App>) -> 
         .child(tabs)
         .child(div().flex().flex_row().items_center().gap_1().child(tools).child(div().flex_1().min_w(px(0.)).child(address)))
         .child(div().h(px(1.)).bg(t.border).flex_shrink_0())
+        .children(flat)
         .children(header)
         .child(
             div()
@@ -1351,7 +1457,7 @@ impl App {
         let mut shown = columns(panel_width, self.wanted_columns(), w);
         if self.settings.view == "simple" {
             // 간단히: 이름만 보인다.
-            shown = Columns { date: false, kind: false, size: false };
+            shown = Columns { date: false, kind: false, size: false, created: false, link: false, attrs: false, tags: false };
         }
         let name_w = effective_name_width(panel_width, w, shown);
         let offset = self.panels[idx].parent_offset();
@@ -1413,6 +1519,24 @@ impl App {
             }
             let i = item - offset;
             let Some(entry) = self.panels[idx].entries.get(i).cloned() else { continue };
+            if entry.group_header {
+                rows.push(
+                    div()
+                        .id(("group", idx * 10_000_000 + i))
+                        .h(px(26.))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px(px(6.))
+                        .pt(px(6.))
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(lang::tx_owned(&entry.name)))
+                        .child(div().flex_1().h(px(1.)).bg(t.border))
+                        .into_any_element(),
+                );
+                continue;
+            }
             let (thumb, video_duration) = if grid && self.panels[idx].archive_inner().is_none() {
                 let path = self.panels[idx].path().join(&entry.name);
                 if thumbs::is_image(&path) {
@@ -1532,6 +1656,18 @@ impl App {
                     .overflow_hidden()
                     // 아이콘 보기에서는 칸 폭 안에서 가운데에 두고, 넘치면 줄인다.
                     .when(grid, |d| d.w_full().justify_center())
+                    .when(entry.label != 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w(px(9.))
+                                .h(px(9.))
+                                .mr(px(5.))
+                                .mt(px(5.))
+                                .rounded(px(4.5))
+                                .bg(rgb(classify::LABEL_COLORS[entry.label.min(6) as usize])),
+                        )
+                    })
                     .child({
                         let room = if grid { tile_w - 18. } else { name_w };
                         let full_name = tip::overflows(&shown_name, crate::settings::font_px(), room).then(|| SharedString::from(shown_name.clone()));
@@ -1760,6 +1896,10 @@ impl App {
                             }
                             d.child(size_cell.child(size_text))
                         })
+                        .when(shown.created, |d| d.child(cell(w.created).child(if entry.created == 0 { String::new() } else { fmt_date(entry.created) })))
+                        .when(shown.link, |d| d.child(cell(w.link).child(entry.link_target.clone())))
+                        .when(shown.attrs, |d| d.child(cell(w.attrs).child(entry.attrs_text())))
+                        .when(shown.tags, |d| d.child(cell(w.tags).child(entry.tags.clone())))
                 });
             rows.push(row.into_any_element());
         }

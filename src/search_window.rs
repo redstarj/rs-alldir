@@ -93,6 +93,7 @@ struct SearchView {
     kinds: u8,
     /// 문서 내부 검색. 평소 꺼져 있고, 켤 때만 문서 내용을 읽는다.
     content: bool,
+    saved_searches: Vec<crate::classify::SavedSearch>,
     /// 켜 둔 드라이브 글자. 비면 모든 드라이브.
     drives: Vec<char>,
     available_drives: Vec<char>,
@@ -155,6 +156,7 @@ impl SearchView {
             input,
             kinds: 0,
             content: false,
+            saved_searches: Vec::new(),
             drives: Vec::new(),
             available_drives,
             results: Vec::new(),
@@ -203,6 +205,9 @@ impl SearchView {
         self.media_player.shutdown();
         self.search_ticket += 1;
         let ticket = self.search_ticket;
+        if let Ok(saved) = self.app.update(cx, |app, _| app.settings.saved_searches.clone()) {
+            self.saved_searches = saved;
+        }
         let text = self.input.read(cx).value().to_string();
         let (kinds, drives, content) = (self.kinds, self.drives.clone(), self.content);
         let progress = (content && !text.trim().is_empty())
@@ -359,6 +364,27 @@ impl SearchView {
             None => self.drives.push(letter),
         }
         self.refresh(cx);
+    }
+
+    fn apply_saved(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.saved_searches.get(index).cloned() else { return };
+        self.kinds = saved.kinds;
+        self.content = saved.content;
+        self.input.update(cx, |state, cx| state.set_value(saved.query.clone(), window, cx));
+        self.refresh(cx);
+    }
+
+    fn delete_saved(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.saved_searches.len() {
+            return;
+        }
+        self.saved_searches.remove(index);
+        let saved = self.saved_searches.clone();
+        let _ = self.app.update(cx, |app, _| {
+            app.settings.saved_searches = saved;
+            app.save_settings();
+        });
+        cx.notify();
     }
 
     fn selected_found(&self) -> Option<&Found> {
@@ -701,6 +727,10 @@ impl SearchView {
             let Some(found) = self.results.get(i).cloned() else { continue };
             let selected = self.selected == Some(i);
             let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let record = crate::classify::lookup(&found.path);
+            let label_color = record.as_ref().filter(|r| r.label != 0).and_then(|r| crate::classify::LABEL_COLORS.get(r.label as usize).copied());
+            let tags = record.map(|r| r.tags.join(", ")).unwrap_or_default();
+            let name_label = if tags.is_empty() { name } else { format!("{name}  #{tags}") };
             let parent = if found.snippet.is_empty() {
                 found.path.parent().map(|p| p.display().to_string()).unwrap_or_default()
             } else {
@@ -782,7 +812,18 @@ impl SearchView {
                             this.open_selected(cx);
                         }
                     }))
-                    .child(cell(Some(260.)).flex().flex_row().items_center().gap_2().child(lead).child(name))
+                    .child(
+                        cell(Some(260.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lead)
+                            .when_some(label_color, |d, color| {
+                                d.child(div().w(px(9.)).h(px(9.)).flex_none().rounded_full().bg(rgb(color)))
+                            })
+                            .child(name_label),
+                    )
                     .child(cell(None).child(parent))
                     .child(cell(Some(90.)).flex().justify_end().child(size))
                     .child(cell(Some(150.)).child(crate::fmt_date(found.secs)))
@@ -843,6 +884,20 @@ impl Render for SearchView {
             drive_row = drive_row.child(self.chip(("drive", letter as usize), format!("{letter}:"), on).on_click(cx.listener(move |this, _, _, cx| this.toggle_drive(letter, cx))));
         }
 
+        let mut saved_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(div().w(px(60.)).text_color(t.muted).child(tx("저장 검색")));
+        for (i, saved) in self.saved_searches.iter().take(24).enumerate() {
+            saved_row = saved_row.child(
+                self.chip(("saved", i), saved.name.clone(), false)
+                    .on_click(cx.listener(move |this, _, window, cx| this.apply_saved(i, window, cx))),
+            );
+            saved_row = saved_row.child(
+                self.chip(("saved_del", i), "✕", false)
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete_saved(i, cx))),
+            );
+        }
+        if self.saved_searches.is_empty() {
+            saved_row = saved_row.child(div().text_color(t.muted).child(tx("메인 검색에서 저장하면 여기에 나옵니다")));
+        }
         let status = if self.content && self.input.read(cx).value().trim().is_empty() {
             tx("문서 내용에서 찾을 낱말을 입력하세요").to_string()
         } else if self.searching {
@@ -857,7 +912,7 @@ impl Render for SearchView {
                 Some(_) => tx("문서 내용 후보 모으는 중…").to_string(),
                 None => tx("찾는 중…").to_string(),
             }
-        } else if self.indexed == 0 {
+        } else if self.indexed == 0 && !crate::query::Query::new(&self.input.read(cx).value()).has_classify() {
             tx("색인이 꺼져 있거나 아직 비어 있습니다. 설정의 검색에서 색인을 켜세요.").to_string()
         } else if nothing_asked {
             tx("찾을 이름을 입력하거나 종류를 고르세요").to_string()
@@ -963,6 +1018,7 @@ impl Render for SearchView {
             .child(Input::new(&self.input).cleanable(true))
             .child(kind_row)
             .child(drive_row)
+            .child(saved_row)
             .child(
                 div()
                     .flex_1()

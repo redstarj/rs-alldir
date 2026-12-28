@@ -67,7 +67,7 @@ pub fn search_walk_kinds(roots: &[PathBuf], query: &str, kinds: u8, limit: usize
                                 .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
                                 .unwrap_or((0, 0));
                             meta = Some((size, secs));
-                            q.matches_meta(&name, if is_dir { 0 } else { size }, secs)
+                            q.matches_path(&name, if is_dir { 0 } else { size }, secs, &path)
                         }
                     } else {
                         q.matches(&name)
@@ -223,7 +223,8 @@ pub fn search_contents_in_progress(
     limit: usize,
     progress: Option<&ContentProgress>,
 ) -> Vec<SearchHit> {
-    let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+    let terms = crate::query::Query::content_terms(query);
+    let classify_query = crate::query::Query::new(query);
     if let Some(p) = progress {
         p.set_total(candidates.len().min(CONTENT_LIMIT));
         if candidates.len() > CONTENT_LIMIT {
@@ -233,7 +234,23 @@ pub fn search_contents_in_progress(
     if terms.is_empty() {
         return Vec::new();
     }
-    let candidates: Vec<PathBuf> = candidates.into_iter().take(CONTENT_LIMIT).collect();
+    let candidates: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|path| {
+            !classify_query.has_classify()
+                || classify_query.matches_path(
+                    &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                    std::fs::metadata(path)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs()),
+                    path,
+                )
+        })
+        .take(CONTENT_LIMIT)
+        .collect();
     // 병렬처리 옵션이 켜졌으면 후보를 코어에 나눠 읽는다. 결과 순서는 후보 순서 그대로다.
     // 이미 limit만큼 찾았으면 남은 파일은 읽지 않는다(순차 때와 같은 조기 종료).
     let found = std::sync::atomic::AtomicUsize::new(0);
