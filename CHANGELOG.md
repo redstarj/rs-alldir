@@ -2,16 +2,28 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
-## 0.21.64 (2026-12-28)
+## 0.21.65 (2026-12-28)
 
 ### English
 
-- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MiB video / 128 MiB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
+- Changed: File sizes are now shown with the familiar KB, MB, GB, and TB labels everywhere, including archive preview limits (video 512MB, audio 128MB) and photo-cleanup candidates (large photos 10MB or more). The underlying size calculations and limits are unchanged.
 - Note: The built-in manual was updated together with this version.
 
 ### 한국어
 
-- 수정: 압축 미디어 미리보기 안내가 미리보기 상자 밖으로 넘치거나 아래 내용과 겹치지 않습니다. 임시 추출, 삭제 시점, 영상 512MiB·음성 128MiB 제한을 짧은 세 줄로 나누어 좁은 미리보기에서도 상자 안에서 줄바꿈되며, 추출 진행·오류·자막 안내도 같은 폭 제한을 받습니다.
+- 변경: 파일 크기를 모든 화면에서 익숙한 KB·MB·GB·TB 단위로 표시합니다. 압축 미리보기 제한(영상 512MB, 음성 128MB)과 그림 정리 후보(큰 그림 10MB 이상)도 포함됩니다. 실제 크기 계산과 제한값은 바뀌지 않았습니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
+## 0.21.64 (2026-12-28)
+
+### English
+
+- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MB video / 128 MB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 수정: 압축 미디어 미리보기 안내가 미리보기 상자 밖으로 넘치거나 아래 내용과 겹치지 않습니다. 임시 추출, 삭제 시점, 영상 512MB·음성 128MB 제한을 짧은 세 줄로 나누어 좁은 미리보기에서도 상자 안에서 줄바꿈되며, 추출 진행·오류·자막 안내도 같은 폭 제한을 받습니다.
 - 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
 
 ## 0.21.63 (2026-12-28)
@@ -19,14 +31,14 @@
 ### English
 
 - Added: Video and audio inside archives now play in the preview panel. The selected file is extracted to an app-only temporary folder, with progress and cancel, and the temporary file is deleted when another file is chosen, preview closes, or the app quits. Leftovers from an abnormal exit are cleaned on the next start.
-- Added (limits): Temporary extraction is limited to 512 MiB for video and 128 MiB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
+- Added (limits): Temporary extraction is limited to 512 MB for video and 128 MB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
 - Added: Same-name subtitles inside the archive are extracted together and shown as one line. Encrypted archives use the password already entered for that archive; without a password, playback does not start and the reason is shown.
 - Note: The built-in manual was updated together with this version.
 
 ### 한국어
 
 - 추가: 압축 파일 안의 영상·음성을 미리보기 패널에서 재생할 수 있습니다. 고른 파일을 앱 전용 임시 폴더에 풀며 진행률과 취소를 표시하고, 다른 파일을 고르거나 미리보기를 닫거나 앱을 종료하면 임시 파일을 지웁니다. 비정상 종료 잔여물은 다음 시작 때 정리합니다.
-- 추가(제한): 임시 추출은 영상 512MiB, 음성 128MiB까지만 합니다. 더 큰 파일은 풀지 않고 파일 크기와 제한을 표시합니다. 압축 목록 크기와 실제 풀린 크기를 모두 검사합니다.
+- 추가(제한): 임시 추출은 영상 512MB, 음성 128MB까지만 합니다. 더 큰 파일은 풀지 않고 파일 크기와 제한을 표시합니다. 압축 목록 크기와 실제 풀린 크기를 모두 검사합니다.
 - 추가: 압축 안 같은 이름 자막도 함께 임시로 풀어 한 줄로 표시합니다. 암호 압축은 그 압축 파일에 이미 입력한 암호를 쓰며, 암호가 없으면 재생하지 않고 이유를 표시합니다.
 - 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
 
@@ -98,13 +110,13 @@
 
 - Added: Photo cleanup mode with no setup. Open it from Tools, the command palette, or the tools window card; it checks the selected folder or the current folder, including subfolders, with progress and cancel. Exact duplicate photos are shown first as thumbnail groups, reusing the duplicate recommendation and selection rules: one keeper is recommended with a plain-language reason and the rest are selected by default, while at least one file in each group must remain.
 - Added: Similar-photo candidates are shown separately using a lightweight perceptual hash. Resized or slightly edited photos are never selected automatically; the user must check them visually and choose, and the last photo in a similar group cannot be selected. Similar checking is capped at 6,000 representative photos and the screen says when that cap applies.
-- Added: Cleanup candidates for large photos (10 MiB or more), old photos (3 years or more), copy-style names, and temp/download folders. They are not selected automatically, can be selected by category, and selected photos from all sections can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. The summary shows checked photos, exact groups, similar groups, cleanup candidates, selected count, and selected size.
+- Added: Cleanup candidates for large photos (10 MB or more), old photos (3 years or more), copy-style names, and temp/download folders. They are not selected automatically, can be selected by category, and selected photos from all sections can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. The summary shows checked photos, exact groups, similar groups, cleanup candidates, selected count, and selected size.
 
 ### 한국어
 
 - 추가: 세팅 없는 그림 정리 모드를 넣었습니다. 도구 메뉴, 명령 팔레트, 도구 창 카드에서 열면 고른 폴더 또는 지금 폴더를 하위 폴더까지 진행 표시와 취소로 검사합니다. 완전히 같은 그림을 섬네일 묶음으로 먼저 보여 주고 중복 추천·선택 규칙을 재사용합니다. 남길 파일 하나를 쉬운 말 이유와 함께 추천하고 나머지는 기본 선택되지만, 묶음마다 최소 한 개는 남겨야 합니다.
 - 추가: 가벼운 지각 해시로 비슷한 그림 후보를 따로 보여 줍니다. 크기가 다르거나 조금 편집된 그림은 자동으로 선택하지 않으며, 눈으로 확인한 뒤 직접 골라야 하고 비슷한 묶음의 마지막 한 개는 선택할 수 없습니다. 비슷한 그림 검사는 대표 그림 6,000개까지만 확인하고, 상한에 걸리면 화면에 알려 줍니다.
-- 추가: 큰 그림(10MiB 이상), 오래된 그림(3년 이상), 복사본 이름, 임시·다운로드 폴더 그림을 정리 후보로 보여 줍니다. 자동으로 선택하지 않고 종류별로 고를 수 있으며, 모든 구역에서 고른 그림을 바구니에 담거나 휴지통 작업에 넣을 수 있습니다. 영구 삭제는 하지 않고 기존 작업 대기열·작업 기록·되돌리기를 그대로 씁니다. 요약에는 검사한 그림, 같은 그림 묶음, 비슷한 그림 묶음, 정리 후보, 선택 개수와 크기가 보입니다.
+- 추가: 큰 그림(10MB 이상), 오래된 그림(3년 이상), 복사본 이름, 임시·다운로드 폴더 그림을 정리 후보로 보여 줍니다. 자동으로 선택하지 않고 종류별로 고를 수 있으며, 모든 구역에서 고른 그림을 바구니에 담거나 휴지통 작업에 넣을 수 있습니다. 영구 삭제는 하지 않고 기존 작업 대기열·작업 기록·되돌리기를 그대로 씁니다. 요약에는 검사한 그림, 같은 그림 묶음, 비슷한 그림 묶음, 정리 후보, 선택 개수와 크기가 보입니다.
 
 ## 0.21.57 (2026-12-28)
 

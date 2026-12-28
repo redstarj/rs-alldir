@@ -1226,7 +1226,7 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     // 0.21.63: 압축 내부 영상·음성 임시 추출 미리보기
     ("압축 안 파일을 임시 폴더에 풀어 재생합니다.", "Extracts the archive file to a temporary folder for playback.", "圧縮内のファイルを一時フォルダーに展開して再生します。", "将压缩包内文件解压到临时文件夹播放。"),
     ("다른 파일 선택·미리보기 닫기 시 임시 파일 삭제", "Temporary file is deleted when another file is chosen or preview closes.", "別のファイル選択・プレビューを閉じると一時ファイルを削除", "选择其他文件或关闭预览时删除临时文件"),
-    ("영상 512MiB · 음성 128MiB 제한", "Limit: video 512 MiB · audio 128 MiB", "上限：動画512MiB・音声128MiB", "限制：视频 512MiB · 音频 128MiB"),
+    ("영상 512MB · 음성 128MB 제한", "Limit: video 512 MB · audio 128 MB", "上限：動画512MB・音声128MB", "限制：视频 512MB · 音频 128MB"),
     ("임시로 압축 푸는 중… {}% ({} / {})", "Extracting temporarily… {}% ({} / {})", "一時的に展開中… {}% ({} / {})", "正在临时解压… {}% ({} / {})"),
     ("임시 압축 해제를 취소했습니다", "Cancelled temporary extraction", "一時展開をキャンセルしました", "已取消临时解压"),
     ("압축 안 같은 이름 자막도 함께 임시로 풀었습니다.", "The same-name subtitle inside the archive was also extracted temporarily.", "圧縮内の同名字幕も一緒に一時展開しました。", "压缩包内的同名字幕也已临时解压。"),

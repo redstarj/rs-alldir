@@ -1741,7 +1741,7 @@ impl Render for App {
                         .text_color(t.muted)
                         .child(notice_line("압축 안 파일을 임시 폴더에 풀어 재생합니다."))
                         .child(notice_line("다른 파일 선택·미리보기 닫기 시 임시 파일 삭제"))
-                        .child(notice_line("영상 512MiB · 음성 128MiB 제한"));
+                        .child(notice_line("영상 512MB · 음성 128MB 제한"));
                     let content: AnyElement = match &self.archive_media {
                         crate::archive_media::State::Extracting { done, total, .. } => {
                             let done = done.load(std::sync::atomic::Ordering::Relaxed);

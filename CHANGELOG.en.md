@@ -2,15 +2,20 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.65 (2026-12-28)
+
+- Changed: File sizes are now shown with the familiar KB, MB, GB, and TB labels everywhere, including archive preview limits (video 512MB, audio 128MB) and photo-cleanup candidates (large photos 10MB or more). The underlying size calculations and limits are unchanged.
+- Note: The built-in manual was updated together with this version.
+
 ## 0.21.64 (2026-12-28)
 
-- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MiB video / 128 MiB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
+- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MB video / 128 MB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
 - Note: The built-in manual was updated together with this version.
 
 ## 0.21.63 (2026-12-28)
 
 - Added: Video and audio inside archives now play in the preview panel. The selected file is extracted to an app-only temporary folder, with progress and cancel, and the temporary file is deleted when another file is chosen, preview closes, or the app quits. Leftovers from an abnormal exit are cleaned on the next start.
-- Added (limits): Temporary extraction is limited to 512 MiB for video and 128 MiB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
+- Added (limits): Temporary extraction is limited to 512 MB for video and 128 MB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
 - Added: Same-name subtitles inside the archive are extracted together and shown as one line. Encrypted archives use the password already entered for that archive; without a password, playback does not start and the reason is shown.
 - Note: The built-in manual was updated together with this version.
 
@@ -45,7 +50,7 @@
 
 - Added: Photo cleanup mode with no setup. Open it from Tools, the command palette, or the tools window card; it checks the selected folder or the current folder, including subfolders, with progress and cancel. Exact duplicate photos are shown first as thumbnail groups, reusing the duplicate recommendation and selection rules: one keeper is recommended with a plain-language reason and the rest are selected by default, while at least one file in each group must remain.
 - Added: Similar-photo candidates are shown separately using a lightweight perceptual hash. Resized or slightly edited photos are never selected automatically; the user must check them visually and choose, and the last photo in a similar group cannot be selected. Similar checking is capped at 6,000 representative photos and the screen says when that cap applies.
-- Added: Cleanup candidates for large photos (10 MiB or more), old photos (3 years or more), copy-style names, and temp/download folders. They are not selected automatically, can be selected by category, and selected photos from all sections can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. The summary shows checked photos, exact groups, similar groups, cleanup candidates, selected count, and selected size.
+- Added: Cleanup candidates for large photos (10 MB or more), old photos (3 years or more), copy-style names, and temp/download folders. They are not selected automatically, can be selected by category, and selected photos from all sections can be added to the basket or queued for the Recycle Bin. Nothing is permanently deleted; the existing job queue, job history, and undo are reused. The summary shows checked photos, exact groups, similar groups, cleanup candidates, selected count, and selected size.
 
 ## 0.21.57 (2026-12-28)
 

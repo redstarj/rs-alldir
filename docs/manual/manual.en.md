@@ -1,6 +1,6 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.64 -->
+<!-- manual-version: 0.21.65 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
@@ -79,7 +79,7 @@ Mockup image (not a real screenshot)
 - Playback depends on Windows codecs. Without a codec, a notice is shown instead. No FFmpeg or codec pack is bundled.
 - Changing the file or closing the panel or preview stops playback.
 - Video and audio inside an archive can also play in the preview panel. The file is extracted to an app-only temporary folder for playback; choosing another file, closing preview, or quitting the app deletes the temporary file. Leftovers from an abnormal exit are cleaned on the next start.
-- Large-file limits: video is extracted only up to 512 MiB and audio up to 128 MiB. Larger files are not extracted, and the file size and limit are shown. Both the declared archive size and the actual extracted size are checked.
+- Large-file limits: video is extracted only up to 512 MB and audio up to 128 MB. Larger files are not extracted, and the file size and limit are shown. Both the declared archive size and the actual extracted size are checked.
 - A same-name subtitle inside the archive (.srt, .vtt, .ko.srt, and similar) is extracted together and shown as one subtitle line. Encrypted archives require the password entered when opening the archive; without it, playback does not start and the reason is shown.
 - The archive preview notice is split into three short lines for temporary extraction, deletion timing, and size limits. Even in a narrow preview, the text stays inside its box and does not overlap the content below.
 
@@ -179,7 +179,7 @@ Mockup image (not a real screenshot)
 - No setup: pick a folder and it is checked including subfolders. Open it from Tools, the command palette, or the tools window card.
 - Exact duplicate photos come first as thumbnail groups. Nothing is selected right after checking; press Select recommendations to select the rest. Sending to the Recycle Bin first shows count, size, scope, and sample paths, and 100 or more items require typing the count. One-group sending is separate.
 - Similar photos are shown separately. Resized or slightly edited photos are never selected automatically; check them visually and choose. Similar checking covers up to 6,000 representative photos.
-- Cleanup candidates: large photos (10 MiB or more), old photos (3 years or more), copy-style names, and temp/download folders. Candidates are not selected automatically either.
+- Cleanup candidates: large photos (10 MB or more), old photos (3 years or more), copy-style names, and temp/download folders. Candidates are not selected automatically either.
 - Selected photos go only to the basket or the Recycle Bin. The summary shows checked photos, exact groups, similar groups, candidates, selected count, and selected size.
 
 ## Scan scope choice

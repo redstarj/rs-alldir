@@ -162,6 +162,15 @@ mod tests {
     }
 
     #[test]
+    fn sizes_use_familiar_unit_labels() {
+        assert_eq!(super::fmt_size(512), "512 B");
+        assert_eq!(super::fmt_size(1024), "1.0 KB");
+        assert_eq!(super::fmt_size(512 * 1024 * 1024), "512.0 MB");
+        assert_eq!(super::fmt_size(1024 * 1024 * 1024), "1.0 GB");
+        assert_eq!(super::fmt_size(1024_u64.pow(4)), "1.0 TB");
+    }
+
+    #[test]
     fn counts_and_elapsed() {
         assert_eq!(fmt_count(200_000), "200,000");
         assert_eq!(fmt_elapsed(0), "00:00");
