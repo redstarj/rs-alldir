@@ -133,6 +133,34 @@ pub fn drive_roots() -> Vec<String> {
     }
 }
 
+/// 모든 고정 드라이브 뿌리. 네트워크·이동식·광학 드라이브는 전체 검사에 넣지 않는다.
+pub fn fixed_drive_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        // SAFETY: 인자 없는 조회와 0으로 끝나는 뿌리 문자열 조회뿐이다.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u32)
+            .filter(|i| mask & (1 << i) != 0)
+            .filter_map(|i| {
+                let letter = (b'A' + i as u8) as char;
+                let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+                // SAFETY: 0으로 끝나는 문자열이다. 3이 고정 드라이브다.
+                (unsafe { GetDriveTypeW(root.as_ptr()) } == 3)
+                    .then(|| PathBuf::from(format!("{letter}:\\")))
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![PathBuf::from("/")]
+    }
+}
+
 /// 이 PC에 꽂힌 드라이브의 경로인지(네트워크 드라이브와 `\\서버` 경로는 아니다).
 pub fn is_local(path: &Path) -> bool {
     #[cfg(windows)]

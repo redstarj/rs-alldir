@@ -1,6 +1,7 @@
 //! 중복 묶음의 추천·선택 상태. 화면과 떨어져 있어 다음 그림 정리 모드도 그대로 재사용한다.
 
 use std::collections::HashSet;
+use crate::scan_scope::{ScanScope, ScopeKind};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub struct DupGroup {
 #[derive(Clone, Debug)]
 pub struct DuplicateState {
     pub root: PathBuf,
+    pub scope: ScanScope,
     pub scanned: usize,
     pub groups: Vec<DupGroup>,
     pub selected: HashSet<PathBuf>,
@@ -41,7 +43,8 @@ impl DuplicateState {
                 DupGroup { size, files, keep, keep_reason }
             })
             .collect();
-        let mut state = DuplicateState { root, scanned, groups, selected: HashSet::new(), shown_groups: 40 };
+        let scope = ScanScope::new(ScopeKind::Current, vec![root.clone()]);
+        let mut state = DuplicateState { root, scope, scanned, groups, selected: HashSet::new(), shown_groups: 40 };
         state.apply_recommendations();
         state
     }

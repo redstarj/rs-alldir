@@ -74,6 +74,7 @@ mod command_palette;
 mod space;
 mod duplicates;
 mod photo_cleanup;
+mod scan_scope;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -662,6 +663,11 @@ struct App {
     /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
     tools_open: bool,
     tools_title: String,
+    /// 도구 창 안에 바로 보이는 안내. 상태 줄만 바꾸면 팝업 뒤에서 놓친다.
+    tools_notice: Option<String>,
+    /// 중복·그림 검사 범위 고르는 화면. Some이면 결과보다 먼저 보인다.
+    scan_choice: Option<scan_scope::ScopeChoice>,
+    scan_scope_current: Option<scan_scope::ScanScope>,
     tools_lines: Vec<String>,
     tools_scroll: gpui::ScrollHandle,
     /// 중복 찾기 결과와 선택 상태. 다음 그림 정리 모드도 같은 구조를 쓴다.
@@ -2303,6 +2309,19 @@ impl App {
             "export_txt" => self.export_list("txt"),
             "export_html" => self.export_list("html"),
             "find_duplicates" => self.find_duplicates(),
+            _ if scan_scope::ScopeKind::from_action(id).is_some() => {
+                if let Some(kind) = scan_scope::ScopeKind::from_action(id) {
+                    self.start_scan_scope(kind);
+                }
+            }
+            "scan_scope_back" => {
+                if let Some(tool) = self.scan_choice.as_ref().map(|c| c.tool)
+                    .or_else(|| self.duplicate_state.as_ref().map(|_| scan_scope::ScanTool::Duplicates))
+                    .or_else(|| self.photo_state.as_ref().map(|_| scan_scope::ScanTool::Photo))
+                {
+                    self.open_scan_scope(tool);
+                }
+            }
             "dup_apply" => {
                 if let Some(state) = &mut self.duplicate_state { state.apply_recommendations(); }
             }
@@ -5129,6 +5148,9 @@ fn main() {
                         net: None,
                         tools_open: false,
                         tools_title: String::new(),
+                        tools_notice: None,
+                        scan_choice: None,
+                        scan_scope_current: None,
                         tools_lines: Vec::new(),
                         tools_scroll: gpui::ScrollHandle::new(),
                         duplicate_state: None,

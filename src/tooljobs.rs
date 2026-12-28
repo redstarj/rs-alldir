@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) enum Done {
     Exported(PathBuf, Result<(), String>),
-    Duplicates(PathBuf, Vec<(u64, Vec<tools::DupFile>)>, usize),
+    Duplicates(scan_scope::ScanScope, Vec<(u64, Vec<tools::DupFile>)>, usize),
     PhotoCleanup(Box<photo_cleanup::PhotoCleanupState>),
     Compared(PathBuf, PathBuf, tools::CompareReport),
     Space(space::SpaceReport),
@@ -23,6 +23,18 @@ const TOOLS_LINES_MAX: usize = 1000;
 const DIR_SIZE_TTL: Duration = Duration::from_secs(120);
 /// 한 번에 계산하는 폴더 수 상한.
 const DIR_SIZE_JOBS: usize = 4;
+
+fn drive_root_of(path: &std::path::Path) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+            Some(PathBuf::from(format!("{letter}:\\")))
+        }
+        _ if path == std::path::Path::new("/") => Some(PathBuf::from("/")),
+        _ => None,
+    }
+}
 
 impl App {
     pub(crate) fn toggle_sync_nav(&mut self) {
@@ -222,7 +234,11 @@ impl App {
     /// 도구 작업이 이미 돌고 있으면 true이고 까닭을 상태 줄에 적는다.
     fn tools_busy(&mut self) -> bool {
         if self.tools_rx.is_some() {
-            self.status = tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into();
+            let message = tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").to_string();
+            self.status = message.clone();
+            self.tools_notice = Some(message);
+            self.tools_open = true;
+            self.space_open = false;
             true
         } else {
             false
@@ -306,27 +322,130 @@ impl App {
     }
 
     pub(crate) fn find_duplicates(&mut self) {
+        self.open_scan_scope(scan_scope::ScanTool::Duplicates);
+    }
+
+    /// 범위 고르는 화면을 도구 창 맨 앞으로 가져온다.
+    /// 사용량 지도가 열려 있어도 뒤에 가려지지 않게 먼저 닫는다.
+    pub(crate) fn open_scan_scope(&mut self, tool: scan_scope::ScanTool) {
+        self.space_open = false;
+        self.tools_open = true;
+        self.tools_title = tx(tool.title()).into();
+        self.tools_lines.clear();
+        if self.tools_rx.is_some() {
+            self.tools_notice = Some(tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into());
+        } else {
+            self.tools_notice = None;
+        }
+        let panel = &self.panels[self.active];
+        let real_folder = panel.archive_inner().is_none() && !panel.is_mypc() && !network::is_server_path(panel.path());
+        let current = real_folder.then(|| panel.path().clone());
+        let selected_dirs: Vec<PathBuf> = if real_folder {
+            panel.selected_paths().into_iter().filter(|p| p.is_dir()).collect()
+        } else {
+            Vec::new()
+        };
+        let selected = (selected_dirs.len() == 1).then(|| selected_dirs[0].clone());
+        let drive_source = current.clone().or_else(|| selected.clone()).or_else(|| {
+            if panel.is_mypc() {
+                panel.cursor.and_then(|i| panel.entries.get(i)).map(|e| PathBuf::from(&e.name))
+            } else {
+                None
+            }
+        });
+        let drive = drive_source.as_deref().and_then(drive_root_of);
+        self.scan_choice = Some(scan_scope::ScopeChoice {
+            tool,
+            current,
+            selected,
+            drive,
+            all_fixed: mypc::fixed_drive_roots(),
+        });
+        self.status = tx("검사 범위를 고르세요").into();
+    }
+
+    pub(crate) fn start_scan_scope(&mut self, kind: scan_scope::ScopeKind) {
+        if self.scan_choice.is_none() {
+            let tool = if self.photo_state.is_some() {
+                Some(scan_scope::ScanTool::Photo)
+            } else if self.duplicate_state.is_some() {
+                Some(scan_scope::ScanTool::Duplicates)
+            } else {
+                None
+            };
+            if let Some(tool) = tool {
+                self.open_scan_scope(tool);
+            }
+        }
+        let Some(choice) = self.scan_choice.clone() else {
+            self.tools_open = true;
+            self.space_open = false;
+            self.tools_notice = Some(tx("검사 범위를 먼저 고르세요").into());
+            return;
+        };
         if self.tools_busy() {
             return;
         }
-        let panel = &self.panels[self.active];
-        if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
-            self.status = tx("이 위치에서는 중복 파일을 찾을 수 없습니다").into();
+        let roots = choice.roots_for(kind);
+        if roots.is_empty() {
+            self.tools_notice = Some(tx("이 범위는 지금 위치에서 고를 수 없습니다. 다른 범위를 고르세요").into());
+            self.status = tx("이 범위는 지금 위치에서 고를 수 없습니다. 다른 범위를 고르세요").into();
             return;
         }
-        let root = panel.path().clone();
+        let mut scope = scan_scope::ScanScope::new(kind, roots);
+        let use_index = kind.excludes_system()
+            && scope.roots.iter().all(|root| self.indexing.ready_for_sizes(root));
+        scope.from_index = use_index;
+        self.scan_choice = None;
+        self.tools_notice = None;
+        self.space_open = false;
+        self.tools_open = true;
+        self.scan_scope_current = Some(scope.clone());
+        match choice.tool {
+            scan_scope::ScanTool::Duplicates => self.start_duplicate_scan(scope, use_index),
+            scan_scope::ScanTool::Photo => self.start_photo_scan(scope, use_index),
+        }
+    }
+
+    fn start_duplicate_scan(&mut self, scope: scan_scope::ScanScope, use_index: bool) {
         self.tools_title = tx("중복 파일 찾기").into();
         self.tools_lines.clear();
-        self.tools_open = true;
         self.duplicate_state = None;
+        self.photo_state = None;
+        self.photo_scanning = false;
         self.duplicate_scanning = true;
         let progress = std::sync::Arc::new(tools::DuplicateProgress::default());
         self.duplicate_progress = Some(progress.clone());
+        let shared = self.indexing.shared_index();
         let label = tx("중복 파일 찾는 중… (크기 → 해시)").into();
         self.start_tools(
-            move |cancel| match tools::find_duplicates_progress(&root, cancel, &progress) {
-                Some((groups, scanned)) => Done::Duplicates(root, groups, scanned),
-                None => Done::Cancelled,
+            move |cancel| {
+                let result = if use_index {
+                    let collected = {
+                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                        scan_scope::collect_from_index(
+                            &index,
+                            &scope,
+                            scan_scope::ScanTool::Duplicates,
+                            cancel,
+                            &progress.scanned,
+                        )
+                    };
+                    collected.and_then(|(files, scanned)| {
+                        tools::find_duplicates_files(files, scanned, cancel, &progress)
+                    })
+                } else {
+                    tools::find_duplicates_roots(
+                        &scope.roots,
+                        scope.kind.excludes_system(),
+                        cancel,
+                        &progress,
+                    )
+                };
+                match result {
+                    Some((groups, scanned)) => Done::Duplicates(scope, groups, scanned),
+                    None => Done::Cancelled,
+                }
             },
             label,
         );
@@ -359,36 +478,44 @@ impl App {
         self.status = tx("고른 중복 파일을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
     }
 
-    /// 그림 정리 모드: 세팅 없이 고른 폴더 또는 지금 폴더를 바로 검사한다.
     pub(crate) fn open_photo_cleanup(&mut self) {
-        if self.tools_busy() {
-            return;
-        }
-        let panel = &self.panels[self.active];
-        if panel.archive_inner().is_some() || panel.is_mypc() || network::is_server_path(panel.path()) {
-            self.status = tx("이 위치에서는 그림 정리를 할 수 없습니다").into();
-            return;
-        }
-        let selected_dirs: Vec<PathBuf> = panel.selected_paths().into_iter().filter(|p| p.is_dir()).collect();
-        let root = if selected_dirs.len() == 1 {
-            selected_dirs[0].clone()
-        } else {
-            panel.path().clone()
-        };
+        self.open_scan_scope(scan_scope::ScanTool::Photo);
+    }
+
+    fn start_photo_scan(&mut self, scope: scan_scope::ScanScope, use_index: bool) {
         self.tools_title = tx("그림 정리").into();
         self.tools_lines.clear();
-        self.tools_open = true;
         self.duplicate_state = None;
         self.duplicate_scanning = false;
         self.photo_state = None;
         self.photo_scanning = true;
         let progress = std::sync::Arc::new(photo_cleanup::PhotoProgress::default());
         self.photo_progress = Some(progress.clone());
+        let shared = self.indexing.shared_index();
         let label = tx("그림 정리 검사 중…").into();
         self.start_tools(
-            move |cancel| match photo_cleanup::scan_photo_cleanup(&root, cancel, &progress) {
-                Some(state) => Done::PhotoCleanup(Box::new(state)),
-                None => Done::Cancelled,
+            move |cancel| {
+                let result = if use_index {
+                    let collected = {
+                        let index = shared.read().unwrap_or_else(|e| e.into_inner());
+                        scan_scope::collect_from_index(
+                            &index,
+                            &scope,
+                            scan_scope::ScanTool::Photo,
+                            cancel,
+                            &progress.scanned,
+                        )
+                    };
+                    collected.and_then(|(files, _)| {
+                        photo_cleanup::scan_photo_cleanup_files(&scope, files, cancel, &progress)
+                    })
+                } else {
+                    photo_cleanup::scan_photo_cleanup_scope(&scope, cancel, &progress)
+                };
+                match result {
+                    Some(state) => Done::PhotoCleanup(Box::new(state)),
+                    None => Done::Cancelled,
+                }
             },
             label,
         );
@@ -475,6 +602,8 @@ impl App {
     fn apply_tools(&mut self, done: Done) {
         match done {
             Done::Cancelled => {
+                self.tools_notice = None;
+                self.scan_scope_current = None;
                 self.space_progress = None;
                 self.duplicate_scanning = false;
                 self.duplicate_progress = None;
@@ -496,8 +625,10 @@ impl App {
             Done::Exported(_, Err(e)) => {
                 self.status = tf!("목록 내보내기 실패: {e}"; e);
             }
-            Done::Duplicates(root, groups, scanned) => {
-                let state = duplicates::DuplicateState::new(root, scanned, groups);
+            Done::Duplicates(scope, groups, scanned) => {
+                self.scan_scope_current = None;
+                let mut state = duplicates::DuplicateState::new(scope.first_root(), scanned, groups);
+                state.scope = scope;
                 let wasted = state.reclaimable();
                 let group_count = state.groups.len();
                 self.duplicate_state = Some(state);
@@ -509,6 +640,7 @@ impl App {
                 self.status = tf!("{}개 파일 중 중복 {}묶음 · 아낄 수 있는 공간 {}", scanned, group_count, fmt_size(wasted));
             }
             Done::PhotoCleanup(state) => {
+                self.scan_scope_current = None;
                 let scanned = state.scanned;
                 let exact_groups = state.exact.groups.len();
                 let similar_groups = state.similar.len();
@@ -695,6 +827,7 @@ impl App {
             self.status = tx("이 위치에서는 공간 정리를 열 수 없습니다").into();
             return;
         };
+        self.scan_choice = None;
         self.tools_open = false;
         self.start_space(root, large_tab);
     }
@@ -796,6 +929,7 @@ impl App {
                     let basket = format!("space_basket:large:{i}");
                     body.push(
                         div()
+                            .flex_none()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -828,10 +962,17 @@ impl App {
                 let colors = [0x3a7bd5u32, 0x2f9e6e, 0xf2c14e, 0xe07a5f, 0x7c6bd9, 0x3aa6a0];
                 for (i, item) in report.items.iter().take(24).enumerate() {
                     let ratio = (item.size as f32 / max as f32).clamp(0.03, 1.0);
+                    let percent = if report.total > 0 {
+                        item.size as f64 * 100.0 / report.total as f64
+                    } else {
+                        0.0
+                    };
+                    let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| item.path.display().to_string());
                     let open = format!("space_open:{i}");
                     body.push(
                         div()
                             .id(("space-map", i))
+                            .flex_none()
                             .relative()
                             .h(px(34.))
                             .rounded(px(8.))
@@ -854,19 +995,22 @@ impl App {
                                     .gap_2()
                                     .px_2()
                                     .text_color(t.text)
-                                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(item.path.display().to_string()))
-                                    .child(div().flex_none().child(fmt_size(item.size))),
+                                    .child(div().flex_none().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name))
+                                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.muted).child(item.path.display().to_string()))
+                                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(fmt_size(item.size)))
+                                    .child(div().flex_none().w(px(58.)).text_color(t.muted).child(tf!("전체 {}%", format!("{percent:.1}")))),
                             )
                             .into_any_element(),
                     );
                 }
-                body.push(div().pt_2().font_weight(FontWeight::BOLD).child(tx("큰 폴더·파일")).into_any_element());
+                body.push(div().flex_none().pt_2().font_weight(FontWeight::BOLD).child(tx("큰 폴더·파일")).into_any_element());
                 for (i, item) in report.items.iter().enumerate() {
                     let open = format!("space_open:{i}");
                     let reveal = format!("space_reveal:item:{i}");
                     let basket = format!("space_basket:item:{i}");
                     body.push(
                         div()
+                            .flex_none()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -970,6 +1114,162 @@ impl App {
         )
     }
 
+
+    fn scope_summary(&self, scope: &scan_scope::ScanScope) -> String {
+        let source = if scope.from_index {
+            tx("색인에 있는 파일 기준")
+        } else if scope.kind.excludes_system() {
+            tx("직접 훑은 값")
+        } else {
+            tx("고른 폴더 아래 전체")
+        };
+        let excluded = if scope.kind.excludes_system() {
+            if scope.from_index {
+                tx("Windows·Program Files·AppData와 색인에서 뺀 폴더는 제외")
+            } else {
+                tx("Windows·Program Files·AppData 같은 시스템 폴더는 제외")
+            }
+        } else {
+            tx("시스템 폴더 제외 없음")
+        };
+        format!(
+            "{} · {} · {} · {}",
+            tx(scope.kind.label()),
+            scope.roots_text(),
+            source,
+            excluded
+        )
+    }
+
+    fn scope_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let choice = self.scan_choice.clone()?;
+        let busy = self.tools_rx.is_some();
+        let mut body: Vec<AnyElement> = Vec::new();
+        body.push(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("검사 범위를 고르세요")))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("범위를 고르면 바로 검사를 시작합니다. 전체 검사에서도 시스템 폴더는 빼고, 그 사실을 결과에 표시합니다")))
+                .into_any_element(),
+        );
+        if let Some(notice) = &self.tools_notice {
+            body.push(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.danger)
+                    .bg(t.header_bg)
+                    .child(div().flex_1().min_w(px(0.)).font_weight(FontWeight::SEMIBOLD).child(notice.clone()))
+                    .when(busy, |d| {
+                        d.child(ui_panel::small_button(t, "scan_scope_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_tools();
+                            cx.notify();
+                        })))
+                    })
+                    .into_any_element(),
+            );
+        }
+        for kind in [
+            scan_scope::ScopeKind::Current,
+            scan_scope::ScopeKind::Selected,
+            scan_scope::ScopeKind::Drive,
+            scan_scope::ScopeKind::AllFixed,
+        ] {
+            let roots = choice.roots_for(kind);
+            let available = !roots.is_empty();
+            let desc = match kind {
+                scan_scope::ScopeKind::Current => "지금 폴더와 하위 폴더만 검사합니다",
+                scan_scope::ScopeKind::Selected => "고른 폴더와 하위 폴더만 검사합니다",
+                scan_scope::ScopeKind::Drive => "이 드라이브의 사용자 파일 전체를 검사합니다. Windows·Program Files·AppData 같은 시스템 폴더는 뺍니다",
+                scan_scope::ScopeKind::AllFixed => "모든 고정 드라이브의 사용자 파일 전체를 검사합니다. 네트워크·이동식 드라이브와 시스템 폴더는 뺍니다",
+            };
+            let roots_text = if available {
+                roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" · ")
+            } else {
+                match kind {
+                    scan_scope::ScopeKind::Current => tx("지금 위치는 실제 폴더가 아닙니다").into(),
+                    scan_scope::ScopeKind::Selected => tx("폴더 하나를 고른 뒤 다시 열면 고를 수 있습니다").into(),
+                    scan_scope::ScopeKind::Drive => tx("지금 위치의 드라이브를 알 수 없습니다").into(),
+                    scan_scope::ScopeKind::AllFixed => tx("고정 드라이브를 찾지 못했습니다").into(),
+                }
+            };
+            let index_note = if kind.excludes_system() && available {
+                if roots.iter().all(|root| self.indexing.ready_for_sizes(root)) {
+                    Some(tx("색인이 준비돼 있어 색인에 있는 파일로 빠르게 후보를 모읍니다. 색인에서 뺀 폴더도 제외됩니다"))
+                } else {
+                    Some(tx("색인이 준비되지 않아 직접 훑습니다. 진행 숫자가 보이고 취소할 수 있습니다"))
+                }
+            } else {
+                None
+            };
+            let action = kind.action_id();
+            body.push(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if available { t.accent } else { t.border })
+                    .bg(t.header_bg)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().font_weight(FontWeight::BOLD).child(tx(kind.label())))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(desc)))
+                            .child(div().text_size(px(12.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(roots_text))
+                            .when_some(index_note, |d, note| {
+                                d.child(div().text_size(px(12.5)).text_color(t.accent).child(note))
+                            }),
+                    )
+                    .child(
+                        ui_panel::small_button(t, action)
+                            .when(!available || busy, |d| d.text_color(t.disabled).cursor_default())
+                            .child(tx(if busy { "작업 중" } else { "검사 시작" }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if available && !busy {
+                                    this.action(action, cx);
+                                } else if busy {
+                                    this.tools_notice = Some(tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .id("scan-scope-body")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&self.tools_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(body)
+                .into_any_element(),
+        )
+    }
+
     fn duplicate_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.duplicate_scanning {
             let (scanned, hashed, hash_total) = self.duplicate_progress.as_ref().map_or((0, 0, 0), |p| {
@@ -984,6 +1284,7 @@ impl App {
             } else {
                 tf!("같은 크기 파일 내용 비교 중… {} / {}", hashed, hash_total)
             };
+            let scope_text = self.scan_scope_current.as_ref().map(|scope| self.scope_summary(scope)).unwrap_or_default();
             return Some(
                 div()
                     .flex_1()
@@ -999,6 +1300,7 @@ impl App {
                     .bg(t.header_bg)
                     .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("중복 파일 찾는 중… (크기 → 해시)")))
                     .child(div().text_color(t.muted).child(stage))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(scope_text))
                     .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("큰 폴더에서도 화면은 멈추지 않습니다. 취소할 수 있습니다")))
                     .child(ui_panel::small_button(t, "dup_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
                         this.cancel_tools();
@@ -1008,7 +1310,8 @@ impl App {
             );
         }
         let state = self.duplicate_state.as_ref()?;
-        let root = state.root.display().to_string();
+        let root = self.scope_summary(&state.scope);
+        let scope_kind = state.scope.kind;
         let scanned = state.scanned;
         let group_count = state.groups.len();
         let reclaimable = state.reclaimable();
@@ -1053,13 +1356,14 @@ impl App {
                         .child(div().flex_1())
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.accent).child(tf!("선택 {}개 · {}", selected_count, fmt_size(selected_size)))),
                 )
-                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root))
+                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root.clone()))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .flex_wrap()
                         .gap_2()
+                        .child(action_button("scan_scope_back", "범위 바꿔 다시 검사", true, cx))
                         .child(action_button("dup_apply", "추천대로 선택", group_count > 0, cx))
                         .child(action_button("dup_clear", "선택 해제", selected_count > 0, cx))
                         .child(action_button("dup_basket", "선택 파일 바구니에 담기", selected_count > 0, cx))
@@ -1082,12 +1386,35 @@ impl App {
         if groups.is_empty() {
             body.push(
                 div()
-                    .flex_1()
+                    .flex_none()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .text_color(t.muted)
-                    .child(tx("중복이 없습니다"))
+                    .gap_2()
+                    .p_4()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("중복이 없습니다")))
+                    .child(div().text_color(t.muted).child(tf!("파일 {}개를 검사했지만 내용이 같은 파일 묶음이 없었습니다", scanned)))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(root.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .when(scope_kind != scan_scope::ScopeKind::Drive && scope_kind != scan_scope::ScopeKind::AllFixed, |d| {
+                                d.child(action_button("scan_scope:drive", "현재 드라이브 전체 검사", true, cx))
+                            })
+                            .when(scope_kind != scan_scope::ScopeKind::AllFixed, |d| {
+                                d.child(action_button("scan_scope:all", "모든 고정 드라이브 검사", true, cx))
+                            })
+                            .child(action_button("scan_scope_back", "범위 바꿔 다시 검사", true, cx)),
+                    )
                     .into_any_element(),
             );
         }
@@ -1353,6 +1680,7 @@ impl App {
                     p.similar_total.load(std::sync::atomic::Ordering::Relaxed),
                 )
             });
+            let scope_text = self.scan_scope_current.as_ref().map(|scope| self.scope_summary(scope)).unwrap_or_default();
             let stage = if similar_total > 0 {
                 tf!("비슷한 그림 후보 확인 중… {} / {}", similar, similar_total)
             } else if hash_total > 0 {
@@ -1375,7 +1703,8 @@ impl App {
                     .bg(t.header_bg)
                     .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(tx("그림 정리 검사 중…")))
                     .child(div().text_color(t.muted).child(stage))
-                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("하위 폴더까지 검사합니다. 세팅 없이 바로 시작했고, 취소할 수 있습니다")))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(scope_text))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("하위 폴더까지 검사합니다. 취소할 수 있습니다")))
                     .child(ui_panel::small_button(t, "photo_cancel").child(tx("작업 취소")).on_click(cx.listener(|this, _, _, cx| {
                         this.cancel_tools();
                         cx.notify();
@@ -1384,7 +1713,8 @@ impl App {
             );
         }
         let state = self.photo_state.as_ref()?;
-        let root = state.root.display().to_string();
+        let root = self.scope_summary(&state.scope);
+        let scope_kind = state.scope.kind;
         let scanned = state.scanned;
         let exact_count = state.exact.groups.len();
         let similar_count = state.similar.len();
@@ -1444,7 +1774,7 @@ impl App {
                         .child(div().flex_1())
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.accent).child(tf!("선택 {}개 · {}", selected_count, fmt_size(selected_size)))),
                 )
-                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root))
+                .child(div().text_size(px(12.5)).text_color(t.muted).overflow_hidden().whitespace_nowrap().text_ellipsis().child(root.clone()))
                 .child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("완전히 같은 그림에서 아낄 수 있는 공간 {}", fmt_size(reclaimable))))
                 .child(
                     div()
@@ -1452,6 +1782,7 @@ impl App {
                         .flex_row()
                         .flex_wrap()
                         .gap_2()
+                        .child(action_button("scan_scope_back", "범위 바꿔 다시 검사", true, cx))
                         .child(action_button("photo_apply", "같은 그림 추천대로 선택", exact_count > 0, cx))
                         .child(action_button("photo_clear", "선택 해제", selected_count > 0, cx))
                         .child(action_button("photo_basket", "선택 파일 바구니에 담기", selected_count > 0, cx))
@@ -1471,6 +1802,42 @@ impl App {
                 )
                 .into_any_element(),
         );
+
+        if exact_count == 0 && similar_count == 0 && candidate_total == 0 {
+            body.push(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .p_4()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.header_bg)
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("정리할 그림이 없습니다")))
+                    .child(div().text_color(t.muted).child(tf!("그림 {}개를 검사했지만 같은 그림·비슷한 그림·정리 후보가 없었습니다", scanned)))
+                    .child(div().text_size(px(12.5)).text_color(t.muted).child(root.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .when(scope_kind != scan_scope::ScopeKind::Drive && scope_kind != scan_scope::ScopeKind::AllFixed, |d| {
+                                d.child(action_button("scan_scope:drive", "현재 드라이브 전체 검사", true, cx))
+                            })
+                            .when(scope_kind != scan_scope::ScopeKind::AllFixed, |d| {
+                                d.child(action_button("scan_scope:all", "모든 고정 드라이브 검사", true, cx))
+                            })
+                            .child(action_button("scan_scope_back", "범위 바꿔 다시 검사", true, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
 
         body.push(
             div()
@@ -1655,10 +2022,12 @@ impl App {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 40.).clamp(520., 980.);
         let height = (f32::from(size.height) - 90.).clamp(340., 700.);
-        let photo_body = self.photo_body(&t, cx);
+        let scope_body = self.scope_body(&t, cx);
+        let showing_scope = scope_body.is_some();
+        let photo_body = if showing_scope { None } else { self.photo_body(&t, cx) };
         let showing_photo = photo_body.is_some();
-        let duplicate_body = if showing_photo { None } else { self.duplicate_body(&t, cx) };
-        let showing_duplicates = duplicate_body.is_some() || showing_photo;
+        let duplicate_body = if showing_scope || showing_photo { None } else { self.duplicate_body(&t, cx) };
+        let showing_duplicates = showing_scope || duplicate_body.is_some() || showing_photo;
         // 설정창과 같은 카드 모양: 이름·설명 왼쪽, 조작 오른쪽.
         let card = |title: &'static str, desc: &'static str, control: AnyElement| {
             div()
@@ -1751,7 +2120,7 @@ impl App {
                     card("목록 내보내기", "지금 목록을 파일로 저장합니다", export).into_any_element(),
                     card(
                         "중복 파일 찾기",
-                        "같은 내용의 파일을 찾아 아낄 수 있는 공간을 보여 줍니다",
+                        "검사 범위를 골라 같은 내용의 파일과 아낄 수 있는 공간을 보여 줍니다",
                         ui_panel::small_button(&t, "tools_dup").child(tx("찾기")).on_click(cx.listener(|this, _, _, cx| {
                             this.find_duplicates();
                             cx.notify();
@@ -1760,7 +2129,7 @@ impl App {
                     .into_any_element(),
                     card(
                         "그림 정리",
-                        "세팅 없이 지금 폴더 그림의 중복·비슷한 그림·정리 후보를 찾습니다",
+                        "검사 범위를 골라 그림의 중복·비슷한 그림·정리 후보를 찾습니다",
                         ui_panel::small_button(&t, "tools_photo").child(tx("검사 시작")).on_click(cx.listener(|this, _, _, cx| {
                             this.open_photo_cleanup();
                             cx.notify();
@@ -1931,10 +2300,30 @@ impl App {
                     })
                     .child(ui_panel::small_button(&t, "tools_close").child(tx("닫기")).on_click(cx.listener(|this, _, _, cx| {
                         this.tools_open = false;
+                        this.scan_choice = None;
+                        this.tools_notice = None;
                         cx.notify();
                     }))),
             )
+            .when(!showing_scope, |d| {
+                if let Some(notice) = &self.tools_notice {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .p_2()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(t.danger)
+                            .bg(t.header_bg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(notice.clone()),
+                    )
+                } else {
+                    d
+                }
+            })
             .when(!showing_duplicates, |d| d.child(actions))
+            .when_some(scope_body, |d, body| d.child(body))
             .when_some(photo_body, |d, body| d.child(body))
             .when_some(duplicate_body, |d, body| d.child(body))
             .when(!showing_duplicates, |d| {
@@ -1990,6 +2379,8 @@ impl App {
                 .bg(rgba(0x00000070))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     this.tools_open = false;
+                    this.scan_choice = None;
+                    this.tools_notice = None;
                     cx.notify();
                 }))
                 .child(panel)

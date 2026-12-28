@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.60 (2026-12-28)
+
+### English
+
+- Fixed: Duplicate finding and photo cleanup no longer appear to do nothing. Opening either tool closes the disk-usage popup that could cover the tools window, brings the scope screen to the front, and shows a clear busy notice with Cancel inside the same window when another tool job is already running.
+- Added: A scope choice before duplicate and photo checks: current folder, selected folder when one is selected, whole current drive, or all fixed drives. Whole-drive checks exclude Windows, Program Files, AppData, and other system folders, and the result header states the scope, roots, whether indexed files or a direct scan were used, and what was excluded. A Change scope button is available on results.
+- Improved: Whole-drive checks use indexed files to collect candidates quickly when the index covers the chosen drives; otherwise they scan directly in the background with progress and cancel. Duplicate scanning counts sizes first and only collects same-size candidates, so it does not hold every path in memory. Empty results now show how many files or photos were checked, the scope, why nothing was found, and buttons for a wider scope.
+- Fixed: Disk usage map bars no longer collapse into unnamed lines. Each bar keeps its height and shows the item name, full path, size, and percentage of the total in both dark and light themes.
+
+### 한국어
+
+- 수정: 중복 찾기와 그림 정리를 눌러도 아무것도 안 나오는 것처럼 보이던 문제를 고쳤습니다. 두 도구를 열면 도구 창을 가릴 수 있던 디스크 사용량 팝업을 닫고 범위 화면을 앞으로 가져오며, 다른 도구 작업이 돌고 있으면 같은 창 안에 이유와 취소 버튼을 분명히 보여 줍니다.
+- 추가: 중복·그림 검사 전에 현재 폴더, 선택한 폴더(하나를 고른 경우), 현재 드라이브 전체, 모든 고정 드라이브 중 검사 범위를 고릅니다. 전체 검사에서는 Windows·Program Files·AppData 같은 시스템 폴더를 빼고, 결과 제목에 범위·뿌리·색인 사용 여부·제외 범위를 표시합니다. 결과에서 범위를 바꿔 다시 검사할 수 있습니다.
+- 개선: 전체 검사는 색인이 고른 드라이브를 덮으면 색인 파일로 후보를 빠르게 모으고, 아니면 진행·취소가 되는 직접 스캔을 합니다. 중복 검사는 크기 개수만 먼저 세고 같은 크기 후보만 모아 모든 경로를 메모리에 쌓지 않습니다. 결과가 0개여도 검사한 파일·그림 수, 범위, 없는 이유, 더 넓은 범위 버튼을 보여 줍니다.
+- 수정: 디스크 사용량 지도 막대가 이름 없는 줄로 눌리던 문제를 고쳤습니다. 막대 높이를 지키고 항목 이름·전체 경로·크기·전체 비율을 다크·라이트 모두에서 읽을 수 있게 했습니다.
+
 ## 0.21.59 (2026-12-28)
 
 ### English

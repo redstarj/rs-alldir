@@ -313,16 +313,53 @@ pub fn find_duplicates_cancel(root: &Path, cancel: &std::sync::atomic::AtomicBoo
     find_duplicates_progress(root, cancel, &DuplicateProgress::default())
 }
 
+#[cfg(test)]
 pub fn find_duplicates_progress(
     root: &Path,
     cancel: &std::sync::atomic::AtomicBool,
     progress: &DuplicateProgress,
 ) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
+    find_duplicates_roots(&[root.to_path_buf()], false, cancel, progress)
+}
+
+/// 여러 뿌리를 검사한다. 전체 검사에서는 시스템 폴더를 빼고, 파일 경로를
+/// 전부 메모리에 쌓지 않게 크기 개수만 먼저 센 뒤 같은 크기 파일만 모은다.
+pub fn find_duplicates_roots(
+    roots: &[PathBuf],
+    exclude_system: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &DuplicateProgress,
+) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
     use std::sync::atomic::Ordering;
-    let mut by_size: HashMap<u64, Vec<DupFile>> = HashMap::new();
+    let mut size_counts: HashMap<u64, usize> = HashMap::new();
     let mut scanned = 0usize;
-    for file in walk_files_cancel(root, cancel, progress)? {
+    walk_files(roots, exclude_system, cancel, &mut |file| {
         scanned += 1;
+        progress.scanned.store(scanned, Ordering::Relaxed);
+        if file.size > 0 {
+            *size_counts.entry(file.size).or_default() += 1;
+        }
+    })?;
+    let mut candidates = Vec::new();
+    walk_files(roots, exclude_system, cancel, &mut |file| {
+        if file.size > 0 && size_counts.get(&file.size).copied().unwrap_or(0) > 1 {
+            candidates.push(file);
+        }
+    })?;
+    find_duplicates_files(candidates, scanned, cancel, progress)
+}
+
+/// 색인이나 전체 스캔으로 이미 모은 같은 크기 후보의 내용을 비교한다.
+pub fn find_duplicates_files(
+    files: Vec<DupFile>,
+    scanned: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &DuplicateProgress,
+) -> Option<(Vec<(u64, Vec<DupFile>)>, usize)> {
+    use std::sync::atomic::Ordering;
+    progress.scanned.store(scanned, Ordering::Relaxed);
+    let mut by_size: HashMap<u64, Vec<DupFile>> = HashMap::new();
+    for file in files {
         if file.size > 0 {
             by_size.entry(file.size).or_default().push(file);
         }
@@ -355,26 +392,33 @@ pub fn find_duplicates_progress(
     Some((groups, scanned))
 }
 
-/// 폴더 아래 파일. 심링크는 따라가지 않고, 너무 많으면 거기서 멈춘다.
-fn walk_files_cancel(
-    root: &Path,
+/// 뿌리 아래 파일을 하나씩 넘긴다. 심링크 폴더는 따라가지 않는다.
+fn walk_files(
+    roots: &[PathBuf],
+    exclude_system: bool,
     cancel: &std::sync::atomic::AtomicBool,
-    progress: &DuplicateProgress,
-) -> Option<Vec<DupFile>> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    visit: &mut impl FnMut(DupFile),
+) -> Option<()> {
+    let mut stack: Vec<PathBuf> = roots.to_vec();
     while let Some(dir) = stack.pop() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
+        }
+        if exclude_system && crate::scan_scope::is_system_path(&dir) {
+            continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return None;
             }
+            let path = entry.path();
+            if exclude_system && crate::scan_scope::is_system_path(&path) {
+                continue;
+            }
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
-                stack.push(entry.path());
+                stack.push(path);
             } else if kind.is_file() {
                 if let Ok(md) = entry.metadata() {
                     let modified = md
@@ -383,16 +427,12 @@ fn walk_files_cancel(
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    out.push(DupFile { path: entry.path(), size: md.len(), modified });
-                    progress.scanned.store(out.len(), std::sync::atomic::Ordering::Relaxed);
-                    if out.len() >= 200_000 {
-                        return Some(out);
-                    }
+                    visit(DupFile { path, size: md.len(), modified });
                 }
             }
         }
     }
-    Some(out)
+    Some(())
 }
 
 pub(crate) fn hash_file(path: &Path) -> Option<[u8; 32]> {
@@ -538,11 +578,11 @@ pub fn compare_dirs(left: &Path, right: &Path) -> CompareReport {
 pub fn compare_dirs_cancel(left: &Path, right: &Path, cancel: &std::sync::atomic::AtomicBool) -> Option<CompareReport> {
     let map = |root: &Path| -> Option<HashMap<String, (u64, u64)>> {
         let mut out = HashMap::new();
-        for file in walk_files_cancel(root, cancel, &DuplicateProgress::default())? {
+        walk_files(&[root.to_path_buf()], false, cancel, &mut |file| {
             if let Ok(rel) = file.path.strip_prefix(root) {
                 out.insert(rel.to_string_lossy().replace('\\', "/"), (file.size, file.modified));
             }
-        }
+        })?;
         Some(out)
     };
     let (a, b) = (map(left)?, map(right)?);

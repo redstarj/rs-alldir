@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.60 (2026-12-28)
+
+- Fixed: Duplicate finding and photo cleanup no longer appear to do nothing. Opening either tool closes the disk-usage popup that could cover the tools window, brings the scope screen to the front, and shows a clear busy notice with Cancel inside the same window when another tool job is already running.
+- Added: A scope choice before duplicate and photo checks: current folder, selected folder when one is selected, whole current drive, or all fixed drives. Whole-drive checks exclude Windows, Program Files, AppData, and other system folders, and the result header states the scope, roots, whether indexed files or a direct scan were used, and what was excluded. A Change scope button is available on results.
+- Improved: Whole-drive checks use indexed files to collect candidates quickly when the index covers the chosen drives; otherwise they scan directly in the background with progress and cancel. Duplicate scanning counts sizes first and only collects same-size candidates, so it does not hold every path in memory. Empty results now show how many files or photos were checked, the scope, why nothing was found, and buttons for a wider scope.
+- Fixed: Disk usage map bars no longer collapse into unnamed lines. Each bar keeps its height and shows the item name, full path, size, and percentage of the total in both dark and light themes.
+
 ## 0.21.59 (2026-12-28)
 
 - Improved: Large folders, list filters, tag/label search, photo cleanup, thumbnails, and startup now avoid repeated work measured in the VM. Folder reading no longer stats or read-links every regular file, filters parse their pattern once, tag-only search does not build a path for every indexed item, old index searches stop when the query changes, similar-photo grouping compares only hash-bucket candidates, image thumbnails decode at most four at a time, and startup reads settings and panel folders once.

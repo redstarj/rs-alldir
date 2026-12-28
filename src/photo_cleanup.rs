@@ -4,11 +4,12 @@
 //! 비슷한 그림과 큰·오래된·복사본·임시 폴더 그림은 후보로만 보여 준다.
 
 use crate::duplicates::{copy_like_name, recommend_keep, temporary_like_path, DupFile, DuplicateState};
+use crate::scan_scope::ScanScope;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const MAX_IMAGES: usize = 200_000;
+const MAX_IMAGES: usize = 500_000;
 const MAX_SIMILAR_CHECKS: usize = 6_000;
 const MAX_CANDIDATES: usize = 500;
 const LARGE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
@@ -59,6 +60,7 @@ pub struct SimilarGroup {
 #[derive(Clone, Debug)]
 pub struct PhotoCleanupState {
     pub root: PathBuf,
+    pub scope: ScanScope,
     pub scanned: usize,
     pub exact: DuplicateState,
     pub similar: Vec<SimilarGroup>,
@@ -212,22 +214,34 @@ fn candidate_kinds(file: &DupFile, now: u64) -> Vec<CandidateKind> {
     kinds
 }
 
-fn walk_images(root: &Path, cancel: &AtomicBool, progress: &PhotoProgress) -> Option<Vec<DupFile>> {
+fn walk_images(
+    roots: &[PathBuf],
+    exclude_system: bool,
+    cancel: &AtomicBool,
+    progress: &PhotoProgress,
+) -> Option<Vec<DupFile>> {
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack: Vec<PathBuf> = roots.to_vec();
     while let Some(dir) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             return None;
+        }
+        if exclude_system && crate::scan_scope::is_system_path(&dir) {
+            continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
+            let path = entry.path();
+            if exclude_system && crate::scan_scope::is_system_path(&path) {
+                continue;
+            }
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
-                stack.push(entry.path());
-            } else if kind.is_file() && crate::thumbs::is_image(&entry.path()) {
+                stack.push(path);
+            } else if kind.is_file() && crate::thumbs::is_image(&path) {
                 if let Ok(md) = entry.metadata() {
                     let modified = md
                         .modified()
@@ -235,7 +249,7 @@ fn walk_images(root: &Path, cancel: &AtomicBool, progress: &PhotoProgress) -> Op
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    out.push(DupFile { path: entry.path(), size: md.len(), modified });
+                    out.push(DupFile { path, size: md.len(), modified });
                     progress.scanned.store(out.len(), Ordering::Relaxed);
                     if out.len() >= MAX_IMAGES {
                         return Some(out);
@@ -409,15 +423,38 @@ fn similar_groups(root: &Path, items: Vec<SimilarItem>) -> Vec<SimilarGroup> {
     groups
 }
 
+#[cfg(test)]
 pub fn scan_photo_cleanup(
     root: &Path,
     cancel: &AtomicBool,
     progress: &PhotoProgress,
 ) -> Option<PhotoCleanupState> {
-    let files = walk_images(root, cancel, progress)?;
+    let scope = ScanScope::new(crate::scan_scope::ScopeKind::Current, vec![root.to_path_buf()]);
+    scan_photo_cleanup_scope(&scope, cancel, progress)
+}
+
+pub fn scan_photo_cleanup_scope(
+    scope: &ScanScope,
+    cancel: &AtomicBool,
+    progress: &PhotoProgress,
+) -> Option<PhotoCleanupState> {
+    let files = walk_images(&scope.roots, scope.kind.excludes_system(), cancel, progress)?;
+    scan_photo_cleanup_files(scope, files, cancel, progress)
+}
+
+/// 색인이나 전체 스캔으로 이미 모은 그림 파일을 검사한다.
+pub fn scan_photo_cleanup_files(
+    scope: &ScanScope,
+    files: Vec<DupFile>,
+    cancel: &AtomicBool,
+    progress: &PhotoProgress,
+) -> Option<PhotoCleanupState> {
+    let root = scope.first_root();
     let scanned = files.len();
+    progress.scanned.store(scanned, Ordering::Relaxed);
     let raw_exact = exact_groups(&files, cancel, progress)?;
-    let exact = DuplicateState::new(root.to_path_buf(), scanned, raw_exact);
+    let mut exact = DuplicateState::new(root.clone(), scanned, raw_exact);
+    exact.scope = scope.clone();
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -465,10 +502,11 @@ pub fn scan_photo_cleanup(
         }
     }
     let similar_checked = similar_items.len();
-    let similar = similar_groups(root, similar_items);
+    let similar = similar_groups(&root, similar_items);
 
     Some(PhotoCleanupState {
-        root: root.to_path_buf(),
+        root,
+        scope: scope.clone(),
         scanned,
         exact,
         similar,
@@ -512,6 +550,7 @@ mod tests {
         let (keep, keep_reason) = recommend_keep(&root, &files);
         let mut state = PhotoCleanupState {
             root: root.clone(),
+            scope: ScanScope::new(crate::scan_scope::ScopeKind::Current, vec![root.clone()]),
             scanned: 2,
             exact: DuplicateState::new(root, 2, vec![]),
             similar: vec![SimilarGroup { files, keep, keep_reason }],
