@@ -1223,4 +1223,12 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("성공", "Succeeded", "成功", "成功"),
     ("실패", "Failed", "失敗", "失败"),
     ("취소", "Cancelled", "キャンセル", "取消"),
+    // 0.21.63: 압축 내부 영상·음성 임시 추출 미리보기
+    ("압축 안 파일을 임시 폴더에 풀어 재생합니다. 다른 파일을 고르거나 미리보기를 닫으면 임시 파일을 지웁니다. 영상은 512MiB, 음성은 128MiB까지만 임시로 풉니다. 큰 파일은 풀지 않고 이유를 표시합니다.", "The file inside the archive is extracted to a temporary folder for playback. Choosing another file or closing preview deletes the temporary file. Video is extracted only up to 512 MiB and audio up to 128 MiB; larger files are not extracted and the reason is shown.", "圧縮内のファイルを一時フォルダーに展開して再生します。別のファイルを選ぶかプレビューを閉じると一時ファイルを削除します。動画は512MiB、音声は128MiBまでだけ展開し、大きいファイルは展開せず理由を表示します。", "压缩包内文件会解压到临时文件夹播放。选择其他文件或关闭预览会删除临时文件。视频最多解压 512MiB，音频最多 128MiB；更大的文件不会解压，并会显示原因。"),
+    ("임시로 압축 푸는 중… {}% ({} / {})", "Extracting temporarily… {}% ({} / {})", "一時的に展開中… {}% ({} / {})", "正在临时解压… {}% ({} / {})"),
+    ("임시 압축 해제를 취소했습니다", "Cancelled temporary extraction", "一時展開をキャンセルしました", "已取消临时解压"),
+    ("압축 안 같은 이름 자막도 함께 임시로 풀었습니다.", "The same-name subtitle inside the archive was also extracted temporarily.", "圧縮内の同名字幕も一緒に一時展開しました。", "压缩包内的同名字幕也已临时解压。"),
+    ("압축 안 파일이 너무 커서 임시로 풀지 않았습니다 ({} · 제한 {})", "The file inside the archive is too large to extract temporarily ({} · limit {})", "圧縮内のファイルが大きすぎて一時展開しませんでした ({} · 上限 {})", "压缩包内文件太大，未临时解压 ({} · 限制 {})"),
+    ("암호가 필요합니다. 압축 파일을 열 때 암호를 입력한 뒤 다시 고르세요", "Password required. Enter the password when opening the archive, then select the file again", "パスワードが必要です。圧縮ファイルを開くときにパスワードを入力してから、もう一度選んでください", "需要密码。打开压缩包时输入密码后，请重新选择文件"),
+    ("임시 폴더를 만들지 못했습니다: {e}", "Could not create the temporary folder: {e}", "一時フォルダーを作成できませんでした: {e}", "无法创建临时文件夹：{e}"),
 ];

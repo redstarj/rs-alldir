@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.63 (2026-12-28)
+
+- Added: Video and audio inside archives now play in the preview panel. The selected file is extracted to an app-only temporary folder, with progress and cancel, and the temporary file is deleted when another file is chosen, preview closes, or the app quits. Leftovers from an abnormal exit are cleaned on the next start.
+- Added (limits): Temporary extraction is limited to 512 MiB for video and 128 MiB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
+- Added: Same-name subtitles inside the archive are extracted together and shown as one line. Encrypted archives use the password already entered for that archive; without a password, playback does not start and the reason is shown.
+- Note: The built-in manual was updated together with this version.
+
 ## 0.21.62 (2026-12-28)
 
 - Fixed (safety): Duplicate finder and photo cleanup no longer select everything except the keeper by default. A check now finishes with nothing selected; press Select recommendations to select the rest.

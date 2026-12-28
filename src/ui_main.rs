@@ -1592,15 +1592,101 @@ impl Render for App {
             cx,
             |this: &mut App| &mut this.search_media_player,
         );
-        let media_desired = if !self.search_open && self.settings.preview && self.settings.preview_side != "off" {
+        let archive_media_request = if !self.search_open && self.settings.preview && self.settings.preview_side != "off" {
             let panel = &self.panels[self.active];
-            if panel.archive_inner().is_some() {
-                None
-            } else {
+            panel.archive_inner().and_then(|inner| {
                 panel.cursor.and_then(|i| panel.entries.get(i)).filter(|e| !e.is_dir).and_then(|e| {
-                    let path = panel.path().join(&e.name);
-                    media_preview::kind_of(&path).map(|kind| (path, kind))
+                    let kind = media_preview::kind_of(std::path::Path::new(&e.name))?;
+                    let inner_path = if inner.is_empty() { e.name.clone() } else { format!("{inner}/{}", e.name) };
+                    Some(crate::archive_media::Request::new(
+                        panel.path().clone(),
+                        inner_path,
+                        e.name.clone(),
+                        e.size,
+                        kind,
+                    ))
                 })
+            })
+        } else {
+            None
+        };
+        if self.archive_media.request() != archive_media_request.as_ref() {
+            self.archive_media.cancel_and_clear();
+            self.archive_media_ticket += 1;
+            if let Some(request) = archive_media_request.clone() {
+                let limit = crate::archive_media::limit_for(request.kind);
+                if request.size > limit {
+                    self.archive_media = crate::archive_media::State::Error {
+                        message: tf!(
+                            "압축 안 파일이 너무 커서 임시로 풀지 않았습니다 ({} · 제한 {})",
+                            crate::format::fmt_size(request.size),
+                            crate::format::fmt_size(limit)
+                        ),
+                        request,
+                    };
+                } else if archive::needs_password(&request.archive)
+                    && crate::archive_password(&request.archive).is_none()
+                {
+                    self.archive_media = crate::archive_media::State::Error {
+                        message: tx("암호가 필요합니다. 압축 파일을 열 때 암호를 입력한 뒤 다시 고르세요").into(),
+                        request,
+                    };
+                } else {
+                    let ticket = self.archive_media_ticket;
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    self.archive_media = crate::archive_media::State::Extracting {
+                        request: request.clone(),
+                        done: done.clone(),
+                        total: request.size,
+                        cancel: cancel.clone(),
+                    };
+                    cx.spawn(async move |this, cx| {
+                        let loaded = cx
+                            .background_executor()
+                            .spawn(async move {
+                                crate::archive_media::extract(&request, ticket, &cancel, &done)
+                                    .map(|(dir, media_path, has_subtitle)| (request, dir, media_path, has_subtitle))
+                            })
+                            .await;
+                        let _ = this.update(cx, |this: &mut App, cx| {
+                            if this.archive_media_ticket != ticket {
+                                if let Ok((_, dir, _, _)) = loaded {
+                                    let _ = std::fs::remove_dir_all(dir);
+                                }
+                                return;
+                            }
+                            this.archive_media = match loaded {
+                                Ok((request, dir, media_path, has_subtitle)) => {
+                                    crate::archive_media::State::Ready { request, dir, media_path, has_subtitle }
+                                }
+                                Err(message) => crate::archive_media::State::Error {
+                                    request: this.archive_media.request().cloned().unwrap(),
+                                    message,
+                                },
+                            };
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        let media_desired = if !self.search_open && self.settings.preview && self.settings.preview_side != "off" {
+            if let Some(request) = &archive_media_request {
+                self.archive_media
+                    .ready_media(request)
+                    .map(|path| (path, request.kind))
+            } else {
+                let panel = &self.panels[self.active];
+                if panel.archive_inner().is_some() {
+                    None
+                } else {
+                    panel.cursor.and_then(|i| panel.entries.get(i)).filter(|e| !e.is_dir).and_then(|e| {
+                        let path = panel.path().join(&e.name);
+                        media_preview::kind_of(&path).map(|kind| (path, kind))
+                    })
+                }
             }
         } else {
             None
@@ -1630,6 +1716,89 @@ impl Render for App {
                 _ => (None, None, false, false),
             };
             let body: AnyElement = match entry {
+                Some(e) if !e.is_dir && archive_media_request.as_ref().is_some_and(|r| r.name == e.name) => {
+                    let request = archive_media_request.clone().unwrap();
+                    let notice = div()
+                        .w_full()
+                        .p_2()
+                        .rounded(px(6.))
+                        .bg(t.header_bg)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_color(t.muted)
+                        .child(tx("압축 안 파일을 임시 폴더에 풀어 재생합니다. 다른 파일을 고르거나 미리보기를 닫으면 임시 파일을 지웁니다. 영상은 512MiB, 음성은 128MiB까지만 임시로 풉니다. 큰 파일은 풀지 않고 이유를 표시합니다."));
+                    let content: AnyElement = match &self.archive_media {
+                        crate::archive_media::State::Extracting { done, total, .. } => {
+                            let done = done.load(std::sync::atomic::Ordering::Relaxed);
+                            let percent = if *total > 0 { (done.saturating_mul(100) / *total).min(100) } else { 100 };
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(div().text_color(t.muted).child(tf!(
+                                    "임시로 압축 푸는 중… {}% ({} / {})",
+                                    percent,
+                                    crate::format::fmt_size(done),
+                                    crate::format::fmt_size(*total)
+                                )))
+                                .child(
+                                    div()
+                                        .id("archive-media-cancel")
+                                        .px_2()
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .bg(t.header_bg)
+                                        .cursor_pointer()
+                                        .child(tx("취소"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let request = this.archive_media.request().cloned();
+                                            this.archive_media.cancel_and_clear();
+                                            this.archive_media_ticket += 1;
+                                            if let Some(request) = request {
+                                                this.archive_media = crate::archive_media::State::Error {
+                                                    request,
+                                                    message: tx("임시 압축 해제를 취소했습니다").into(),
+                                                };
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .into_any_element()
+                        }
+                        crate::archive_media::State::Ready { has_subtitle, .. } => {
+                            let has_subtitle = *has_subtitle;
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(media_ui::element(
+                                    &mut self.media_player,
+                                    &t,
+                                    media_settings,
+                                    "archive-media",
+                                    320.,
+                                    window,
+                                    cx,
+                                    |this: &mut App| &mut this.media_player,
+                                    |this: &mut App, change, _, _| this.apply_media_change(change),
+                                ))
+                                .when(has_subtitle, |d| {
+                                    d.child(div().text_color(t.muted).child(tx("압축 안 같은 이름 자막도 함께 임시로 풀었습니다.")))
+                                })
+                                .into_any_element()
+                        }
+                        crate::archive_media::State::Error { message, .. } => {
+                            div().text_color(t.muted).child(message.clone()).into_any_element()
+                        }
+                        crate::archive_media::State::Idle => {
+                            div().text_color(t.muted).child(tx("읽는 중…")).into_any_element()
+                        }
+                    };
+                    let _ = request;
+                    div().flex().flex_col().gap_2().child(notice).child(content).into_any_element()
+                }
                 Some(e) if !e.is_dir => {
                     let key = if let Some(inner) = self.panels[a].archive_inner() {
                         format!("zip:{}:{inner}/{}:{}:r{}f{}", self.panels[a].path().display(), e.name, self.preview_page, self.preview_rotate, self.preview_flip as u8)

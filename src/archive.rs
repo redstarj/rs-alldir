@@ -674,6 +674,113 @@ pub fn read(path: &Path, inner: &str, max: u64) -> Result<Vec<u8>, String> {
     read_pw(path, inner, max, None)
 }
 
+
+/// 압축 내부 미디어 미리보기용으로 파일 하나와 같은 이름 자막을 임시 폴더에 푼다.
+///
+/// 선언 크기와 실제 풀린 크기를 모두 `max`로 검사한다. 자막은 4MiB까지만
+/// 함께 풀고, 실패해도 미디어 재생은 막지 않는다. 취소하면 오류를 돌려주며
+/// 호출 쪽이 임시 폴더를 지운다.
+pub fn extract_preview_pw(
+    path: &Path,
+    inner: &str,
+    dest_dir: &Path,
+    media_name: &str,
+    max: u64,
+    pw: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    done: &std::sync::atomic::AtomicU64,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let inner = clean_inner(inner)?;
+    let raws = scan(path, pw)?;
+    let Some(media) = raws.iter().find(|e| e.path == inner && !e.is_dir) else {
+        return Err(tf!("압축 파일 안에 없습니다: {inner}"; inner));
+    };
+    if media.size > max {
+        return Err(tf!(
+            "압축 안 파일이 너무 커서 임시로 풀지 않았습니다 ({} · 제한 {})",
+            crate::format::fmt_size(media.size),
+            crate::format::fmt_size(max)
+        ));
+    }
+    if media.encrypted && pw.is_none() {
+        return Err(crate::lang::tx(PW_REQUIRED).to_string());
+    }
+    let media_idx = media.idx;
+    let parent = inner.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+    let stem = Path::new(&inner)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let subtitle_names: Vec<String> = ["srt", "vtt", "ko.srt", "kor.srt", "en.srt", "eng.srt", "ko.vtt", "en.vtt"]
+        .iter()
+        .map(|ext| {
+            if parent.is_empty() {
+                format!("{stem}.{ext}")
+            } else {
+                format!("{parent}/{stem}.{ext}")
+            }
+        })
+        .collect();
+    let subtitle = raws.iter().find(|e| {
+        !e.is_dir
+            && (!e.encrypted || pw.is_some())
+            && e.size <= 4 * 1024 * 1024
+            && subtitle_names.iter().any(|name| name.eq_ignore_ascii_case(&e.path))
+    });
+    let subtitle_idx = subtitle.map(|e| e.idx);
+    let subtitle_ext = subtitle
+        .and_then(|e| Path::new(&e.path).extension().map(|x| x.to_string_lossy().to_lowercase()))
+        .unwrap_or_else(|| "srt".into());
+    let media_stem = Path::new(media_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "media".into());
+    std::fs::create_dir_all(dest_dir).map_err(|e| tf!("폴더 만들기 실패: {e}"; e))?;
+    let mut media_written = 0u64;
+    let mut subtitle_written = 0u64;
+    let mut sink = |r: &Raw, rd: &mut dyn Read| -> Result<(), String> {
+        let is_media = r.idx == media_idx;
+        let target = if is_media {
+            dest_dir.join(media_name)
+        } else {
+            dest_dir.join(format!("{media_stem}.{subtitle_ext}"))
+        };
+        let limit = if is_media { max } else { 4 * 1024 * 1024 };
+        let mut out = File::create(&target).map_err(|e| tf!("파일 만들기 실패: {e}"; e))?;
+        let mut buf = [0u8; 65_536];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(crate::lang::tx("임시 압축 해제를 취소했습니다").to_string());
+            }
+            let n = rd.read(&mut buf).map_err(|e| {
+                if r.encrypted {
+                    crate::lang::tx(PW_WRONG).to_string()
+                } else {
+                    tf!("압축 해제 실패: {e}"; e)
+                }
+            })?;
+            if n == 0 {
+                break;
+            }
+            let written = if is_media { &mut media_written } else { &mut subtitle_written };
+            *written += n as u64;
+            if *written > limit {
+                return Err(tf!(
+                    "압축 안 파일이 너무 커서 임시로 풀지 않았습니다 ({} · 제한 {})",
+                    crate::format::fmt_size(*written),
+                    crate::format::fmt_size(limit)
+                ));
+            }
+            out.write_all(&buf[..n]).map_err(|e| tf!("파일 쓰기 실패: {e}"; e))?;
+            done.store(media_written + subtitle_written, Ordering::Relaxed);
+        }
+        Ok(())
+    };
+    visit(path, &raws, pw, &|r| r.idx == media_idx || Some(r.idx) == subtitle_idx, &mut sink)?;
+    Ok(subtitle_idx.is_some())
+}
+
 /// 이름이 겹치면 "이름 (1).확장자" 식으로 빈 이름을 찾는다.
 /// 깨진 심링크도 있는 것으로 본다: `exists()`는 링크를 따라가 false가 되어
 /// 그 자리에 쓰면 링크 대상(폴더 밖일 수 있다)을 덮어쓴다.
@@ -1754,6 +1861,25 @@ mod tests {
         assert!(!is_archive(Path::new("a")));
     }
 
+
+    #[test]
+    fn preview_extracts_media_and_same_name_subtitle_with_limits() {
+        let d = temp_dir("preview_media");
+        let zip = d.join("media.zip");
+        make_zip(&zip, &[("clip/movie.mp4", b"video-bytes"), ("clip/movie.ko.srt", b"subtitle")]);
+        let out = d.join("out");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let done = std::sync::atomic::AtomicU64::new(0);
+        assert!(extract_preview_pw(&zip, "clip/movie.mp4", &out, "movie.mp4", 1024, None, &cancel, &done).unwrap());
+        assert_eq!(std::fs::read(out.join("movie.mp4")).unwrap(), b"video-bytes");
+        assert_eq!(std::fs::read(out.join("movie.srt")).unwrap(), b"subtitle");
+        assert!(done.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        let err = extract_preview_pw(&zip, "clip/movie.mp4", &d.join("small"), "movie.mp4", 4, None, &cancel, &done).unwrap_err();
+        assert!(err.contains("제한"), "{err}");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let err = extract_preview_pw(&zip, "clip/movie.mp4", &d.join("cancel"), "movie.mp4", 1024, None, &cancel, &done).unwrap_err();
+        assert!(err.contains("취소"), "{err}");
+    }
 
     #[test]
     fn creating_7z_tar_password_and_split_archives() {

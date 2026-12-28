@@ -1,6 +1,6 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.62 -->
+<!-- manual-version: 0.21.63 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
@@ -78,6 +78,9 @@ Mockup image (not a real screenshot)
 - A same-name subtitle file (.srt, .vtt, .ko.srt, and similar) shows one subtitle line in the panel. The subtitle toggle is saved. Subtitle styling and multi-track management are not supported.
 - Playback depends on Windows codecs. Without a codec, a notice is shown instead. No FFmpeg or codec pack is bundled.
 - Changing the file or closing the panel or preview stops playback.
+- Video and audio inside an archive can also play in the preview panel. The file is extracted to an app-only temporary folder for playback; choosing another file, closing preview, or quitting the app deletes the temporary file. Leftovers from an abnormal exit are cleaned on the next start.
+- Large-file limits: video is extracted only up to 512 MiB and audio up to 128 MiB. Larger files are not extracted, and the file size and limit are shown. Both the declared archive size and the actual extracted size are checked.
+- A same-name subtitle inside the archive (.srt, .vtt, .ko.srt, and similar) is extracted together and shown as one subtitle line. Encrypted archives require the password entered when opening the archive; without it, playback does not start and the reason is shown.
 
 ## Search and search preview
 <!-- actions: find_here search_window search_big -->

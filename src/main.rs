@@ -3,6 +3,7 @@
 mod lang;
 mod strings;
 mod archive;
+mod archive_media;
 mod batch_rename;
 mod hotkey;
 mod keymap;
@@ -641,6 +642,8 @@ struct App {
     /// 메인 미리보기와 검색 오버레이의 재생 상태. 파일이 바뀌면 세션을 버려 즉시 멈춘다.
     media_player: media_ui::MediaPlayer,
     search_media_player: media_ui::MediaPlayer,
+    archive_media: archive_media::State,
+    archive_media_ticket: u64,
     /// 검색어를 고치는 동안 옛 결과의 재생을 다시 시작하지 않는다.
     search_media_suppressed: bool,
     input_mode: InputMode,
@@ -1679,6 +1682,9 @@ impl App {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.archive_media, archive_media::State::Extracting { .. }) {
+            cx.notify();
+        }
         self.poll_channels(cx);
         // 트레이나 두 번째 실행은 Win32로 창을 보여 주므로, 처음 보일 때 한 번 배치한다.
         if let Some(handle) = self.place_on_show {
@@ -5126,6 +5132,7 @@ fn main() {
     if single::hand_over(TITLE) {
         return;
     }
+    archive_media::cleanup_stale();
     // Windows 시작 시 실행: 트레이에 숨은 채로 켠다.
     let start_hidden = args.iter().any(|a| a == "--tray") && settings::load().tray;
     gpui_platform::application().run(move |cx| {
@@ -5242,6 +5249,8 @@ fn main() {
                         preview_drag: None,
                         media_player: media_ui::MediaPlayer::new(),
                         search_media_player: media_ui::MediaPlayer::new(),
+                        archive_media: archive_media::State::default(),
+                        archive_media_ticket: 0,
                         search_media_suppressed: false,
                         input_mode: InputMode::None,
                         input: input::TextInput::default(),
@@ -5398,6 +5407,8 @@ fn main() {
                     cx.on_app_quit(|app: &mut App, _| {
                         app.media_player.shutdown();
                         app.search_media_player.shutdown();
+                        app.archive_media.cancel_and_clear();
+                        archive_media::cleanup_current();
                         app.indexing.flush();
                         async {}
                     })

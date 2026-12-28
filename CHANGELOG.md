@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.63 (2026-12-28)
+
+### English
+
+- Added: Video and audio inside archives now play in the preview panel. The selected file is extracted to an app-only temporary folder, with progress and cancel, and the temporary file is deleted when another file is chosen, preview closes, or the app quits. Leftovers from an abnormal exit are cleaned on the next start.
+- Added (limits): Temporary extraction is limited to 512 MiB for video and 128 MiB for audio. Larger files are not extracted; the preview shows the file size and limit. Both declared and actual extracted sizes are checked.
+- Added: Same-name subtitles inside the archive are extracted together and shown as one line. Encrypted archives use the password already entered for that archive; without a password, playback does not start and the reason is shown.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 추가: 압축 파일 안의 영상·음성을 미리보기 패널에서 재생할 수 있습니다. 고른 파일을 앱 전용 임시 폴더에 풀며 진행률과 취소를 표시하고, 다른 파일을 고르거나 미리보기를 닫거나 앱을 종료하면 임시 파일을 지웁니다. 비정상 종료 잔여물은 다음 시작 때 정리합니다.
+- 추가(제한): 임시 추출은 영상 512MiB, 음성 128MiB까지만 합니다. 더 큰 파일은 풀지 않고 파일 크기와 제한을 표시합니다. 압축 목록 크기와 실제 풀린 크기를 모두 검사합니다.
+- 추가: 압축 안 같은 이름 자막도 함께 임시로 풀어 한 줄로 표시합니다. 암호 압축은 그 압축 파일에 이미 입력한 암호를 쓰며, 암호가 없으면 재생하지 않고 이유를 표시합니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
 ## 0.21.62 (2026-12-28)
 
 ### English
