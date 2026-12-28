@@ -75,6 +75,7 @@ mod space;
 mod duplicates;
 mod photo_cleanup;
 mod scan_scope;
+mod manual;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -216,6 +217,8 @@ enum InputMode {
     TagEdit,
     /// 저장 검색 이름 입력.
     SavedSearchName,
+    /// 사용설명서 검색 입력.
+    ManualSearch,
 }
 
 /// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
@@ -794,6 +797,12 @@ struct App {
     tag_open: bool,
     /// 라벨·태그 창에서 고른 색상 라벨(0 없음, 1~6).
     tag_label: u8,
+    /// 사용설명서 창이 열려 있는지.
+    manual_open: bool,
+    /// 사용설명서에서 보고 있는 장 자리.
+    manual_section: usize,
+    manual_scroll: gpui::ScrollHandle,
+    manual_toc_scroll: gpui::ScrollHandle,
 }
 
 /// 도움말 > 변경 기록이 여는 곳.
@@ -1158,6 +1167,21 @@ impl App {
         }
         if self.pending_conflict.is_none() {
             self.basket_open = false;
+        }
+    }
+
+    fn open_manual(&mut self) {
+        if self.input_mode != InputMode::None && self.input_mode != InputMode::ManualSearch {
+            return;
+        }
+        self.manual_open = true;
+        self.start_input(InputMode::ManualSearch, "");
+    }
+
+    fn close_manual(&mut self) {
+        self.manual_open = false;
+        if self.input_mode == InputMode::ManualSearch {
+            self.cancel_input();
         }
     }
 
@@ -1748,6 +1772,9 @@ impl App {
         if self.input_mode == InputMode::TagEdit {
             self.tag_open = false;
         }
+        if self.input_mode == InputMode::ManualSearch {
+            self.manual_open = false;
+        }
         if self.input_mode == InputMode::SavedSearchName {
             self.input_mode = InputMode::Search;
             self.input.set(self.search_query.clone());
@@ -2170,7 +2197,7 @@ impl App {
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
-            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "redo" | "jobs_open" | "jobs_close" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
+            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "redo" | "jobs_open" | "jobs_close" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog" | "help_manual" | "manual_close")
             && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh" | "flat_toggle" | "flat_close" | "flat_cancel" | "saved_search_save" | "tag_close")
             && !id.starts_with("space_")
             && !id.starts_with("dup_")
@@ -2560,6 +2587,14 @@ impl App {
                     self.check_update();
                 } else {
                     self.check_update_on_info();
+                }
+            }
+            "help_manual" => self.open_manual(),
+            "manual_close" => self.close_manual(),
+            _ if id.starts_with("manual_section:") => {
+                if let Some(n) = id["manual_section:".len()..].parse::<usize>().ok() {
+                    self.manual_section = n;
+                    self.manual_scroll.set_offset(point(px(0.), px(0.)));
                 }
             }
             "help_changelog" => {
@@ -3224,7 +3259,7 @@ impl App {
                     self.last_pattern = text;
                 }
             }
-            InputMode::None | InputMode::SettingsFind | InputMode::CommandPalette => {}
+            InputMode::None | InputMode::SettingsFind | InputMode::CommandPalette | InputMode::ManualSearch => {}
         }
         self.cancel_input();
         cx.notify();
@@ -3465,6 +3500,15 @@ impl App {
                 }
                 "enter" if self.input_mode == InputMode::CommandPalette => self.run_palette_selection(cx),
                 "escape" if self.input_mode == InputMode::CommandPalette => self.cancel_input(),
+                // 설명서 검색: Enter는 첫 결과 장으로, Esc는 창을 닫는다.
+                "enter" if self.input_mode == InputMode::ManualSearch => {
+                    let sections = manual::sections(lang::current());
+                    if let Some(&first) = manual::search(&sections, &self.input.text).first() {
+                        self.manual_section = first;
+                        self.manual_scroll.set_offset(point(px(0.), px(0.)));
+                    }
+                }
+                "escape" if self.input_mode == InputMode::ManualSearch => self.close_manual(),
                 // 설정 찾기는 글자를 칠 때마다 바로 걸러 보이므로 Enter가 할 일이 없다.
                 "enter" if self.input_mode == InputMode::SettingsFind => {}
                 "b" if mods.control && self.search_open => self.basket_add_selected(),
@@ -5240,6 +5284,10 @@ fn main() {
                         basket_missing: None,
                         pending_basket_clear: None,
                         palette_sel: 0,
+                        manual_open: false,
+                        manual_section: 0,
+                        manual_scroll: gpui::ScrollHandle::new(),
+                        manual_toc_scroll: gpui::ScrollHandle::new(),
                         tag_open: false,
                         tag_label: 0,
                     };

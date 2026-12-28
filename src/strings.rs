@@ -1174,4 +1174,11 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("영상", "Videos", "動画", "视频"),
     ("음성", "Audio", "音声", "音频"),
     ("기타", "Other", "その他", "其他"),
+    // 0.21.61: 사용설명서
+    ("사용설명서", "User manual", "使用説明書", "使用说明书"),
+    ("사용설명서 · 버전 {}", "User manual · version {}", "使用説明書 · バージョン {}", "使用说明书 · 版本 {}"),
+    ("기능 이름으로 설명서 찾기", "Search the manual by feature name", "機能名で説明書を検索", "按功能名称搜索说明书"),
+    ("찾은 장이 없습니다. 다른 낱말로 찾아보세요", "No section found. Try another word", "見つかる章がありません。別の言葉で探してください", "没有找到章节，请换个词试试"),
+    ("설명서는 앱과 함께 업데이트됩니다 · Esc 닫기", "The manual updates together with the app · Esc to close", "説明書はアプリと一緒に更新されます · Escで閉じる", "说明书随应用一起更新 · Esc 关闭"),
+    ("목업 이미지 (실제 캡처 아님)", "Mockup image (not a real screenshot)", "モックアップ画像（実際のキャプチャではありません）", "示意图（不是实际截图）"),
 ];

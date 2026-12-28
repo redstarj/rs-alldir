@@ -294,6 +294,7 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "도움말",
         items: &[
+            ("사용설명서", "help_manual"),
             ("단축키 안내", "help"),
             ("업데이트 확인", "help_update"),
             ("변경 기록", "help_changelog"),

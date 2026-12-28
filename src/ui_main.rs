@@ -742,6 +742,191 @@ impl App {
         )
     }
 
+    fn manual_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.manual_open {
+            return None;
+        }
+        let sections = manual::sections(lang::current());
+        let found = manual::search(&sections, &self.input.text);
+        let current = self.manual_section.min(sections.len().saturating_sub(1));
+        let toc: Vec<AnyElement> = found
+            .iter()
+            .map(|&i| {
+                let chosen = i == current;
+                div()
+                    .id(("manual-toc", i))
+                    .px_2()
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(chosen, |d| d.bg(t.selected_bg).text_color(t.selected_text))
+                    .hover(|s| s.bg(t.hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.action(&format!("manual_section:{i}"), cx);
+                        cx.notify();
+                    }))
+                    .child(sections[i].title.clone())
+                    .into_any_element()
+            })
+            .collect();
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(section) = sections.get(current) {
+            body.push(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child(section.title.clone()).into_any_element());
+            for line in &section.lines {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(start) = trimmed.find("](images/") {
+                    let rest = &trimmed[start + 2..];
+                    if let Some(end) = rest.find(')') {
+                        let name = &rest["images/".len()..end];
+                        if let Some(bytes) = manual::image_bytes(name) {
+                            static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Image>>>> =
+                                std::sync::OnceLock::new();
+                            let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                            let image = cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .entry(name.to_string())
+                                .or_insert_with(|| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
+                                .clone();
+                            body.push(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(img(image).w(px(520.)).max_w(relative(0.96)).rounded(px(8.)).border_1().border_color(t.border))
+                                    .child(div().text_size(px(12.)).text_color(t.muted).child(tx("목업 이미지 (실제 캡처 아님)")))
+                                    .into_any_element(),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if trimmed == "목업 이미지 (실제 캡처 아님)" || trimmed == "Mockup image (not a real screenshot)" {
+                    continue;
+                }
+                let text = trimmed.strip_prefix("- ").unwrap_or(trimmed).to_string();
+                body.push(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .when(trimmed.starts_with("- "), |d| d.child(div().text_color(t.accent).child("•")))
+                        .child(div().flex_1().min_w(px(0.)).child(text))
+                        .into_any_element(),
+                );
+            }
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000066))
+                .child(
+                    div()
+                        .w(px(920.))
+                        .max_w(relative(0.96))
+                        .h(px(640.))
+                        .max_h(relative(0.92))
+                        .p_4()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.panel_bg)
+                        .text_color(t.text)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().font_weight(FontWeight::BOLD).child(tf!("사용설명서 · 버전 {}", manual::version())))
+                                .child(
+                                    div()
+                                        .id("manual-close")
+                                        .px_2()
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .bg(t.panel_bg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover_bg))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.action("manual_close", cx);
+                                            cx.notify();
+                                        }))
+                                        .child(tx("닫기")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_3()
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(t.accent)
+                                .bg(t.input_bg)
+                                .child(if self.input.text.is_empty() {
+                                    div().text_color(t.muted).child(tx("기능 이름으로 설명서 찾기")).into_any_element()
+                                } else {
+                                    input_line(&self.input, t)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .flex()
+                                .flex_row()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id("manual-toc")
+                                        .w(px(230.))
+                                        .flex_shrink_0()
+                                        .min_h(px(0.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.manual_toc_scroll)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .when(found.is_empty(), |d| {
+                                            d.child(div().text_color(t.muted).child(tx("찾은 장이 없습니다. 다른 낱말로 찾아보세요")))
+                                        })
+                                        .children(toc),
+                                )
+                                .child(
+                                    div()
+                                        .id("manual-body")
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .min_h(px(0.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.manual_scroll)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .pr_2()
+                                        .children(body),
+                                ),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.muted).child(tx("설명서는 앱과 함께 업데이트됩니다 · Esc 닫기"))),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn palette_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.input_mode != InputMode::CommandPalette {
             return None;
@@ -2281,6 +2466,7 @@ impl Render for App {
             .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.jobs_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))
+            .when_some(self.manual_overlay(&t, cx), |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))
     }
 }

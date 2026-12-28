@@ -2,6 +2,13 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.61 (2026-12-28)
+
+- Added: A built-in user manual (Help > User manual, or Ctrl+K and search "manual"). It has a table of contents, full-text search, a version display, and dark/light support, and covers recent features in detail: video/audio preview with subtitles, search preview, basket, command palette, video thumbnails, folder sizes/disk usage/large files, job history/redo/queue, labels/tags/saved searches/flat list/new columns, duplicate finder, photo cleanup, and scan scope choice, plus basic navigation, search, archives, preview, and shortcuts.
+- Added: The manual source lives in `docs/manual/` (Korean and English) and is embedded in the build, so the manual updates together with the app version. Tests enforce the link: the manual version must match the Cargo version, every menu action must be documented, documented actions must exist, the Korean and English manuals must match, referenced images must exist and be embedded, and the changelog must carry the current version. Adding a feature without updating the manual now fails tests.
+- Added: Existing mockup images are included under `docs/manual/images/` and labeled as mockups, not real screenshots, both in the manual text and in the app. `docs/manual/CAPTURE-CHECKLIST.md` defines real-capture file naming (`<section>-<dark|light>-<version>.png`), the scene list, and a privacy checklist; user screenshots with personal paths or document titles are never put into the manual.
+- Note: Japanese and Chinese manual window strings are translated, but the body still shows in English for now. Including the manual Markdown and images in the release zip needs one packaging line in `.github/workflows/release.yml`, which the repository owner must add because the Muse GitHub app cannot push workflow files; until then the built-in manual is the reference.
+
 ## 0.21.60 (2026-12-28)
 
 - Fixed: Duplicate finding and photo cleanup no longer appear to do nothing. Opening either tool closes the disk-usage popup that could cover the tools window, brings the scope screen to the front, and shows a clear busy notice with Cancel inside the same window when another tool job is already running.

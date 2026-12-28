@@ -44,6 +44,8 @@ instead of opening four separate tools.
 - **Tray resident** with a global search hotkey (Ctrl+Alt+Space by default), start with Windows
 - **Languages:** English, 한국어, 日本語, 简体中文. Dark and light themes
 - **Auto-update:** checks GitHub Releases and installs new versions
+- **Built-in user manual:** Help > User manual (or Ctrl+K, search "manual") with table of contents and search;
+  the manual source in [`docs/manual/`](docs/manual/README.md) is embedded in the build and updates with the app version
 
 ## Download
 

@@ -2,6 +2,22 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.61 (2026-12-28)
+
+### English
+
+- Added: A built-in user manual (Help > User manual, or Ctrl+K and search "manual"). It has a table of contents, full-text search, a version display, and dark/light support, and covers recent features in detail: video/audio preview with subtitles, search preview, basket, command palette, video thumbnails, folder sizes/disk usage/large files, job history/redo/queue, labels/tags/saved searches/flat list/new columns, duplicate finder, photo cleanup, and scan scope choice, plus basic navigation, search, archives, preview, and shortcuts.
+- Added: The manual source lives in `docs/manual/` (Korean and English) and is embedded in the build, so the manual updates together with the app version. Tests enforce the link: the manual version must match the Cargo version, every menu action must be documented, documented actions must exist, the Korean and English manuals must match, referenced images must exist and be embedded, and the changelog must carry the current version. Adding a feature without updating the manual now fails tests.
+- Added: Existing mockup images are included under `docs/manual/images/` and labeled as mockups, not real screenshots, both in the manual text and in the app. `docs/manual/CAPTURE-CHECKLIST.md` defines real-capture file naming (`<section>-<dark|light>-<version>.png`), the scene list, and a privacy checklist; user screenshots with personal paths or document titles are never put into the manual.
+- Note: Japanese and Chinese manual window strings are translated, but the body still shows in English for now. Including the manual Markdown and images in the release zip needs one packaging line in `.github/workflows/release.yml`, which the repository owner must add because the Muse GitHub app cannot push workflow files; until then the built-in manual is the reference.
+
+### 한국어
+
+- 추가: 앱 내장 사용설명서를 넣었습니다(도움말 > 사용설명서, 또는 Ctrl+K에서 "사용설명서" 검색). 목차, 본문 검색, 버전 표시, 다크·라이트를 지원하고, 최근 기능을 자세히 설명합니다: 영상·음성 미리보기와 자막, 검색 미리보기, 담기 바구니, 명령 팔레트, 영상 섬네일, 폴더 크기·디스크 사용량·큰 파일, 작업 기록·다시 실행·대기열, 라벨·태그·저장 검색·한 목록·새 열, 중복 찾기, 그림 정리, 검사 범위 선택. 기본 탐색·검색·압축·미리보기·단축키도 목차에 있습니다.
+- 추가: 설명서 원본은 `docs/manual/`(한국어·영어)에 두고 빌드에 포함해, 앱 자동업데이트와 함께 설명서도 같은 버전으로 바뀝니다. 테스트가 연동을 강제합니다: 설명서 버전은 Cargo 버전과 같아야 하고, 모든 메뉴 액션이 설명서에 있어야 하며, 설명서 액션은 실제 메뉴에 있어야 하고, 한국어·영어 설명서가 서로 맞아야 하며, 참조 그림이 실제로 있고 앱에 포함돼야 하고, 변경 기록에 이번 버전이 있어야 합니다. 설명서를 안 고치고 기능을 추가하면 테스트가 실패합니다.
+- 추가: 기존 목업 이미지를 `docs/manual/images/`에 넣고 실제 캡처가 아닌 목업임을 본문과 앱 화면에 표시했습니다. `docs/manual/CAPTURE-CHECKLIST.md`에 실제 캡처 파일명 규칙(`<장>-<dark|light>-<버전>.png`), 찍을 장면 목록, 개인정보 확인 목록을 만들었습니다. 개인 경로·문서 제목이 보이는 사용자 스크린샷은 설명서에 넣지 않습니다.
+- 참고: 일본어·중국어는 설명서 창 문자열만 번역돼 있고 본문은 아직 영어로 보여 줍니다. 릴리스 zip에 설명서 Markdown과 이미지를 함께 넣으려면 `.github/workflows/release.yml` 포장 단계에 한 줄이 필요한데, Muse GitHub 앱은 워크플로 파일을 직접 push할 수 없어 저장소 소유자가 한 번 넣어 줘야 합니다. 그 전까지는 앱 내장 설명서가 기준입니다.
+
 ## 0.21.60 (2026-12-28)
 
 ### English
