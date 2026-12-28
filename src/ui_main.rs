@@ -1718,24 +1718,41 @@ impl Render for App {
             let body: AnyElement = match entry {
                 Some(e) if !e.is_dir && archive_media_request.as_ref().is_some_and(|r| r.name == e.name) => {
                     let request = archive_media_request.clone().unwrap();
+                    // 좁은 미리보기에서도 긴 안내가 오른쪽으로 넘치지 않게 짧은 줄로 나눈다.
+                    // 각 줄도 폭을 패널 안에 묶어, 번역문이 길어지면 그 안에서 다시 줄바꿈된다.
+                    let notice_line = |text: &'static str| {
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .line_height(px(18.))
+                            .child(tx(text))
+                    };
                     let notice = div()
                         .w_full()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
                         .p_2()
                         .rounded(px(6.))
                         .bg(t.header_bg)
                         .border_1()
                         .border_color(t.border)
                         .text_color(t.muted)
-                        .child(tx("압축 안 파일을 임시 폴더에 풀어 재생합니다. 다른 파일을 고르거나 미리보기를 닫으면 임시 파일을 지웁니다. 영상은 512MiB, 음성은 128MiB까지만 임시로 풉니다. 큰 파일은 풀지 않고 이유를 표시합니다."));
+                        .child(notice_line("압축 안 파일을 임시 폴더에 풀어 재생합니다."))
+                        .child(notice_line("다른 파일 선택·미리보기 닫기 시 임시 파일 삭제"))
+                        .child(notice_line("영상 512MiB · 음성 128MiB 제한"));
                     let content: AnyElement = match &self.archive_media {
                         crate::archive_media::State::Extracting { done, total, .. } => {
                             let done = done.load(std::sync::atomic::Ordering::Relaxed);
                             let percent = if *total > 0 { (done.saturating_mul(100) / *total).min(100) } else { 100 };
                             div()
+                                .w_full()
+                                .min_w(px(0.))
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(div().text_color(t.muted).child(tf!(
+                                .child(div().w_full().min_w(px(0.)).line_height(px(18.)).text_color(t.muted).child(tf!(
                                     "임시로 압축 푸는 중… {}% ({} / {})",
                                     percent,
                                     crate::format::fmt_size(done),
@@ -1770,6 +1787,8 @@ impl Render for App {
                         crate::archive_media::State::Ready { has_subtitle, .. } => {
                             let has_subtitle = *has_subtitle;
                             div()
+                                .w_full()
+                                .min_w(px(0.))
                                 .flex()
                                 .flex_col()
                                 .gap_2()
@@ -1785,19 +1804,19 @@ impl Render for App {
                                     |this: &mut App, change, _, _| this.apply_media_change(change),
                                 ))
                                 .when(has_subtitle, |d| {
-                                    d.child(div().text_color(t.muted).child(tx("압축 안 같은 이름 자막도 함께 임시로 풀었습니다.")))
+                                    d.child(div().w_full().min_w(px(0.)).line_height(px(18.)).text_color(t.muted).child(tx("압축 안 같은 이름 자막도 함께 임시로 풀었습니다.")))
                                 })
                                 .into_any_element()
                         }
                         crate::archive_media::State::Error { message, .. } => {
-                            div().text_color(t.muted).child(message.clone()).into_any_element()
+                            div().w_full().min_w(px(0.)).line_height(px(18.)).text_color(t.muted).child(message.clone()).into_any_element()
                         }
                         crate::archive_media::State::Idle => {
-                            div().text_color(t.muted).child(tx("읽는 중…")).into_any_element()
+                            div().w_full().min_w(px(0.)).line_height(px(18.)).text_color(t.muted).child(tx("읽는 중…")).into_any_element()
                         }
                     };
                     let _ = request;
-                    div().flex().flex_col().gap_2().child(notice).child(content).into_any_element()
+                    div().w_full().min_w(px(0.)).flex().flex_col().gap_2().child(notice).child(content).into_any_element()
                 }
                 Some(e) if !e.is_dir => {
                     let key = if let Some(inner) = self.panels[a].archive_inner() {

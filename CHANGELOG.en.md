@@ -2,6 +2,11 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.64 (2026-12-28)
+
+- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MiB video / 128 MiB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
+- Note: The built-in manual was updated together with this version.
+
 ## 0.21.63 (2026-12-28)
 
 - Added: Video and audio inside archives now play in the preview panel. The selected file is extracted to an app-only temporary folder, with progress and cancel, and the temporary file is deleted when another file is chosen, preview closes, or the app quits. Leftovers from an abnormal exit are cleaned on the next start.

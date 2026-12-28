@@ -2,6 +2,18 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.64 (2026-12-28)
+
+### English
+
+- Fixed: The archive media preview notice no longer overflows the preview box or overlaps the content below it. Temporary extraction, deletion timing, and the 512 MiB video / 128 MiB audio limits are now three short lines that wrap inside narrow previews; extraction progress, errors, and the subtitle notice use the same width limits.
+- Note: The built-in manual was updated together with this version.
+
+### 한국어
+
+- 수정: 압축 미디어 미리보기 안내가 미리보기 상자 밖으로 넘치거나 아래 내용과 겹치지 않습니다. 임시 추출, 삭제 시점, 영상 512MiB·음성 128MiB 제한을 짧은 세 줄로 나누어 좁은 미리보기에서도 상자 안에서 줄바꿈되며, 추출 진행·오류·자막 안내도 같은 폭 제한을 받습니다.
+- 참고: 사용설명서도 이번 버전과 함께 갱신했습니다.
+
 ## 0.21.63 (2026-12-28)
 
 ### English
