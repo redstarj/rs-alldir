@@ -2,6 +2,12 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.55 (2026-12-28)
+
+- Added: A sequential job queue for copy, move, delete, archive creation, and extraction. Queue several large jobs and they run one at a time; the status line shows progress and the waiting count. Waiting jobs can be cancelled, the current copy/move/delete can be cancelled, and failed or partly finished jobs can be retried from history. Name conflicts and archive passwords are asked when the job reaches the front, so later jobs do not jump ahead.
+- Added: Job history in a bottom-right popup. The latest 100 jobs are kept in memory only, with state, item count, representative file, and a plain-language result. Nothing is written to a log file, and archive passwords are never kept for retry.
+- Added: Redo with Ctrl+Y or Edit > Redo. Undoing copy, move, rename, batch rename, or Recycle Bin move can be redone; if the destination name now exists, the existing conflict policy or dialog is used instead of silently overwriting. Permanent delete still cannot be undone or redone.
+
 ## 0.21.54 (2026-12-28)
 
 - Added: Folder sizes now use the index when it is ready. Visible folders are totaled in one index pass without storing a sum for every folder, marked with a small dot and tooltip, and F5 recalculates them. When the index is unavailable, still scanning, or excludes the folder, the previous background calculation is used.

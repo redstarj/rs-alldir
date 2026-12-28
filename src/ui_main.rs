@@ -507,6 +507,126 @@ impl App {
         )
     }
 
+    fn jobs_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.jobs_open {
+            return None;
+        }
+        let small_button = |id: String, label: String, action: String, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .flex_none()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel_bg)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.action(&action, cx);
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element()
+        };
+        let queued_ids: std::collections::HashSet<u64> = self.job_queue.iter().map(|j| j.id).collect();
+        let rows: Vec<AnyElement> = self
+            .job_history
+            .iter()
+            .rev()
+            .take(40)
+            .map(|h| {
+                let color = match h.state {
+                    jobs::JobState::Success => t.success,
+                    jobs::JobState::Failed => t.danger,
+                    jobs::JobState::Waiting | jobs::JobState::Partial => t.accent,
+                    _ => t.muted,
+                };
+                let name = h.path.file_name().map_or_else(|| h.path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+                let detail = if h.detail.is_empty() {
+                    if name.is_empty() { tf!("{}개", h.count) } else { tf!("{}개 · {}", h.count, name) }
+                } else {
+                    h.detail.clone()
+                };
+                let can_retry = matches!(h.state, jobs::JobState::Failed | jobs::JobState::Cancelled | jobs::JobState::Partial) && h.retry.is_some();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(t.border)
+                    .child(div().w(px(72.)).flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color).child(tx(h.state.label())))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.label.clone()))
+                            .child(div().text_size(px(12.)).text_color(t.muted).overflow_hidden().text_ellipsis().whitespace_nowrap().child(detail)),
+                    )
+                    .when(queued_ids.contains(&h.id), |d| {
+                        d.child(small_button(format!("job-cancel-{}", h.id), tx("대기 취소").into(), format!("job_cancel_queued:{}", h.id), cx))
+                    })
+                    .when(can_retry, |d| {
+                        d.child(small_button(format!("job-retry-{}", h.id), tx("다시 시도").into(), format!("job_retry:{}", h.id), cx))
+                    })
+                    .when(!can_retry && matches!(h.state, jobs::JobState::Failed | jobs::JobState::Cancelled | jobs::JobState::Partial) && h.retry_reason.is_some(), |d| {
+                        d.child(div().w(px(150.)).flex_none().text_size(px(11.5)).text_color(t.muted).child(tx(h.retry_reason.unwrap())))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .absolute()
+                .right(px(12.))
+                .bottom(px(34.))
+                .w(px(640.))
+                .max_w(relative(0.94))
+                .h(px(520.))
+                .max_h(relative(0.86))
+                .p_3()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel_bg)
+                .text_color(t.text)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().font_weight(FontWeight::BOLD).child(tx("작업 기록·대기열")))
+                        .child(div().text_color(t.muted).child(tf!("대기 {}개", self.job_queue.len())))
+                        .child(small_button("jobs-close".into(), tx("닫기").into(), "jobs_close".into(), cx)),
+                )
+                .child(div().text_size(px(12.)).text_color(t.muted).child(tx("최근 100개만 메모리에 보관합니다. 파일로 남기지 않습니다")))
+                .when(self.job_history.is_empty(), |d| d.child(div().text_color(t.muted).child(tx("아직 작업 기록이 없습니다"))))
+                .child(
+                    div()
+                        .id("jobs-list")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.jobs_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn palette_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.input_mode != InputMode::CommandPalette {
             return None;
@@ -1807,6 +1927,24 @@ impl Render for App {
                 .when_some(self.free.1, |d, free| d.child(div().text_color(t.muted).child(tf!("남은 공간 {}", fmt_size(free)))))
                 .child(
                     div()
+                        .id("jobs-status")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(if self.jobs_open { t.selected_bg } else { t.panel_bg })
+                        .text_color(if self.jobs_open { t.selected_text } else { t.text })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_bg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.action("jobs_open", cx);
+                            cx.notify();
+                        }))
+                        .child(if self.job_queue.is_empty() { tx("작업 기록").to_string() } else { tf!("작업 기록 · 대기 {}개", self.job_queue.len()) }),
+                )
+                .child(
+                    div()
                         .id("basket-status")
                         .px_2()
                         .py(px(2.))
@@ -2019,6 +2157,7 @@ impl Render for App {
             .when_some(conflict_dialog, |d, p| d.child(p))
             .when_some(input_dialog, |d, p| d.child(p))
             .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
+            .when_some(self.jobs_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))
     }

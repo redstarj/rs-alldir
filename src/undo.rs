@@ -26,8 +26,8 @@ pub enum UndoEntry {
     Rename(Vec<(PathBuf, PathBuf)>),
     /// (원래 자리, 옮긴 자리)
     Move(Vec<(PathBuf, PathBuf)>),
-    /// 복사로 새로 생긴 것.
-    Copy(Vec<PathBuf>),
+    /// 복사로 새로 생긴 것. (원본, 복사본)이라 다시 실행도 할 수 있다.
+    Copy(Vec<(PathBuf, PathBuf)>),
     /// 휴지통에 보낸 것의 원래 자리. 복원은 제외(표시만 한다).
     Trash(Vec<PathBuf>),
 }
@@ -44,8 +44,8 @@ impl UndoEntry {
 
     pub fn len(&self) -> usize {
         match self {
-            UndoEntry::Rename(v) | UndoEntry::Move(v) => v.len(),
-            UndoEntry::Copy(v) | UndoEntry::Trash(v) => v.len(),
+            UndoEntry::Rename(v) | UndoEntry::Move(v) | UndoEntry::Copy(v) => v.len(),
+            UndoEntry::Trash(v) => v.len(),
         }
     }
 
@@ -85,6 +85,8 @@ pub struct UndoReport {
     /// 휴지통 항목이라 되돌리지 않았으면 `true`. `paths`에 원래 자리가 들어 있다.
     pub not_restorable: bool,
     pub paths: Vec<PathBuf>,
+    /// 실제로 되돌린 부분만 다시 실행할 수 있게 남긴 기록.
+    pub undone: Option<UndoEntry>,
 }
 
 impl UndoReport {
@@ -97,6 +99,7 @@ impl UndoReport {
 #[derive(Clone, Debug)]
 pub struct UndoStack {
     entries: Vec<UndoEntry>,
+    redo_entries: Vec<UndoEntry>,
     limit: usize,
 }
 
@@ -108,7 +111,7 @@ impl Default for UndoStack {
 
 impl UndoStack {
     pub fn new(limit: usize) -> UndoStack {
-        UndoStack { entries: Vec::new(), limit: limit.max(1) }
+        UndoStack { entries: Vec::new(), redo_entries: Vec::new(), limit: limit.max(1) }
     }
 
     #[cfg(test)]
@@ -137,6 +140,28 @@ impl UndoStack {
         !self.entries.is_empty()
     }
 
+    pub fn has_redo(&self) -> bool {
+        !self.redo_entries.is_empty()
+    }
+
+    pub fn pop_redo(&mut self) -> Option<UndoEntry> {
+        self.redo_entries.pop()
+    }
+
+    /// 되돌린 일을 다시 실행할 수 있게 쌓는다.
+    pub fn push_redo(&mut self, entry: UndoEntry) {
+        if entry.is_empty() { return; }
+        self.redo_entries.push(entry);
+        if self.redo_entries.len() > self.limit { self.redo_entries.remove(0); }
+    }
+
+    /// 다시 실행한 일을 되돌릴 수 있게 쌓되, 남은 다시 실행 기록은 지우지 않는다.
+    pub fn push_preserving_redo(&mut self, entry: UndoEntry) {
+        if entry.is_empty() { return; }
+        self.entries.push(entry);
+        if self.entries.len() > self.limit { self.entries.remove(0); }
+    }
+
     #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         self.peek().is_some_and(UndoEntry::restorable)
@@ -147,6 +172,8 @@ impl UndoStack {
         if entry.is_empty() {
             return;
         }
+        // 새 일을 하면 예전 다시 실행 갈래는 버린다.
+        self.redo_entries.clear();
         self.entries.push(entry);
         if self.entries.len() > self.limit {
             self.entries.remove(0);
@@ -163,7 +190,7 @@ impl UndoStack {
     }
 
     #[cfg(test)]
-    pub fn push_copy(&mut self, made: Vec<PathBuf>) {
+    pub fn push_copy(&mut self, made: Vec<(PathBuf, PathBuf)>) {
         self.push(UndoEntry::Copy(made));
     }
 
@@ -190,25 +217,32 @@ impl UndoStack {
                 report.not_restorable = true;
                 report.paths = originals;
             }
-            UndoEntry::Copy(made) => {
-                for path in made.iter().filter(|p| p.symlink_metadata().is_ok()) {
-                    match delete_copy(path) {
-                        Ok(()) => report.done += 1,
-                        Err(e) => report.failed.push(format!("{}: {e}", path.display())),
+            UndoEntry::Copy(pairs) => {
+                let mut undone = Vec::new();
+                for (from, made) in &pairs {
+                    if made.symlink_metadata().is_err() {
+                        report.failed.push(tf!("{}: 복사본이 없습니다.", made.display()));
+                    } else {
+                        match delete_copy(made) {
+                            Ok(()) => { report.done += 1; undone.push((from.clone(), made.clone())); }
+                            Err(e) => report.failed.push(format!("{}: {e}", made.display())),
+                        }
                     }
                 }
-                report.paths = made;
+                report.paths = pairs.iter().map(|(_, made)| made.clone()).collect();
+                report.undone = Some(UndoEntry::Copy(undone));
             }
             UndoEntry::Rename(pairs) => {
                 // 이름 맞바꾸기도 되도록 임시 이름을 거치고, 실패하면 전부 되돌린다.
                 let back: Vec<(PathBuf, PathBuf)> = pairs.iter().map(|(was, now)| (now.clone(), was.clone())).collect();
                 match rename_pairs(&back) {
-                    Ok(done) => report.done = done.len(),
+                    Ok(done) => { report.done = done.len(); report.undone = Some(UndoEntry::Rename(done.into_iter().map(|(now, was)| (was, now)).collect())); }
                     Err(e) => report.failed.push(e),
                 }
                 report.paths = pairs.into_iter().map(|(was, _)| was).collect();
             }
             UndoEntry::Move(pairs) => {
+                let mut undone = Vec::new();
                 for (was, now) in &pairs {
                     if now.symlink_metadata().is_err() {
                         report.failed.push(tf!("{}: 옮긴 파일이 없습니다.", now.display()));
@@ -216,12 +250,13 @@ impl UndoStack {
                         report.failed.push(tf!("{}: 원래 자리에 같은 이름이 있습니다.", was.display()));
                     } else {
                         match move_path(now, was) {
-                            Ok(()) => report.done += 1,
+                            Ok(()) => { report.done += 1; undone.push((was.clone(), now.clone())); }
                             Err(e) => report.failed.push(format!("{}: {e}", now.display())),
                         }
                     }
                 }
                 report.paths = pairs.into_iter().map(|(was, _)| was).collect();
+                report.undone = Some(UndoEntry::Move(undone));
             }
         }
         report
@@ -328,7 +363,7 @@ mod tests {
 
         let copy = dir.join("a (1).txt");
         std::fs::copy(&a, &copy).unwrap();
-        stack.push_copy(vec![copy.clone()]);
+        stack.push_copy(vec![(a.clone(), copy.clone())]);
         assert_eq!(stack.undo().done, 1);
         assert!(!copy.exists() && a.exists());
 
@@ -340,12 +375,24 @@ mod tests {
     }
 
     #[test]
+    fn redo_stack_is_cleared_by_a_new_action() {
+        let mut stack = UndoStack::default();
+        stack.push_redo(UndoEntry::Copy(vec![(PathBuf::from("a"), PathBuf::from("b"))]));
+        assert!(stack.has_redo());
+        stack.push_rename(vec![(PathBuf::from("a"), PathBuf::from("c"))]);
+        assert!(!stack.has_redo());
+        stack.push_redo(UndoEntry::Trash(vec![PathBuf::from("a")]));
+        stack.push_preserving_redo(UndoEntry::Trash(vec![PathBuf::from("b")]));
+        assert!(stack.has_redo());
+    }
+
+    #[test]
     fn limit_and_empty_entries() {
         let mut stack = UndoStack::new(2);
         stack.push_copy(vec![]);
         assert!(stack.is_empty());
         for i in 0..3 {
-            stack.push_copy(vec![PathBuf::from(format!("{i}.txt"))]);
+            stack.push_copy(vec![(PathBuf::from(format!("{i}.txt")), PathBuf::from(format!("{i}-copy.txt")))]);
         }
         assert_eq!(stack.len(), 2);
         assert_eq!(stack.peek().unwrap().describe(), "복사 1개 되돌리기");

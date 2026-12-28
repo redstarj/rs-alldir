@@ -346,6 +346,7 @@ const TABLE: &[Row] = &[
     ("key.delete", "삭제", "Delete", "削除", "删除"),
     ("key.delete_permanent", "영구 삭제", "Delete permanently", "完全に削除", "永久删除"),
     ("key.undo", "되돌리기", "Undo", "元に戻す", "撤销"),
+    ("key.redo", "다시 실행", "Redo", "やり直し", "重做"),
     ("key.copy", "복사", "Copy", "コピー", "复制"),
     ("key.cut", "잘라내기", "Cut", "切り取り", "剪切"),
     ("key.paste", "붙여넣기", "Paste", "貼り付け", "粘贴"),

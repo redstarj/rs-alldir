@@ -2,6 +2,20 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.55 (2026-12-28)
+
+### English
+
+- Added: A sequential job queue for copy, move, delete, archive creation, and extraction. Queue several large jobs and they run one at a time; the status line shows progress and the waiting count. Waiting jobs can be cancelled, the current copy/move/delete can be cancelled, and failed or partly finished jobs can be retried from history. Name conflicts and archive passwords are asked when the job reaches the front, so later jobs do not jump ahead.
+- Added: Job history in a bottom-right popup. The latest 100 jobs are kept in memory only, with state, item count, representative file, and a plain-language result. Nothing is written to a log file, and archive passwords are never kept for retry.
+- Added: Redo with Ctrl+Y or Edit > Redo. Undoing copy, move, rename, batch rename, or Recycle Bin move can be redone; if the destination name now exists, the existing conflict policy or dialog is used instead of silently overwriting. Permanent delete still cannot be undone or redone.
+
+### 한국어
+
+- 추가: 복사·이동·삭제·압축·압축 풀기를 차례대로 처리하는 작업 대기열을 넣었습니다. 큰 작업을 여러 개 걸어 두면 한 번에 하나씩 실행하고, 상태줄에 진행과 대기 개수를 보여 줍니다. 대기 작업 취소, 현재 복사·이동·삭제 취소, 실패·일부 완료 작업 다시 시도가 됩니다. 같은 이름 결정과 압축 암호는 작업 차례가 왔을 때 묻기 때문에 뒤 작업이 앞으로 새지 않습니다.
+- 추가: 오른쪽 아래 팝업에 작업 기록을 넣었습니다. 최근 100개만 메모리에 보관하고 상태·개수·대표 파일·쉬운 결과 문구를 보여 줍니다. 로그 파일에는 남기지 않으며, 압축 암호는 다시 시도용으로 보관하지 않습니다.
+- 추가: Ctrl+Y 또는 편집 > 다시 실행을 넣었습니다. 복사·이동·이름 변경·일괄 이름 변경·휴지통 이동을 되돌린 뒤 다시 실행할 수 있고, 그 자리에 같은 이름이 생겼으면 조용히 덮지 않고 기존 충돌 설정이나 확인 창을 거칩니다. 영구 삭제는 여전히 되돌리거나 다시 실행할 수 없습니다.
+
 ## 0.21.54 (2026-12-28)
 
 ### English

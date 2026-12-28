@@ -203,6 +203,8 @@ pub const MENUS: &[MenuDef] = &[
         title: "편집",
         items: &[
             ("되돌리기 (Ctrl+Z)", "undo"),
+            ("다시 실행 (Ctrl+Y)", "redo"),
+            ("작업 기록·대기열", "jobs_open"),
             ("", ""),
             ("복사 (Ctrl+C)", "copy"),
             ("잘라내기 (Ctrl+X)", "cut"),
@@ -274,6 +276,7 @@ pub const MENUS: &[MenuDef] = &[
             ("터미널 열기", "terminal"),
             ("NTFS 빠른 색인 다시 만들기", "ntfs_index"),
             ("", ""),
+            ("작업 기록·대기열", "jobs_open"),
             ("도구 창 열기", "tools"),
         ],
     },

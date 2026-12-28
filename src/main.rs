@@ -642,6 +642,14 @@ struct App {
     /// 도는 작업 이름. 다른 작업을 막을 때 무엇이 도는지 알려 준다.
     job_label: String,
     job_started: Option<std::time::Instant>,
+    /// 순차 작업 대기열과 최근 기록. 기록은 메모리에만 두고 파일에 남기지 않는다.
+    job_queue: std::collections::VecDeque<jobs::QueuedJob>,
+    current_job: Option<jobs::QueuedJob>,
+    blocked_job: Option<jobs::QueuedJob>,
+    job_history: Vec<jobs::JobHistory>,
+    next_job_id: u64,
+    jobs_open: bool,
+    jobs_scroll: gpui::ScrollHandle,
     /// 네트워크 접속을 기다리는 중이면 그 채널(netjobs.rs).
     net: Option<netjobs::NetWait>,
     /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
@@ -1256,17 +1264,17 @@ impl App {
         if let Some(inner) = self.panels[panel].archive_inner().map(|x| x.to_string()) {
             let zip = self.panels[panel].path().clone();
             // 클립보드는 작업이 성공한 뒤에 비운다 (poll_job).
-            let pending = cut.then(|| paths.clone());
-            if self.add_to_archive(paths, zip, inner, cut) {
-                self.pending_cut = pending;
+            self.pending_cut = cut.then(|| paths.clone());
+            if !self.add_to_archive(paths, zip, inner, cut) {
+                self.pending_cut = None;
             }
             return;
         }
         let dest = self.panels[panel].path().clone();
         // 잘라낸 것은 한 번만 옮긴다. 시작하지 못했거나 실패하면 그대로 둬 다시 붙일 수 있게 한다.
-        let pending = cut.then(|| paths.clone());
-        if self.transfer(paths, dest, cut) {
-            self.pending_cut = pending;
+        self.pending_cut = cut.then(|| paths.clone());
+        if !self.transfer(paths, dest, cut) {
+            self.pending_cut = None;
         }
     }
 
@@ -1529,6 +1537,10 @@ impl App {
     }
 
     fn cancel_input(&mut self) {
+        if self.input_mode == InputMode::Password && self.blocked_job.is_some() {
+            self.pending_archive = None;
+            self.cancel_blocked_job();
+        }
         if matches!(self.input_mode, InputMode::UserCommandName | InputMode::UserCommandCommand) {
             self.user_commands_open = true;
             self.user_command_edit = None;
@@ -1939,7 +1951,7 @@ impl App {
         let a = self.active;
         // 공유 폴더 목록에서는 열기·연결·즐겨찾기·경로 복사만 된다. 나머지는 공유를 지우거나 고치는 일이 되면 안 된다.
         if network::is_server_path(self.panels[a].path())
-            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
+            && !matches!(id, "open" | "tools" | "toggle_sync" | "toggle_folder_size" | "export_csv" | "export_txt" | "export_html" | "net_map" | "net_map_keep" | "fav_add" | "copy_path" | "refresh" | "select_all" | "settings" | "quit" | "new_tab" | "close_tab" | "switch_panel" | "toggle_preview" | "preview_side" | "toggle_hidden" | "theme_dark" | "theme_light" | "find_here" | "search_window" | "search_big" | "help" | "compare_preview" | "job_cancel" | "redo" | "jobs_open" | "jobs_close" | "next_tab" | "prev_tab" | "reopen_tab" | "path_input" | "go_back" | "go_forward" | "go_up" | "filter" | "filter_clear" | "select_pattern" | "invert_selection" | "select_none" | "help_keys" | "help_update" | "help_about" | "help_changelog")
             && !matches!(id, "basket_add" | "basket_open" | "command_palette" | "space_map" | "space_large" | "space_close" | "space_cancel" | "space_refresh")
             && !id.starts_with("space_")
             && !id.starts_with("basket_")
@@ -2006,6 +2018,19 @@ impl App {
                 }
             }
             "job_cancel" => self.cancel_job(),
+            "redo" => self.redo_last(),
+            "jobs_open" => self.jobs_open = !self.jobs_open,
+            "jobs_close" => self.jobs_open = false,
+            _ if id.starts_with("job_cancel_queued:") => {
+                if let Some(job_id) = id.strip_prefix("job_cancel_queued:").and_then(|v| v.parse::<u64>().ok()) {
+                    self.cancel_queued_job(job_id);
+                }
+            }
+            _ if id.starts_with("job_retry:") => {
+                if let Some(job_id) = id.strip_prefix("job_retry:").and_then(|v| v.parse::<u64>().ok()) {
+                    self.retry_job(job_id);
+                }
+            }
             "tools" => self.tools_open = !self.tools_open,
             "toggle_sync" => self.toggle_sync_nav(),
             "toggle_folder_size" => self.toggle_folder_size(),
@@ -2190,10 +2215,7 @@ impl App {
                 }
             }
             "delete" | "delete_permanent" => {
-                if jobs::BUSY.load(Ordering::SeqCst) {
-                    // 앞 작업이 도는 동안 새 삭제가 조용히 사라지면 휴지통으로 간 줄 안다.
-                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
-                } else if !self.panels[a].selected_names().is_empty() {
+                if !self.panels[a].selected_names().is_empty() {
                     let permanent = id == "delete_permanent";
                     if let Some(inner) = self.panels[a].archive_inner().map(|x| x.to_string()) {
                         if let Some(why) = archive::edit_blocked(self.panels[a].path()) {
@@ -2217,29 +2239,29 @@ impl App {
                 }
             }
             "delete_confirmed" => {
-                if jobs::BUSY.load(Ordering::SeqCst) {
-                    // 확인창을 닫지 않는다. 앞 작업이 끝나면 Enter로 그대로 이어서 지울 수 있다.
-                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
-                } else if let Some((paths, permanent)) = self.confirm_delete.take() {
+                if let Some((paths, permanent)) = self.confirm_delete.take() {
                     self.delete(paths, permanent);
                 }
             }
             "delete_cancel" => self.confirm_delete = None,
             "archive_delete_confirmed" => {
-                if jobs::BUSY.load(Ordering::SeqCst) {
-                    self.status = tx("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요").into();
-                } else if let Some((zip, inners)) = self.confirm_archive_delete.take() {
+                if let Some((zip, inners)) = self.confirm_archive_delete.take() {
                     self.delete_from_archive(zip, inners);
                 }
             }
             "archive_delete_cancel" => self.confirm_archive_delete = None,
             "conflict_replace" | "conflict_keep" | "conflict_skip" => {
-                if let Some((srcs, dest, moving, _)) = self.pending_conflict.take() {
-                    let chosen = match id {
-                        "conflict_replace" => fs_ops::Conflict::Replace,
-                        "conflict_skip" => fs_ops::Conflict::Skip,
-                        _ => fs_ops::Conflict::KeepBoth,
-                    };
+                let chosen = match id {
+                    "conflict_replace" => fs_ops::Conflict::Replace,
+                    "conflict_skip" => fs_ops::Conflict::Skip,
+                    _ => fs_ops::Conflict::KeepBoth,
+                };
+                if self.blocked_job.is_some() {
+                    self.pending_conflict = None;
+                    self.pending_archive_copy = None;
+                    self.pending_flat_extract = None;
+                    self.resume_blocked_job(Some(chosen));
+                } else if let Some((srcs, dest, moving, _)) = self.pending_conflict.take() {
                     if let Some(drag) = self.pending_archive_copy.take() {
                         self.extract_archive(drag, dest, Some(chosen));
                     } else if let Some(archives) = self.pending_flat_extract.take() {
@@ -2252,6 +2274,14 @@ impl App {
             }
             "conflict_cancel" => {
                 self.pending_conflict = None;
+                if self.blocked_job.is_some() {
+                    self.pending_archive_copy = None;
+                    self.pending_flat_extract = None;
+                    self.cancel_blocked_job();
+                    self.status = tx("취소했습니다").into();
+                    cx.notify();
+                    return;
+                }
                 self.pending_archive_copy = None;
                 self.pending_flat_extract = None;
                 self.pending_cut = None;
@@ -2610,6 +2640,7 @@ impl App {
                             Ok(pairs) => {
                                 self.undo.push_rename(pairs);
                                 self.status = tf!("이름 변경: {text}"; text);
+                                self.record_completed_job(tx("이름 변경").into(), 1, from.clone(), jobs::JobState::Success, self.status.clone());
                                 self.refresh_all();
                                 self.panels[a].select_name(&text);
                             }
@@ -2716,11 +2747,20 @@ impl App {
                     match archive::list_pw(&path, "", Some(&text)) {
                         Ok(_) => {
                             if let Ok(mut g) = ARCHIVE_PW.lock() { g.insert(path.clone(), text); }
-                            let (h, s) = (self.show_hidden(), self.sort());
-                            self.panels[a].go(path, Some(String::new()), h, &s);
-                            self.status = tx("압축 파일 열기").into();
+                            if self.blocked_job.is_some() {
+                                self.resume_blocked_job(None);
+                            } else {
+                                let (h, s) = (self.show_hidden(), self.sort());
+                                self.panels[a].go(path, Some(String::new()), h, &s);
+                                self.status = tx("압축 파일 열기").into();
+                            }
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => {
+                            self.status = e;
+                            if self.blocked_job.is_some() {
+                                self.cancel_blocked_job();
+                            }
+                        }
                     }
                 }
             }
@@ -2729,8 +2769,8 @@ impl App {
                 let rules = batch_rename::Rules { pattern: text.clone(), ..Default::default() };
                 let planned = batch_rename::plan(&items, &rules);
                 match batch_rename::apply(&planned) {
-                    Ok(pairs) => { let n = pairs.len(); self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 ({key} 되돌리기)"; n, key = self.keymap.label(keymap::Action::Undo)); }
-                    Err(e) => self.status = tf!("일괄 이름 변경 실패: {e}"; e),
+                    Ok(pairs) => { let n = pairs.len(); let path = pairs.first().map(|(from, _)| from.clone()).unwrap_or_default(); self.undo.push_rename(pairs); self.status = tf!("{n}개 일괄 이름 변경 완료 ({key} 되돌리기)"; n, key = self.keymap.label(keymap::Action::Undo)); self.record_completed_job(tx("일괄 이름 변경").into(), n, path, jobs::JobState::Success, self.status.clone()); }
+                    Err(e) => { self.status = tf!("일괄 이름 변경 실패: {e}"; e); self.record_completed_job(tx("일괄 이름 변경").into(), items.len(), items.first().cloned().unwrap_or_default(), jobs::JobState::Failed, self.status.clone()); }
                 }
                 self.refresh_all();
             }
@@ -3270,6 +3310,7 @@ impl App {
             Edit => self.action("edit", cx),
             DeletePermanent => self.action("delete_permanent", cx),
             Undo => self.action("undo", cx),
+            Redo => self.action("redo", cx),
             Copy => self.action("copy", cx),
             Cut => self.action("cut", cx),
             Paste => self.action("paste", cx),
@@ -3578,6 +3619,7 @@ impl App {
             "delete" => Delete,
             "delete_permanent" => DeletePermanent,
             "undo" => Undo,
+            "redo" => Redo,
             "copy" => Copy,
             "cut" => Cut,
             "paste" => Paste,
@@ -3657,7 +3699,6 @@ impl App {
         let has_cursor = panel.cursor.and_then(|i| panel.entries.get(i)).is_some();
         let has_selection = !panel.selected_names().is_empty();
         let has_paths = !panel.selected_paths().is_empty();
-        let busy = jobs::BUSY.load(Ordering::SeqCst);
         match id {
             "open" | "properties" | "open_with" | "shell_menu" | "fav_add" | "reveal" | "copy_path" => {
                 (!has_cursor && !special_place).then_some("파일을 먼저 선택하세요")
@@ -3701,9 +3742,7 @@ impl App {
                 }
             }
             "delete" | "delete_permanent" => {
-                if busy {
-                    Some("이전 파일 작업이 아직 진행 중입니다. 상태 줄의 취소 버튼으로 멈추거나 끝난 뒤 다시 하세요")
-                } else if special_place {
+                if special_place {
                     Some("이 위치에서는 이 작업을 할 수 없습니다")
                 } else if !has_selection {
                     Some("파일을 먼저 선택하세요")
@@ -3712,6 +3751,7 @@ impl App {
                 }
             }
             "undo" => (!self.undo.has_entries()).then_some("되돌릴 것이 없습니다"),
+            "redo" => (!self.undo.has_redo()).then_some("다시 실행할 것이 없습니다"),
             "zip_create" | "archive_create_7z" | "archive_create_tar" | "zip_create_named" => {
                 if in_archive {
                     Some("압축 안에서는 다시 압축할 수 없습니다. 풀어서 압축하세요")
@@ -4516,6 +4556,13 @@ fn main() {
                         job_control: None,
                         job_label: String::new(),
                         job_started: None,
+                        job_queue: std::collections::VecDeque::new(),
+                        current_job: None,
+                        blocked_job: None,
+                        job_history: Vec::new(),
+                        next_job_id: 0,
+                        jobs_open: false,
+                        jobs_scroll: gpui::ScrollHandle::new(),
                         net: None,
                         tools_open: false,
                         tools_title: String::new(),
