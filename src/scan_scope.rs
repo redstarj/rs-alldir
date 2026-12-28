@@ -28,6 +28,7 @@ impl ScanTool {
 pub enum ScopeKind {
     Current,
     Selected,
+    Picked,
     Drive,
     AllFixed,
 }
@@ -35,8 +36,9 @@ pub enum ScopeKind {
 impl ScopeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Current => "현재 폴더",
-            Self::Selected => "선택한 폴더",
+            Self::Current => "현재 폴더 (지금 보고 있는 폴더)",
+            Self::Selected => "목록에서 고른 폴더",
+            Self::Picked => "폴더 직접 고르기",
             Self::Drive => "현재 드라이브 전체",
             Self::AllFixed => "모든 고정 드라이브",
         }
@@ -46,6 +48,7 @@ impl ScopeKind {
         match self {
             Self::Current => "scan_scope:current",
             Self::Selected => "scan_scope:selected",
+            Self::Picked => "scan_scope:picked",
             Self::Drive => "scan_scope:drive",
             Self::AllFixed => "scan_scope:all",
         }
@@ -55,6 +58,7 @@ impl ScopeKind {
         match id {
             "scan_scope:current" => Some(Self::Current),
             "scan_scope:selected" => Some(Self::Selected),
+            "scan_scope:picked" => Some(Self::Picked),
             "scan_scope:drive" => Some(Self::Drive),
             "scan_scope:all" => Some(Self::AllFixed),
             _ => None,
@@ -93,6 +97,7 @@ pub struct ScopeChoice {
     pub tool: ScanTool,
     pub current: Option<PathBuf>,
     pub selected: Option<PathBuf>,
+    pub picked: Option<PathBuf>,
     pub drive: Option<PathBuf>,
     pub all_fixed: Vec<PathBuf>,
 }
@@ -102,6 +107,7 @@ impl ScopeChoice {
         match kind {
             ScopeKind::Current => self.current.clone().into_iter().collect(),
             ScopeKind::Selected => self.selected.clone().into_iter().collect(),
+            ScopeKind::Picked => self.picked.clone().into_iter().collect(),
             ScopeKind::Drive => self.drive.clone().into_iter().collect(),
             ScopeKind::AllFixed => self.all_fixed.clone(),
         }
@@ -231,10 +237,12 @@ mod tests {
             tool: ScanTool::Photo,
             current: Some(PathBuf::from(r"C:\Users\kim\Documents")),
             selected: None,
+            picked: Some(PathBuf::from(r"D:\Photos")),
             drive: Some(PathBuf::from(r"C:\")),
             all_fixed: vec![PathBuf::from(r"C:\"), PathBuf::from(r"D:\")],
         };
         assert_eq!(choice.roots_for(ScopeKind::Selected).len(), 0);
+        assert_eq!(choice.roots_for(ScopeKind::Picked), vec![PathBuf::from(r"D:\Photos")]);
         assert_eq!(choice.roots_for(ScopeKind::AllFixed).len(), 2);
         assert!(ScopeKind::Drive.excludes_system());
         assert!(!ScopeKind::Current.excludes_system());

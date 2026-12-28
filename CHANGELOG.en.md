@@ -2,6 +2,15 @@
 
 [한국어](CHANGELOG.md) | **English**
 
+## 0.21.62 (2026-12-28)
+
+- Fixed (safety): Duplicate finder and photo cleanup no longer select everything except the keeper by default. A check now finishes with nothing selected; press Select recommendations to select the rest.
+- Added (safety): Sending duplicates or photos to the Recycle Bin first opens a confirmation showing the exact count, total size, check scope, and sample paths. Sending 100 or more items also requires typing the count. Each group has a separate This group only button.
+- Fixed: Job history details now show the untruncated error, succeeded/failed/cancelled counts, and the failed-file list, with Copy full error. Retry requires a confirmation because file state may have changed.
+- Added: Check scope now includes Pick a folder yourself through the Windows folder picker. Current folder and folder selected in the list show their real paths, removing ambiguity.
+- Fixed: Cancelling a duplicate or photo check returns to the Tools title and tool cards with a fixed-height notice, instead of leaving the photo-cleanup title over the cards with a misaligned Cancelled box.
+- Note: Ordinary Recycle Bin moves do not show a second Windows confirmation after the app confirmation. The Windows progress window may still appear, and a file that cannot go to the Recycle Bin may trigger a Windows permanent-delete question; cancel there if unsure.
+
 ## 0.21.61 (2026-12-28)
 
 - Added: A built-in user manual (Help > User manual, or Ctrl+K and search "manual"). It has a table of contents, full-text search, a version display, and dark/light support, and covers recent features in detail: video/audio preview with subtitles, search preview, basket, command palette, video thumbnails, folder sizes/disk usage/large files, job history/redo/queue, labels/tags/saved searches/flat list/new columns, duplicate finder, photo cleanup, and scan scope choice, plus basic navigation, search, archives, preview, and shortcuts.

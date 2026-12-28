@@ -98,6 +98,8 @@ pub struct Report {
     /// 사용자가 취소했거나 건너뛴 것이 있다.
     pub aborted: bool,
     pub error: Option<String>,
+    /// 실패한 항목 전체 목록(경로: 이유). 작업 기록 상세에서 잘리지 않게 보여 준다.
+    pub failures: Vec<String>,
 }
 
 /// 끝날 때까지 기다린다. 화면 스레드가 아닌 곳에서 부른다. `ui`가 false면 창을 띄우지 않는다.
@@ -129,12 +131,14 @@ pub fn restore(originals: &[PathBuf]) -> Report {
         let want = lower(original);
         let newest = all.iter().filter(|i| lower(&i.original_path()) == want).max_by_key(|i| i.time_deleted);
         let Some(item) = newest else {
+            report.failures.push(original.display().to_string());
             report.error.get_or_insert_with(|| original.display().to_string());
             continue;
         };
         match trash::os_limited::restore_all([item.clone()]) {
             Ok(()) => report.done.push(Done { from: original.clone(), to: Some(original.clone()), replaced: false }),
             Err(e) => {
+                report.failures.push(format!("{}: {e}", original.display()));
                 report.error.get_or_insert_with(|| e.to_string());
             }
         }
@@ -160,6 +164,7 @@ mod sys {
         /// (원본, 새로 생긴 것)
         made: Vec<(PathBuf, PathBuf)>,
         error: Option<String>,
+        failures: Vec<String>,
     }
 
     fn path_of(item: Ref<'_, IShellItem>) -> Option<PathBuf> {
@@ -199,7 +204,11 @@ mod sys {
             if hr.is_err() {
                 if hr != USER_CANCELLED {
                     let at = path_of(from).map(|p| p.display().to_string()).unwrap_or_default();
-                    seen.error.get_or_insert(format!("{at}: {}", hr.message()));
+                    let failure = format!("{at}: {}", hr.message());
+                    if seen.failures.len() < 500 {
+                        seen.failures.push(failure.clone());
+                    }
+                    seen.error.get_or_insert(failure);
                 }
             } else if let (Some(from), Some(made)) = (path_of(from), path_of(made)) {
                 seen.made.push((from, made));
@@ -241,7 +250,11 @@ mod sys {
             // TSF_DELETE_RECYCLE_IF_POSSIBLE이 켜져 있으면 그 항목은 휴지통으로 간다.
             if self.kind == Kind::Delete && flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0 {
                 if let Ok(mut seen) = self.seen.lock() {
-                    seen.error.get_or_insert_with(|| crate::lang::tx("영구 삭제를 시켰는데 휴지통으로 가려 해서 멈췄습니다").into());
+                    let failure: String = crate::lang::tx("영구 삭제를 시켰는데 휴지통으로 가려 해서 멈췄습니다").into();
+                    if seen.failures.len() < 500 {
+                        seen.failures.push(failure.clone());
+                    }
+                    seen.error.get_or_insert(failure);
                 }
                 return Err(Error::from_hresult(E_ABORT));
             }
@@ -319,7 +332,11 @@ mod sys {
                 });
                 if let Err(e) = queued {
                     if let Ok(mut seen) = seen.lock() {
-                        seen.error.get_or_insert(format!("{}: {}", item.from.display(), e.message()));
+                        let failure = format!("{}: {}", item.from.display(), e.message());
+                        if seen.failures.len() < 500 {
+                            seen.failures.push(failure.clone());
+                        }
+                        seen.error.get_or_insert(failure);
                     }
                 }
             }
@@ -371,7 +388,7 @@ mod sys {
             Ok(aborted) => (aborted, seen.error),
             Err(e) => (false, Some(seen.error.unwrap_or_else(|| e.message()))),
         };
-        Report { done, aborted, error }
+        Report { done, aborted, error, failures: seen.failures }
     }
 }
 

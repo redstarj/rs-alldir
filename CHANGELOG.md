@@ -2,6 +2,26 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.62 (2026-12-28)
+
+### English
+
+- Fixed (safety): Duplicate finder and photo cleanup no longer select everything except the keeper by default. A check now finishes with nothing selected; press Select recommendations to select the rest.
+- Added (safety): Sending duplicates or photos to the Recycle Bin first opens a confirmation showing the exact count, total size, check scope, and sample paths. Sending 100 or more items also requires typing the count. Each group has a separate This group only button.
+- Fixed: Job history details now show the untruncated error, succeeded/failed/cancelled counts, and the failed-file list, with Copy full error. Retry requires a confirmation because file state may have changed.
+- Added: Check scope now includes Pick a folder yourself through the Windows folder picker. Current folder and folder selected in the list show their real paths, removing ambiguity.
+- Fixed: Cancelling a duplicate or photo check returns to the Tools title and tool cards with a fixed-height notice, instead of leaving the photo-cleanup title over the cards with a misaligned Cancelled box.
+- Note: Ordinary Recycle Bin moves do not show a second Windows confirmation after the app confirmation. The Windows progress window may still appear, and a file that cannot go to the Recycle Bin may trigger a Windows permanent-delete question; cancel there if unsure.
+
+### 한국어
+
+- 수정(안전): 중복 찾기와 그림 정리가 남길 파일 외 전체를 기본 선택하지 않습니다. 검사가 끝나면 아무것도 선택되지 않으며, 추천대로 선택을 눌러야 나머지가 선택됩니다.
+- 추가(안전): 중복·그림을 휴지통으로 보내기 전에 정확한 개수, 전체 크기, 검사 범위, 대표 경로 확인창이 열립니다. 100개 이상이면 보낼 개수를 직접 입력해야 합니다. 묶음마다 이 묶음만 버튼도 따로 있습니다.
+- 수정: 작업 기록 상세에서 잘리지 않은 오류, 성공·실패·취소 개수, 실패한 파일 목록을 보고 오류 전체를 복사할 수 있습니다. 파일 상태가 바뀌었을 수 있어 다시 시도 전에 확인창을 거칩니다.
+- 추가: 검사 범위에 Windows 폴더 선택창으로 고르는 폴더 직접 고르기를 넣었습니다. 현재 폴더와 목록에서 고른 폴더는 실제 경로를 표시해 애매함을 없앴습니다.
+- 수정: 중복·그림 검사를 취소하면 그림 정리 제목 아래 도구 카드와 어긋난 취소 칸이 남지 않고, 도구 제목·카드와 고정 높이 안내로 돌아갑니다.
+- 참고: 일반적인 휴지통 이동은 앱 확인 뒤 Windows 확인창이 다시 뜨지 않습니다. Windows 진행 창은 보일 수 있고, 휴지통에 넣을 수 없는 파일은 Windows가 영구 삭제 여부를 물을 수 있으니 확신이 없으면 그 창에서 취소하세요.
+
 ## 0.21.61 (2026-12-28)
 
 ### English

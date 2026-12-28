@@ -588,7 +588,7 @@ mod tests {
         let state = scan_photo_cleanup(&dir, &AtomicBool::new(false), &progress).unwrap();
         assert_eq!(state.scanned, 3);
         assert_eq!(state.exact.groups.len(), 1);
-        assert_eq!(state.exact.selected_count(), 1);
+        assert_eq!(state.exact.selected_count(), 0, "검사 직후에는 아무것도 고르지 않는다");
         assert_eq!(state.similar.len(), 1);
         assert!(state.similar_selected.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

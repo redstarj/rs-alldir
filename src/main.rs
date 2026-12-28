@@ -219,6 +219,8 @@ enum InputMode {
     SavedSearchName,
     /// 사용설명서 검색 입력.
     ManualSearch,
+    /// 대량 휴지통 이동 안전 확인 개수 입력.
+    CleanupCount,
 }
 
 /// 주소창 자동 완성: 친 글의 부모 폴더 아래 하위 폴더 이름을 제시한다.
@@ -661,6 +663,9 @@ struct App {
     next_job_id: u64,
     jobs_open: bool,
     jobs_scroll: gpui::ScrollHandle,
+    job_detail_id: Option<u64>,
+    job_retry_confirm: Option<u64>,
+    cleanup_confirm: Option<tooljobs::CleanupConfirm>,
     /// 네트워크 접속을 기다리는 중이면 그 채널(netjobs.rs).
     net: Option<netjobs::NetWait>,
     /// 도구 창(동기 탐색·작업공간·내보내기·중복·비교)이 열려 있는지.
@@ -1775,6 +1780,9 @@ impl App {
         if self.input_mode == InputMode::ManualSearch {
             self.manual_open = false;
         }
+        if self.input_mode == InputMode::CleanupCount {
+            self.cleanup_confirm = None;
+        }
         if self.input_mode == InputMode::SavedSearchName {
             self.input_mode = InputMode::Search;
             self.input.set(self.search_query.clone());
@@ -2326,8 +2334,49 @@ impl App {
             }
             _ if id.starts_with("job_retry:") => {
                 if let Some(job_id) = id.strip_prefix("job_retry:").and_then(|v| v.parse::<u64>().ok()) {
+                    self.job_retry_confirm = Some(job_id);
+                }
+            }
+            "job_retry_confirm" => {
+                if let Some(job_id) = self.job_retry_confirm.take() {
                     self.retry_job(job_id);
                 }
+            }
+            "job_retry_cancel" => self.job_retry_confirm = None,
+            _ if id.starts_with("job_detail:") => {
+                if let Some(job_id) = id.strip_prefix("job_detail:").and_then(|v| v.parse::<u64>().ok()) {
+                    self.job_detail_id = if self.job_detail_id == Some(job_id) { None } else { Some(job_id) };
+                }
+            }
+            _ if id.starts_with("job_copy_detail:") => {
+                if let Some(job_id) = id.strip_prefix("job_copy_detail:").and_then(|v| v.parse::<u64>().ok()) {
+                    if let Some(h) = self.job_history.iter().find(|h| h.id == job_id) {
+                        let text = format!(
+                            "{}\n{}\n{}: {} · {}: {} · {}: {}\n{}",
+                            h.label,
+                            h.detail,
+                            tx("성공"), h.succeeded,
+                            tx("실패"), h.failed,
+                            tx("취소"), h.cancelled,
+                            h.failures.join("\n")
+                        );
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.status = tx("작업 오류 전체를 복사했습니다").into();
+                    }
+                }
+            }
+            "cleanup_trash_confirm" => self.confirm_cleanup_trash(),
+            "cleanup_trash_cancel" => self.cancel_cleanup_confirm(),
+            "scan_scope_pick" => {
+                self.pick(true, tx("검사할 폴더 고르기"), cx, move |this, path| {
+                    if let Some(choice) = &mut this.scan_choice {
+                        choice.picked = Some(path.clone());
+                    }
+                    this.tools_open = true;
+                    this.space_open = false;
+                    this.tools_notice = None;
+                    this.status = tf!("검사할 폴더를 골랐습니다: {}", path.display());
+                });
             }
             "tools" => self.tools_open = !self.tools_open,
             "toggle_sync" => self.toggle_sync_nav(),
@@ -2362,6 +2411,11 @@ impl App {
             }
             "dup_basket" => self.duplicate_to_basket(),
             "dup_trash" => self.duplicate_to_trash(),
+            _ if id.starts_with("dup_group_trash:") => {
+                if let Some(g) = id.trim_start_matches("dup_group_trash:").parse::<usize>().ok() {
+                    self.duplicate_group_to_trash(g);
+                }
+            }
             _ if id.starts_with("dup_toggle:") => {
                 let mut parts = id.trim_start_matches("dup_toggle:").split(':');
                 if let (Some(g), Some(f)) = (parts.next().and_then(|v| v.parse::<usize>().ok()), parts.next().and_then(|v| v.parse::<usize>().ok())) {
@@ -2399,6 +2453,11 @@ impl App {
             }
             "photo_basket" => self.photo_to_basket(),
             "photo_trash" => self.photo_to_trash(),
+            _ if id.starts_with("photo_group_trash:") => {
+                if let Some(g) = id.trim_start_matches("photo_group_trash:").parse::<usize>().ok() {
+                    self.photo_group_to_trash(g);
+                }
+            }
             "photo_more_exact" => {
                 if let Some(state) = &mut self.photo_state {
                     state.shown_exact = (state.shown_exact + 20).min(state.exact.groups.len());
@@ -3259,6 +3318,7 @@ impl App {
                     self.last_pattern = text;
                 }
             }
+            InputMode::CleanupCount => self.confirm_cleanup_trash(),
             InputMode::None | InputMode::SettingsFind | InputMode::CommandPalette | InputMode::ManualSearch => {}
         }
         self.cancel_input();
@@ -3437,6 +3497,15 @@ impl App {
                 self.action("archive_delete_confirmed", cx);
             } else if key == "escape" {
                 self.action("archive_delete_cancel", cx);
+            }
+            return;
+        }
+
+        if self.cleanup_confirm.is_some() && self.input_mode != InputMode::CleanupCount {
+            if key == "escape" {
+                self.action("cleanup_trash_cancel", cx);
+            } else if key == "enter" {
+                self.action("cleanup_trash_confirm", cx);
             }
             return;
         }
@@ -5189,6 +5258,9 @@ fn main() {
                         next_job_id: 0,
                         jobs_open: false,
                         jobs_scroll: gpui::ScrollHandle::new(),
+                        job_detail_id: None,
+                        job_retry_confirm: None,
+                        cleanup_confirm: None,
                         net: None,
                         tools_open: false,
                         tools_title: String::new(),

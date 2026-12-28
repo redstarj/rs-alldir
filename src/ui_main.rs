@@ -686,6 +686,7 @@ impl App {
                     .when(queued_ids.contains(&h.id), |d| {
                         d.child(small_button(format!("job-cancel-{}", h.id), tx("대기 취소").into(), format!("job_cancel_queued:{}", h.id), cx))
                     })
+                    .child(small_button(format!("job-detail-{}", h.id), tx("상세 보기").into(), format!("job_detail:{}", h.id), cx))
                     .when(can_retry, |d| {
                         d.child(small_button(format!("job-retry-{}", h.id), tx("다시 시도").into(), format!("job_retry:{}", h.id), cx))
                     })
@@ -726,6 +727,75 @@ impl App {
                 )
                 .child(div().text_size(px(12.)).text_color(t.muted).child(tx("최근 100개만 메모리에 보관합니다. 파일로 남기지 않습니다")))
                 .when(self.job_history.is_empty(), |d| d.child(div().text_color(t.muted).child(tx("아직 작업 기록이 없습니다"))))
+                .when_some(self.job_retry_confirm.and_then(|id| self.job_history.iter().find(|h| h.id == id)), |d, h| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.danger)
+                            .bg(t.header_bg)
+                            .child(div().font_weight(FontWeight::BOLD).text_color(t.danger).child(tx("이 작업을 다시 시도할까요?")))
+                            .child(div().text_size(px(12.5)).child(format!("{} · {}개 · {}", h.label, h.count, h.path.display())))
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("파일 상태가 바뀌었을 수 있습니다. 같은 이름 결정은 다시 묻고, 휴지통 이동은 다시 많은 파일을 보낼 수 있습니다")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(small_button("job-retry-cancel".into(), tx("취소").into(), "job_retry_cancel".into(), cx))
+                                    .child(small_button("job-retry-confirm".into(), tx("다시 시도 확인").into(), "job_retry_confirm".into(), cx)),
+                            ),
+                    )
+                })
+                .when_some(self.job_detail_id.and_then(|id| self.job_history.iter().find(|h| h.id == id)), |d, h| {
+                    let failures: Vec<AnyElement> = if h.failures.is_empty() {
+                        vec![div().text_color(t.muted).child(tx("실패한 파일 목록이 없습니다")).into_any_element()]
+                    } else {
+                        h.failures.iter().map(|f| div().text_size(px(12.)).child(f.clone()).into_any_element()).collect()
+                    };
+                    d.child(
+                        div()
+                            .flex_none()
+                            .h(px(190.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.header_bg)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().font_weight(FontWeight::BOLD).child(tx("작업 상세")))
+                                    .child(small_button(format!("job-copy-{}", h.id), tx("오류 전체 복사").into(), format!("job_copy_detail:{}", h.id), cx)),
+                            )
+                            .child(div().text_size(px(12.5)).child(format!("{} · {}", h.label, h.path.display())))
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(tf!("성공 {}개 · 실패 {}개 · 취소 {}개", h.succeeded, h.failed, h.cancelled)))
+                            .child(div().text_size(px(12.5)).child(h.detail.clone()))
+                            .child(
+                                div()
+                                    .id("job-detail-failures")
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(failures),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .id("jobs-list")
@@ -737,6 +807,78 @@ impl App {
                         .flex_col()
                         .gap_1()
                         .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn cleanup_confirm_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let confirm = self.cleanup_confirm.as_ref()?;
+        let count = confirm.count();
+        let size = confirm.size();
+        let needs_input = confirm.needs_count_input();
+        let typed_ok = !needs_input || self.input.text.trim().parse::<usize>().ok() == Some(count);
+        let samples: Vec<AnyElement> = confirm.files.iter().take(8).map(|f| {
+            div().text_size(px(12.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(f.path.display().to_string()).into_any_element()
+        }).collect();
+        let button = |id: &'static str, label: String, danger: bool, enabled: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .when(danger && enabled, |d| d.bg(t.danger).text_color(rgb(0xffffff)))
+                .when(!danger, |d| d.bg(t.input_bg))
+                .when(!enabled, |d| d.text_color(t.disabled).cursor_default())
+                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(t.hover_bg)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if enabled {
+                        this.action(id, cx);
+                    }
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element()
+        };
+        Some(
+            modal_backdrop()
+                .child(
+                    div()
+                        .w(px(620.))
+                        .max_w(relative(0.94))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(12.))
+                        .shadow_lg()
+                        .bg(t.menu_bg)
+                        .border_2()
+                        .border_color(t.danger)
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(t.danger).child(confirm.title.clone()))
+                        .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).child(tf!("{}개 · {}를 휴지통으로 보냅니다", count, fmt_size(size))))
+                        .child(div().text_size(px(12.5)).text_color(t.muted).child(confirm.scope.clone()))
+                        .child(div().text_size(px(12.5)).child(tx("영구 삭제는 하지 않습니다. 휴지통에서 되돌릴 수 있습니다. Windows 확인창은 다시 뜨지 않지만, 휴지통에 넣을 수 없는 파일이 있으면 Windows가 영구 삭제 여부를 물을 수 있습니다")))
+                        .when(needs_input, |d| {
+                            d.child(div().p_2().rounded(px(8.)).border_1().border_color(t.danger).bg(t.header_bg).font_weight(FontWeight::BOLD).text_color(t.danger)
+                                .child(tf!("100개 이상입니다. 안전 확인으로 보낼 개수 {}를 입력하세요", count)))
+                            .child(div().px_2().py_1().rounded(px(6.)).bg(t.input_bg).border_1().border_color(t.accent).child(input_line(&self.input, t)))
+                        })
+                        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(tx("대표 경로")))
+                        .children(samples)
+                        .when(count > 8, |d| d.child(div().text_size(px(12.5)).text_color(t.muted).child(tf!("… 외 {}개", count - 8))))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .pt_2()
+                                .child(button("cleanup_trash_cancel", tx("취소 (Esc)").into(), false, true, cx))
+                                .child(button("cleanup_trash_confirm", tf!("{}개 휴지통으로 보내기", count), true, typed_ok, cx)),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -2465,6 +2607,7 @@ impl Render for App {
             .when_some(self.tag_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.basket_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.jobs_overlay(&t, cx), |d, p| d.child(p))
+            .when_some(self.cleanup_confirm_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.palette_overlay(&t, cx), |d, p| d.child(p))
             .when_some(self.manual_overlay(&t, cx), |d, p| d.child(p))
             .when_some(welcome_overlay, |d, p| d.child(p))

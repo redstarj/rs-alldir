@@ -1,6 +1,6 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.61 -->
+<!-- manual-version: 0.21.62 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
@@ -152,7 +152,7 @@ Mockup image (not a real screenshot)
 - Copy, move, delete, archive creation, and extraction enter a queue and run one at a time. The status line shows progress and the waiting count.
 - Waiting jobs can be cancelled, and the running copy/move/delete can be cancelled from the status line. Jobs that cannot cancel midway, such as archive creation, say why.
 - Name conflicts and archive passwords are asked when the job reaches the front. Later jobs do not jump ahead.
-- Job history keeps the latest 100 jobs in memory only and writes no log file. Archive passwords are never kept. Failed, cancelled, or partial jobs can be retried from history; retry asks conflict decisions again.
+- Job history keeps only the latest 100 jobs in memory and writes no log file. Archive passwords are not stored. Details shows the untruncated error, succeeded/failed/cancelled counts, and failed files, and can copy the full error. Retrying a failed, cancelled, or partial job requires a confirmation, and name decisions are asked again.
 - Ctrl+Y redoes an undone copy, move, rename, or Recycle Bin move. Existing names are never silently overwritten.
 
 ## Duplicate finder
@@ -162,8 +162,8 @@ Mockup image (not a real screenshot)
 Mockup image (not a real screenshot)
 
 - Files with the same size and contents are grouped. Each group shows image or video thumbnails side by side; other files show icons.
-- One file per group is recommended to keep, with a plain-language reason. The rest are selected by default, but selecting the last remaining file in a group is blocked.
-- Selected files go to the basket or the Recycle Bin. Nothing is permanently deleted; job history and undo are reused.
+- One file per group is recommended to keep, with a plain-language reason. Nothing is selected right after checking; press Select recommendations to select the rest. Selecting the last remaining file in a group is blocked.
+- Selected files go to the basket or the Recycle Bin. The Recycle Bin button first opens a confirmation with count, size, check scope, and sample paths; 100 or more items also require typing the count. Each group has its own This group only button. Nothing is permanently deleted; job history and undo are reused. Windows will not ask again, but a file that cannot go to the Recycle Bin may trigger a Windows permanent-delete question—cancel there if unsure.
 - Only the first 40 groups render at first, with Show more, so thumbnails are made only for visible groups.
 
 ## Photo cleanup
@@ -173,7 +173,7 @@ Mockup image (not a real screenshot)
 Mockup image (not a real screenshot)
 
 - No setup: pick a folder and it is checked including subfolders. Open it from Tools, the command palette, or the tools window card.
-- Exact duplicate photos come first as thumbnail groups, with the same keeper recommendation and default selection as the duplicate finder.
+- Exact duplicate photos come first as thumbnail groups. Nothing is selected right after checking; press Select recommendations to select the rest. Sending to the Recycle Bin first shows count, size, scope, and sample paths, and 100 or more items require typing the count. One-group sending is separate.
 - Similar photos are shown separately. Resized or slightly edited photos are never selected automatically; check them visually and choose. Similar checking covers up to 6,000 representative photos.
 - Cleanup candidates: large photos (10 MiB or more), old photos (3 years or more), copy-style names, and temp/download folders. Candidates are not selected automatically either.
 - Selected photos go only to the basket or the Recycle Bin. The summary shows checked photos, exact groups, similar groups, candidates, selected count, and selected size.
@@ -184,7 +184,7 @@ Mockup image (not a real screenshot)
 ![Scan scope mockup](images/scan-scope-mockup.png)
 Mockup image (not a real screenshot)
 
-- Duplicate finding and photo cleanup first ask for a scope: current folder, selected folder, whole current drive, or all fixed drives.
+- Duplicate finder and photo cleanup first ask for a check scope: current folder (the folder you are viewing), folder selected in the list, pick a folder yourself, whole current drive, or all fixed drives. Each card shows the real path. Picking a folder yourself checks only the folder chosen in the Windows folder picker.
 - Whole-drive checks exclude system folders such as Windows, Program Files, and AppData. The result header states the scope, roots, whether the index was used, and what was excluded.
 - When the index covers the chosen drives, candidates are collected quickly from indexed files; otherwise a direct scan runs with progress and cancel. Index-based checks do not see files missing from the index or folders excluded from it.
 - Even with zero results, the checked count, scope, reason, and wider-scope buttons are shown. Change scope and rescan from the results.

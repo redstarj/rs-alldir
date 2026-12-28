@@ -14,6 +14,21 @@ pub(crate) enum Done {
     Cancelled,
 }
 
+/// 중복·그림 정리에서 휴지통으로 보내기 전 확인 내용.
+/// 기본 선택 전체가 한 번에 넘어가는 사고를 막는다.
+#[derive(Clone, Debug)]
+pub(crate) struct CleanupConfirm {
+    pub title: String,
+    pub scope: String,
+    pub files: Vec<tools::DupFile>,
+}
+
+impl CleanupConfirm {
+    pub fn count(&self) -> usize { self.files.len() }
+    pub fn size(&self) -> u64 { self.files.iter().map(|f| f.size).sum() }
+    pub fn needs_count_input(&self) -> bool { self.count() >= 100 }
+}
+
 /// 폴더 크기 캐시에 남기는 가장 많은 수.
 const DIR_SIZE_CACHE_MAX: usize = 512;
 /// 도구 창에 한 번에 그리는 줄 수 상한.
@@ -358,6 +373,7 @@ impl App {
             tool,
             current,
             selected,
+            picked: self.scan_choice.as_ref().and_then(|c| c.picked.clone()),
             drive,
             all_fixed: mypc::fixed_drive_roots(),
         });
@@ -468,14 +484,61 @@ impl App {
             self.status = tx("휴지통으로 보낼 중복 파일을 먼저 고르세요").into();
             return;
         }
-        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path).collect();
+        let scope = self.scope_summary(&state.scope);
+        self.open_cleanup_confirm(tx("중복 파일 휴지통으로 보내기").into(), scope, files);
+    }
+
+    pub(crate) fn duplicate_group_to_trash(&mut self, group_index: usize) {
+        let Some(state) = &self.duplicate_state else { return };
+        let Some(group) = state.groups.get(group_index) else { return };
+        let files: Vec<tools::DupFile> = group.files.iter().enumerate()
+            .filter(|(i, f)| *i != group.keep && state.selected.contains(&f.path))
+            .map(|(_, f)| f.clone()).collect();
+        if files.is_empty() {
+            self.status = tx("이 묶음에서 휴지통으로 보낼 파일을 먼저 고르세요").into();
+            return;
+        }
+        let scope = format!("{} · {}", self.scope_summary(&state.scope), tx("한 묶음만"));
+        self.open_cleanup_confirm(tx("중복 한 묶음 휴지통으로 보내기").into(), scope, files);
+    }
+
+    pub(crate) fn open_cleanup_confirm(&mut self, title: String, scope: String, files: Vec<tools::DupFile>) {
+        self.cleanup_confirm = Some(CleanupConfirm { title, scope, files });
+        self.input.clear();
+        self.input_mode = if self.cleanup_confirm.as_ref().is_some_and(|c| c.needs_count_input()) {
+            InputMode::CleanupCount
+        } else {
+            InputMode::None
+        };
+    }
+
+    pub(crate) fn cancel_cleanup_confirm(&mut self) {
+        self.cleanup_confirm = None;
+        if self.input_mode == InputMode::CleanupCount {
+            self.input_mode = InputMode::None;
+        }
+        self.status = tx("휴지통으로 보내기를 취소했습니다. 파일은 그대로입니다").into();
+    }
+
+    pub(crate) fn confirm_cleanup_trash(&mut self) {
+        let Some(confirm) = self.cleanup_confirm.clone() else { return };
+        if confirm.needs_count_input() && self.input.text.trim().parse::<usize>().ok() != Some(confirm.count()) {
+            self.status = tf!("안전 확인: 보낼 개수 {}를 그대로 입력하세요", confirm.count());
+            return;
+        }
+        let paths: Vec<PathBuf> = confirm.files.iter().map(|f| f.path.clone()).collect();
         let path_set: std::collections::HashSet<PathBuf> = paths.iter().cloned().collect();
+        self.cleanup_confirm = None;
+        self.input_mode = InputMode::None;
         // 영구 삭제는 하지 않는다. 기존 대기열·작업 기록·되돌리기를 그대로 쓴다.
         self.delete(paths, false);
         if let Some(state) = &mut self.duplicate_state {
             state.remove_paths(&path_set);
         }
-        self.status = tx("고른 중복 파일을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
+        if let Some(state) = &mut self.photo_state {
+            state.remove_paths(&path_set);
+        }
+        self.status = tf!("{}개를 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다", confirm.count());
     }
 
     pub(crate) fn open_photo_cleanup(&mut self) {
@@ -538,14 +601,22 @@ impl App {
             self.status = tx("휴지통으로 보낼 그림을 먼저 고르세요").into();
             return;
         }
-        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path).collect();
-        let path_set: std::collections::HashSet<PathBuf> = paths.iter().cloned().collect();
-        // 영구 삭제는 하지 않는다. 기존 대기열·작업 기록·되돌리기를 그대로 쓴다.
-        self.delete(paths, false);
-        if let Some(state) = &mut self.photo_state {
-            state.remove_paths(&path_set);
+        let scope = self.scope_summary(&state.scope);
+        self.open_cleanup_confirm(tx("그림 휴지통으로 보내기").into(), scope, files);
+    }
+
+    pub(crate) fn photo_group_to_trash(&mut self, group_index: usize) {
+        let Some(state) = &self.photo_state else { return };
+        let Some(group) = state.exact.groups.get(group_index) else { return };
+        let files: Vec<tools::DupFile> = group.files.iter().enumerate()
+            .filter(|(i, f)| *i != group.keep && state.exact.selected.contains(&f.path))
+            .map(|(_, f)| f.clone()).collect();
+        if files.is_empty() {
+            self.status = tx("이 묶음에서 휴지통으로 보낼 그림을 먼저 고르세요").into();
+            return;
         }
-        self.status = tx("고른 그림을 휴지통 작업에 넣었습니다. 되돌리기로 복원할 수 있습니다").into();
+        let scope = format!("{} · {}", self.scope_summary(&state.scope), tx("한 묶음만"));
+        self.open_cleanup_confirm(tx("그림 한 묶음 휴지통으로 보내기").into(), scope, files);
     }
 
     pub(crate) fn photo_reveal_path(&self, id: &str) -> Option<PathBuf> {
@@ -602,15 +673,17 @@ impl App {
     fn apply_tools(&mut self, done: Done) {
         match done {
             Done::Cancelled => {
-                self.tools_notice = None;
+                self.scan_choice = None;
                 self.scan_scope_current = None;
                 self.space_progress = None;
                 self.duplicate_scanning = false;
                 self.duplicate_progress = None;
                 self.photo_scanning = false;
                 self.photo_progress = None;
+                self.tools_title = tx("도구").into();
+                self.tools_lines.clear();
+                self.tools_notice = Some(tx("취소했습니다. 검사는 중단됐고 파일은 바뀌지 않았습니다").into());
                 self.status = tx("도구 작업을 취소했습니다").into();
-                self.tools_lines = vec![tx("취소했습니다").into()];
             }
             Done::Space(report) => {
                 self.space_progress = None;
@@ -1182,6 +1255,7 @@ impl App {
         for kind in [
             scan_scope::ScopeKind::Current,
             scan_scope::ScopeKind::Selected,
+            scan_scope::ScopeKind::Picked,
             scan_scope::ScopeKind::Drive,
             scan_scope::ScopeKind::AllFixed,
         ] {
@@ -1189,7 +1263,8 @@ impl App {
             let available = !roots.is_empty();
             let desc = match kind {
                 scan_scope::ScopeKind::Current => "지금 폴더와 하위 폴더만 검사합니다",
-                scan_scope::ScopeKind::Selected => "고른 폴더와 하위 폴더만 검사합니다",
+                scan_scope::ScopeKind::Selected => "목록에서 고른 폴더와 하위 폴더만 검사합니다",
+                scan_scope::ScopeKind::Picked => "Windows 폴더 선택창으로 직접 고른 폴더와 하위 폴더만 검사합니다",
                 scan_scope::ScopeKind::Drive => "이 드라이브의 사용자 파일 전체를 검사합니다. Windows·Program Files·AppData 같은 시스템 폴더는 뺍니다",
                 scan_scope::ScopeKind::AllFixed => "모든 고정 드라이브의 사용자 파일 전체를 검사합니다. 네트워크·이동식 드라이브와 시스템 폴더는 뺍니다",
             };
@@ -1198,7 +1273,8 @@ impl App {
             } else {
                 match kind {
                     scan_scope::ScopeKind::Current => tx("지금 위치는 실제 폴더가 아닙니다").into(),
-                    scan_scope::ScopeKind::Selected => tx("폴더 하나를 고른 뒤 다시 열면 고를 수 있습니다").into(),
+                    scan_scope::ScopeKind::Selected => tx("목록에서 폴더 하나를 고르면 여기에 실제 경로가 보입니다").into(),
+                    scan_scope::ScopeKind::Picked => tx("아직 고른 폴더가 없습니다. 폴더 고르기를 누르세요").into(),
                     scan_scope::ScopeKind::Drive => tx("지금 위치의 드라이브를 알 수 없습니다").into(),
                     scan_scope::ScopeKind::AllFixed => tx("고정 드라이브를 찾지 못했습니다").into(),
                 }
@@ -1240,17 +1316,32 @@ impl App {
                             }),
                     )
                     .child(
-                        ui_panel::small_button(t, action)
-                            .when(!available || busy, |d| d.text_color(t.disabled).cursor_default())
-                            .child(tx(if busy { "작업 중" } else { "검사 시작" }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if available && !busy {
-                                    this.action(action, cx);
-                                } else if busy {
-                                    this.tools_notice = Some(tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into());
-                                }
-                                cx.notify();
-                            })),
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(kind == scan_scope::ScopeKind::Picked, |d| {
+                                d.child(ui_panel::small_button(t, "scan_scope_pick").child(tx("폴더 고르기")).on_click(cx.listener(move |this, _, _, cx| {
+                                    if !busy {
+                                        this.action("scan_scope_pick", cx);
+                                    }
+                                    cx.notify();
+                                })))
+                            })
+                            .child(
+                                ui_panel::small_button(t, action)
+                                    .when(!available || busy, |d| d.text_color(t.disabled).cursor_default())
+                                    .child(tx(if busy { "작업 중" } else { "검사 시작" }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if available && !busy {
+                                            this.action(action, cx);
+                                        } else if busy {
+                                            this.tools_notice = Some(tx("도구 작업이 이미 돌고 있습니다. 끝나거나 취소한 뒤에 다시 하세요").into());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -1547,6 +1638,10 @@ impl App {
                             })))
                             .child(ui_panel::small_button(t, ("dup-group-clear", group_index)).child(tx("이 묶음 선택 해제")).on_click(cx.listener(move |this, _, _, cx| {
                                 this.action(&group_clear, cx);
+                                cx.notify();
+                            })))
+                            .child(ui_panel::small_button(t, ("dup-group-trash", group_index)).child(tx("이 묶음만 휴지통으로")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&format!("dup_group_trash:{group_index}"), cx);
                                 cx.notify();
                             }))),
                     )
@@ -1845,7 +1940,7 @@ impl App {
                 .flex_col()
                 .gap(px(2.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tx("완전히 같은 그림")))
-                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("내용이 같은 그림입니다. 남기기 추천을 뺀 나머지가 기본 선택됩니다")))
+                .child(div().text_size(px(12.5)).text_color(t.muted).child(tx("내용이 같은 그림입니다. 검사 직후에는 아무것도 고르지 않으니 추천대로 선택을 눌러야 고릅니다")))
                 .into_any_element(),
         );
         if exact_groups.is_empty() {
@@ -1881,7 +1976,12 @@ impl App {
                             .flex_wrap()
                             .gap_2()
                             .child(div().font_weight(FontWeight::BOLD).child(tf!("{} · {}개", fmt_size(group.size), group.files.len())))
-                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(group.keep_reason))),
+                            .child(div().text_size(px(12.5)).text_color(t.muted).child(tx(group.keep_reason)))
+                            .child(div().flex_1())
+                            .child(ui_panel::small_button(t, ("photo-group-trash", group_index)).child(tx("이 묶음만 휴지통으로")).on_click(cx.listener(move |this, _, _, cx| {
+                                this.action(&format!("photo_group_trash:{group_index}"), cx);
+                                cx.notify();
+                            }))),
                     )
                     .child(div().flex().flex_row().flex_wrap().gap_2().children(cards))
                     .into_any_element(),
@@ -2310,7 +2410,12 @@ impl App {
                     d.child(
                         div()
                             .flex_none()
-                            .p_2()
+                            .h(px(36.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .px_2()
+                            .py_2()
                             .rounded(px(8.))
                             .border_1()
                             .border_color(t.danger)
@@ -2386,5 +2491,27 @@ impl App {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod cleanup_confirm_tests {
+    use super::CleanupConfirm;
+    use crate::tools::DupFile;
+    use std::path::PathBuf;
+
+    fn confirm(n: usize) -> CleanupConfirm {
+        CleanupConfirm {
+            title: "t".into(),
+            scope: "s".into(),
+            files: (0..n).map(|i| DupFile { path: PathBuf::from(format!("f{i}")), size: 10, modified: 0 }).collect(),
+        }
+    }
+
+    #[test]
+    fn count_input_starts_at_one_hundred() {
+        assert!(!confirm(99).needs_count_input());
+        assert!(confirm(100).needs_count_input());
+        assert_eq!(confirm(3).size(), 30);
     }
 }

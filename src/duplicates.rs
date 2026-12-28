@@ -44,9 +44,9 @@ impl DuplicateState {
             })
             .collect();
         let scope = ScanScope::new(ScopeKind::Current, vec![root.clone()]);
-        let mut state = DuplicateState { root, scope, scanned, groups, selected: HashSet::new(), shown_groups: 40 };
-        state.apply_recommendations();
-        state
+        // 안전: 검사 직후에는 아무것도 고르지 않는다. 추천 선택은 사용자가
+        // "추천대로 선택"을 눌렀을 때만 적용한다.
+        DuplicateState { root, scope, scanned, groups, selected: HashSet::new(), shown_groups: 40 }
     }
 
     pub fn reclaimable(&self) -> u64 {
@@ -220,9 +220,9 @@ mod tests {
     }
 
     #[test]
-    fn recommendation_avoids_copy_name_and_preselects_others() {
+    fn recommendation_avoids_copy_name_and_selects_nothing_by_default() {
         let root = PathBuf::from("/photos");
-        let state = DuplicateState::new(
+        let mut state = DuplicateState::new(
             root,
             3,
             vec![(
@@ -235,15 +235,20 @@ mod tests {
             )],
         );
         assert_eq!(state.groups[0].files[state.groups[0].keep].path, PathBuf::from("/photos/가족.jpg"));
+        assert_eq!(state.selected_count(), 0);
+        assert_eq!(state.selected_size(), 0);
+        assert_eq!(state.reclaimable(), 200);
+        state.apply_recommendations();
         assert_eq!(state.selected_count(), 2);
         assert_eq!(state.selected_size(), 200);
-        assert_eq!(state.reclaimable(), 200);
     }
 
     #[test]
     fn last_remaining_file_cannot_be_selected() {
         let root = PathBuf::from("/photos");
         let mut state = DuplicateState::new(root, 2, vec![(100, vec![file("/photos/a.jpg", 1), file("/photos/b.jpg", 2)])]);
+        assert_eq!(state.selected_count(), 0);
+        state.apply_recommendations();
         assert_eq!(state.selected_count(), 1);
         let keep = state.groups[0].keep;
         assert!(!state.toggle(0, keep));
@@ -264,6 +269,7 @@ mod tests {
                 (100, vec![file("/photos/c.jpg", 1), file("/photos/d.jpg", 2)]),
             ],
         );
+        state.apply_recommendations();
         state.clear_group(0);
         assert_eq!(state.selected_count(), 1);
         state.select_group_recommendation(0);

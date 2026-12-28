@@ -87,6 +87,10 @@ pub struct JobHistory {
     pub finished: Option<u64>,
     pub retry: Option<JobSpec>,
     pub retry_reason: Option<&'static str>,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub failures: Vec<String>,
 }
 
 pub const JOB_HISTORY_LIMIT: usize = 100;
@@ -110,15 +114,19 @@ pub struct JobDone {
     pub ok: bool,
     /// 앱 안에서 이름 변경·이동한 (원래, 새) 경로. 라벨·태그 기록을 따라 옮긴다.
     pub tag_remap: Vec<(PathBuf, PathBuf)>,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub failures: Vec<String>,
 }
 
 impl JobDone {
     pub(crate) fn status(status: impl Into<String>) -> Self {
-        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Success, ok: true, tag_remap: Vec::new() }
+        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Success, ok: true, tag_remap: Vec::new(), succeeded: 0, failed: 0, cancelled: 0, failures: Vec::new() }
     }
 
     pub(crate) fn failed(status: impl Into<String>) -> Self {
-        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Failed, ok: false, tag_remap: Vec::new() }
+        JobDone { status: status.into(), undo: None, redo: None, outcome: JobOutcome::Failed, ok: false, tag_remap: Vec::new(), succeeded: 0, failed: 0, cancelled: 0, failures: Vec::new() }
     }
 }
 
@@ -144,16 +152,25 @@ fn run_ops(kind: ops::Kind, items: &[ops::Item], verb: &str, control: Option<std
         status.push_str(crate::lang::tx(" · 취소했거나 건너뛴 것이 있습니다"));
     }
     let ok = !report.aborted && report.error.is_none() && count == items.len();
+    let has_error = report.error.is_some();
     if let Some(error) = report.error {
         status.push_str(&tf!(" · 오류: {error}"; error));
     }
     let outcome = if ok { JobOutcome::Success } else if report.aborted && count == 0 { JobOutcome::Cancelled } else if count > 0 { JobOutcome::Partial } else { JobOutcome::Failed };
+    let mut failures = report.failures.clone();
+    if failures.is_empty() && !ok {
+        let done_paths: std::collections::HashSet<&PathBuf> = report.done.iter().map(|d| &d.from).collect();
+        failures = items.iter().filter(|i| !done_paths.contains(&i.from)).take(500).map(|i| i.from.display().to_string()).collect();
+    }
+    let remaining = items.len().saturating_sub(count);
+    let failed = if has_error { failures.len().min(remaining) } else { 0 };
+    let cancelled = remaining.saturating_sub(failed);
     let tag_remap = if matches!(kind, ops::Kind::Move) {
         report.done.iter().filter_map(|d| Some((d.from.clone(), d.to.clone()?))).collect()
     } else {
         Vec::new()
     };
-    JobDone { status, undo, redo: None, outcome, ok, tag_remap }
+    JobDone { status, undo, redo: None, outcome, ok, tag_remap, succeeded: count, failed, cancelled, failures }
 }
 
 fn extract_one(path: &Path, dest: &Path, flat: bool, pw: Option<&str>, conflict: fs_ops::Conflict, style: fs_ops::NameStyle, control: Option<std::sync::Arc<ops::Control>>, owner: Option<isize>) -> Result<(), String> {
@@ -427,6 +444,10 @@ impl App {
             finished: None,
             retry,
             retry_reason,
+            succeeded: 0,
+            failed: 0,
+            cancelled: 0,
+            failures: Vec::new(),
         });
         trim_history(&mut self.job_history);
         self.job_queue.push_back(QueuedJob {
@@ -462,6 +483,10 @@ impl App {
             finished: Some(now),
             retry: None,
             retry_reason: Some("이 작업은 다시 시도할 내용을 남기지 않았습니다"),
+            succeeded: 0,
+            failed: 0,
+            cancelled: 0,
+            failures: Vec::new(),
         });
         trim_history(&mut self.job_history);
     }
@@ -470,9 +495,27 @@ impl App {
         self.job_history.iter_mut().find(|h| h.id == id)
     }
 
+    fn finish_history_done(&mut self, id: u64, state: JobState, done: &JobDone) {
+        if let Some(h) = self.history_mut(id) {
+            h.succeeded = done.succeeded;
+            h.failed = done.failed;
+            h.cancelled = done.cancelled;
+            h.failures = done.failures.clone();
+        }
+        self.finish_history(id, state, done.status.clone());
+    }
+
     fn finish_history(&mut self, id: u64, state: JobState, detail: String) {
         if let Some(h) = self.history_mut(id) {
             h.state = state;
+            if h.succeeded + h.failed + h.cancelled == 0 {
+                match state {
+                    JobState::Success => h.succeeded = h.count,
+                    JobState::Failed => h.failed = h.count,
+                    JobState::Cancelled => h.cancelled = h.count,
+                    _ => {}
+                }
+            }
             h.detail = detail;
             h.finished = Some(now_secs());
             if h.started.is_none() {
@@ -820,7 +863,7 @@ impl App {
                         JobOutcome::Cancelled => JobState::Cancelled,
                         JobOutcome::Partial => JobState::Partial,
                     };
-                    self.finish_history(job.id, state, done.status.clone());
+                    self.finish_history_done(job.id, state, &done);
                     if done.ok {
                         if let Some(paths) = &job.clear_basket {
                             self.settings.basket.retain(|item| !paths.contains(&item.path));
@@ -1097,7 +1140,7 @@ impl App {
                     if report.aborted || report.error.is_some() {
                         ok = false;
                     }
-                    if let Some(error) = report.error {
+        if let Some(error) = report.error {
                         status.push_str(&tf!(" · 원본을 휴지통으로 보내지 못했습니다: {error}"; error));
                     }
                 }
@@ -1169,6 +1212,7 @@ mod archive_copy_tests {
         let mut history: Vec<JobHistory> = (0..JOB_HISTORY_LIMIT + 5).map(|i| JobHistory {
             id: i as u64, label: "x".into(), count: 1, path: PathBuf::new(), state: JobState::Success,
             detail: String::new(), started: None, finished: None, retry: None, retry_reason: None,
+            succeeded: 0, failed: 0, cancelled: 0, failures: Vec::new(),
         }).collect();
         trim_history(&mut history);
         assert_eq!(history.len(), JOB_HISTORY_LIMIT);
