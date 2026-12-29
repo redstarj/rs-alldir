@@ -2,6 +2,18 @@
 
 **한국어** | [English](CHANGELOG.en.md)
 
+## 0.21.69 (2026-12-29)
+
+### English
+
+- Fixed: Zip files locked with a Korean password by Bandizip and similar programs now open. The right password used to be reported as wrong.
+- Note: For zip files you share, a password in English letters and numbers is safest, because programs store Korean passwords differently. A zip made here with a Korean password may not open in some other programs.
+
+### 한국어
+
+- 수정: 반디집 같은 프로그램에서 한글 암호로 잠근 zip이 열립니다. 전에는 암호를 맞게 넣어도 틀렸다고 나왔습니다.
+- 참고: 프로그램마다 한글 암호를 저장하는 방식이 달라, 다른 사람과 주고받을 zip은 영문과 숫자 암호가 안전합니다. 이 프로그램에서 한글 암호로 만든 zip은 다른 프로그램에서 안 열릴 수 있습니다.
+
 ## 0.21.68 (2026-12-28)
 
 ### English

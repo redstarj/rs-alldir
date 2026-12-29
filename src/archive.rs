@@ -469,11 +469,12 @@ fn visit(
             Ok(())
         }
         _ => {
+            let pw_bytes = pw.map(|pw| zip_password(path, raws, pw)).unwrap_or_default();
             let mut ar = open_zip(path)?;
             for r in wanted {
                 // AES와 전통 방식(ZipCrypto) 모두 by_index_decrypt가 푼다.
                 let opened = if r.encrypted {
-                    ar.by_index_decrypt(r.idx, pw.unwrap_or("").as_bytes())
+                    ar.by_index_decrypt(r.idx, &pw_bytes)
                 } else {
                     ar.by_index(r.idx)
                 };
@@ -512,6 +513,53 @@ fn pw_fingerprint(pw: &str) -> u64 {
     h
 }
 
+/// zip 암호를 바이트로 바꾼다. 반디집 같은 한글 윈도우 프로그램은 암호를 CP949로,
+/// 이 프로그램은 UTF-8로 쓴다. zip에는 어느 쪽인지 적혀 있지 않아 풀어 보고 고른다.
+/// 둘 다 안 맞으면 UTF-8을 돌려주고, 틀린 암호라는 판정은 부른 쪽이 읽다가 한다.
+fn zip_password(path: &Path, raws: &[Raw], pw: &str) -> Vec<u8> {
+    let utf8 = pw.as_bytes().to_vec();
+    let (cp949, _, unmappable) = encoding_rs::EUC_KR.encode(pw);
+    if pw.is_ascii() || unmappable {
+        return utf8;
+    }
+    static KNOWN: OnceLock<Mutex<HashMap<(PathBuf, u64, std::time::SystemTime, u64), bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let key = pw_key(path, pw);
+    if let Some(is_cp949) = key.as_ref().and_then(|k| known.lock().unwrap().get(k).copied()) {
+        return if is_cp949 { cp949.into_owned() } else { utf8 };
+    }
+    // 가장 작은 암호 항목을 풀어 본다. 전통 방식은 암호 확인이 한 바이트뿐이라
+    // 틀린 암호도 256번에 한 번은 통과하므로, 내용의 체크섬까지 봐야 한다.
+    let Some(probe) = raws.iter().filter(|r| r.encrypted && !r.is_dir).min_by_key(|r| (r.size == 0, r.size)) else {
+        return utf8;
+    };
+    let opens = |bytes: &[u8], limit: u64| -> bool {
+        let Ok(mut ar) = open_zip(path) else { return false };
+        let Ok(mut f) = ar.by_index_decrypt(probe.idx, bytes) else { return false };
+        std::io::copy(&mut f.by_ref().take(limit), &mut std::io::sink()).is_ok()
+    };
+    let is_cp949 = match (opens(&cp949, GATE_LIMIT), opens(&utf8, GATE_LIMIT)) {
+        (false, false) => return utf8,
+        // 큰 파일의 앞부분만으로는 가릴 수 없으면 끝까지 읽어 체크섬으로 가린다.
+        (true, true) => opens(&cp949, u64::MAX),
+        (cp949_ok, _) => cp949_ok,
+    };
+    if let Some(key) = key {
+        let mut known = known.lock().unwrap();
+        if known.len() >= 64 {
+            known.clear();
+        }
+        known.insert(key, is_cp949);
+    }
+    if is_cp949 { cp949.into_owned() } else { utf8 }
+}
+
+/// 이 파일에서 이 암호를 이미 확인했는지 기억할 때 쓰는 열쇠.
+fn pw_key(path: &Path, pw: &str) -> Option<(PathBuf, u64, std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((path.to_path_buf(), m.len(), m.modified().ok()?, pw_fingerprint(pw)))
+}
+
 /// 암호 항목이 있으면 암호가 맞는지 확인한다 (목록을 보여 주기 전에 묻기 위해서).
 fn gate(path: &Path, raws: &[Raw], pw: Option<&str>) -> Result<(), String> {
     let Some(first) = raws.iter().find(|r| r.encrypted && !r.is_dir) else {
@@ -520,9 +568,7 @@ fn gate(path: &Path, raws: &[Raw], pw: Option<&str>) -> Result<(), String> {
     let Some(pw) = pw else {
         return Err(crate::lang::tx(PW_REQUIRED).to_string());
     };
-    let key = std::fs::metadata(path)
-        .ok()
-        .and_then(|m| Some((path.to_path_buf(), m.len(), m.modified().ok()?, pw_fingerprint(pw))));
+    let key = pw_key(path, pw);
     if let Some(key) = &key {
         if verified().lock().unwrap().contains(key) {
             return Ok(());
@@ -567,7 +613,7 @@ fn gate(path: &Path, raws: &[Raw], pw: Option<&str>) -> Result<(), String> {
         }
         _ => {
             let mut ar = open_zip(path)?;
-            let mut f = match ar.by_index_decrypt(first.idx, pw.as_bytes()) {
+            let mut f = match ar.by_index_decrypt(first.idx, &zip_password(path, raws, pw)) {
                 Ok(f) => f,
                 Err(zip::result::ZipError::InvalidPassword) => return Err(crate::lang::tx(PW_WRONG).to_string()),
                 Err(e) => return Err(tf!("읽기 실패: {e}"; e)),
@@ -809,7 +855,7 @@ fn resolve_conflict(dest_dir: &Path, file_name: &str) -> PathBuf {
 /// zip 안 항목들을 여러 코어에 나눠 푼다 (병렬처리 옵션). 항목마다 zip을 따로 열어
 /// 각자 위치에서 읽으므로 서로 막지 않는다. 7z는 솔리드 블록이라 차례로만 풀 수 있어
 /// 이 길을 타지 않는다. 이름 겹침은 풀기 전에 차례로 정해 둔다.
-fn extract_zip_parallel(path: &Path, wanted: &[&Raw], prefix: &str, dest: &Path, pw: Option<&str>) -> Result<(), String> {
+fn extract_zip_parallel(path: &Path, raws: &[Raw], wanted: &[&Raw], prefix: &str, dest: &Path, pw: Option<&str>) -> Result<(), String> {
     const MAX_EXTRACT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
     if pw.is_none() && wanted.iter().any(|r| r.encrypted) {
         return Err(crate::lang::tx(PW_REQUIRED).to_string());
@@ -831,11 +877,12 @@ fn extract_zip_parallel(path: &Path, wanted: &[&Raw], prefix: &str, dest: &Path,
         };
         jobs.push((r.idx, r.encrypted, target));
     }
+    let pw_bytes = pw.map(|pw| zip_password(path, raws, pw)).unwrap_or_default();
     let written_total = std::sync::atomic::AtomicU64::new(0);
     let results = crate::parallel::map_ordered(&jobs, |(idx, encrypted, target)| -> Result<(), String> {
         let mut ar = open_zip(path)?;
         let opened = if *encrypted {
-            ar.by_index_decrypt(*idx, pw.unwrap_or("").as_bytes())
+            ar.by_index_decrypt(*idx, &pw_bytes)
         } else {
             ar.by_index(*idx)
         };
@@ -916,7 +963,7 @@ pub fn extract_to_pw(path: &Path, inner: &str, dest_dir: &Path, pw: Option<&str>
         }
         // 병렬처리: zip이고 항목이 여럿이면 코어에 나눠 푼다.
         if !is_file && kind_of(path) == Some(Kind::Zip) && wanted.len() >= 8 && crate::parallel::workers() > 1 {
-            return extract_zip_parallel(path, &wanted, &prefix, &dest, pw);
+            return extract_zip_parallel(path, &raws, &wanted, &prefix, &dest, pw);
         }
         let mut written_total: u64 = 0;
         let mut written_names: HashSet<String> = HashSet::new();
@@ -1979,6 +2026,58 @@ mod tests {
             assert_eq!(read_pw(&z, "s.txt", 100, Some("틀림")).unwrap_err(), PW_WRONG, "{tag}");
             let out = d.join("out");
             assert_eq!(std::fs::read(extract_to_pw(&z, "d/t.txt", &out, Some("열쇠1")).unwrap()).unwrap(), b"tt", "{tag}");
+        }
+    }
+
+    /// 반디집 등 한글 윈도우 프로그램처럼 암호를 CP949 바이트로 써서 잠근 zip을 만든다.
+    fn make_zip_cp949(path: &Path, entries: &[(&str, &[u8])], pw: &str) {
+        use zip::unstable::write::FileOptionsExt;
+        let bytes = encoding_rs::EUC_KR.encode(pw).0;
+        let mut w = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, data) in entries {
+            let opt = zip::write::SimpleFileOptions::default().with_deprecated_encryption(&bytes);
+            w.start_file(*name, opt).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn korean_passwords_written_as_cp949_open_too() {
+        let d = temp_dir("zip_cp949");
+        // 전통 방식은 암호 확인이 한 바이트뿐이라, 여러 암호로 시험해 우연히 맞는 경우까지 본다.
+        for n in 0..600 {
+            let z = d.join(format!("s{n}.zip"));
+            let pw = format!("열쇠{n}");
+            make_zip_cp949(&z, &[("s.txt", b"top secret"), ("d/t.txt", b"tt")], &pw);
+            assert_eq!(list_pw(&z, "", Some(&pw)).unwrap().len(), 2, "{pw}");
+            assert_eq!(read_pw(&z, "s.txt", 100, Some(&pw)).unwrap(), b"top secret", "{pw}");
+        }
+        let z = d.join("s1.zip");
+        assert_eq!(list_pw(&z, "", Some("틀림")).unwrap_err(), PW_WRONG);
+        // 전부 풀기(여러 코어)와 하나 풀기.
+        let out = extract_to_pw(&z, "", &d.join("all"), Some("열쇠1")).unwrap();
+        assert_eq!(std::fs::read(out.join("d").join("t.txt")).unwrap(), b"tt");
+        let one = extract_to_pw(&z, "d/t.txt", &d.join("one"), Some("열쇠1")).unwrap();
+        assert_eq!(std::fs::read(one).unwrap(), b"tt");
+        // UTF-8로 잠근 것도 그대로 열린다.
+        for n in 0..600 {
+            let z = d.join(format!("u{n}.zip"));
+            let pw = format!("열쇠{n}");
+            make_zip_traditional(&z, &[("s.txt", b"top secret")], &pw);
+            assert_eq!(read_pw(&z, "s.txt", 100, Some(&pw)).unwrap(), b"top secret", "{pw}");
+        }
+    }
+
+    /// 실제 파일로 확인하는 용도: `RSG_ZIP=경로 RSG_PW=암호 cargo test sample_zip -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sample_zip_opens_with_its_password() {
+        let (z, pw) = (std::env::var("RSG_ZIP").unwrap(), std::env::var("RSG_PW").unwrap());
+        for z in z.split(';') {
+            let out = temp_dir("sample_zip");
+            println!("{z}: {:?}", extract_to_pw(Path::new(z), "", &out, Some(&pw)));
+            assert!(extract_to_pw(Path::new(z), "", &out, Some("틀림")).is_err());
         }
     }
 

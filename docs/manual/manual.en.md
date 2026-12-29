@@ -1,6 +1,6 @@
 # R.S AllDir User Manual
 
-<!-- manual-version: 0.21.68 -->
+<!-- manual-version: 0.21.69 -->
 
 This manual is built into the app, so it updates together with the app version. Open it from Help > User manual, or press Ctrl+K and search for "manual". Type in the search box at the top to filter the table of contents.
 
@@ -55,7 +55,7 @@ All images are mockups, not real screenshots. See `CAPTURE-CHECKLIST.md` for the
 ## Archives
 <!-- actions: zip_create archive_create_7z archive_create_tar zip_create_named zip_extract zip_extract_folder zip_extract_pick zip_add edit terminal -->
 
-- Create Zip, 7z, and TAR archives. Extra options set split archives and passwords (Zip and 7z). TAR does not support passwords.
+- Create Zip, 7z, and TAR archives. Extra options set split archives and passwords (Zip and 7z). TAR does not support passwords. For zip files you share, a password in English letters and numbers is safest.
 - Archives open like folders. Inside zip/cbz you can add, delete, rename, and create folders. 7z and cb7 are read-only.
 - Split archives (`name.zip.001` and similar) can be opened from any part; reading starts from the first part. A missing middle part is named.
 - Extract here, into a named folder, or into a chosen folder. Name conflicts use the same policy as copy and move.
