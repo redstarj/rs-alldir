@@ -7,6 +7,8 @@
 
 > ⭐ 如果觉得好用，欢迎[给本仓库点 Star](https://github.com/redstarj/rs-alldir)，让更多人发现它。
 
+📱 **也有 Android 版：**[下载 Android 版](https://github.com/redstarj/rs-alldir-android-releases/releases/latest)。
+
 ![R.S AllDir 演示](docs/demo.gif)
 
 ![R.S AllDir 截图](docs/screenshot.png)
@@ -52,6 +54,10 @@
 程序未做代码签名，Windows 可能会提示未知发布者。
 此版本仅用 DirectX 11 绘制；需要 OpenGL 的旧电脑请使用
 [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1)。
+
+### Android 版
+
+面向手机的独立应用（Android 8.0 及以上）。请在 [Android 版下载页面](https://github.com/redstarj/rs-alldir-android-releases) 获取 APK。Android 版不公开源代码。
 
 ## 快捷键（摘要）
 

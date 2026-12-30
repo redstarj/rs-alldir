@@ -8,6 +8,8 @@ instead of opening four separate tools.
 
 > ⭐ If R.S AllDir is useful to you, please [star this repository](https://github.com/redstarj/rs-alldir). It helps other people find it.
 
+📱 **Also on Android:** [download the Android version](https://github.com/redstarj/rs-alldir-android-releases/releases/latest).
+
 ![R.S AllDir demo](docs/demo.gif)
 
 ![R.S AllDir screenshot](docs/screenshot.png)
@@ -54,6 +56,10 @@ unzip it and run `rs-alldir.exe` in the `rs-alldir` folder (Windows 64-bit).
 The program is not code-signed, so Windows may warn about an unknown publisher.
 This build draws with DirectX 11 only; for very old PCs that need OpenGL,
 use [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1).
+
+### Android version
+
+A separate, smaller app for phones (Android 8.0 or later). Get the APK from the [Android download page](https://github.com/redstarj/rs-alldir-android-releases); its source code is not published.
 
 ## Shortcuts (summary)
 

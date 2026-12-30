@@ -7,6 +7,8 @@ Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기�
 
 > ⭐ 써 보고 괜찮으면 [이 저장소에 스타](https://github.com/redstarj/rs-alldir)를 눌러 주세요. 다른 사람이 찾는 데 도움이 됩니다.
 
+📱 **안드로이드판도 있습니다:** [안드로이드판 내려받기](https://github.com/redstarj/rs-alldir-android-releases/releases/latest).
+
 ![R.S AllDir 동작 화면](docs/demo-ko.gif)
 
 ![R.S AllDir 화면](docs/screenshot-ko.png)
@@ -50,6 +52,10 @@ Rust와 [GPUI](https://www.gpui.rs/)로 만든 빠른 Windows 파일 탐색기�
 코드 서명이 없어 Windows가 "알 수 없는 게시자" 경고를 띄울 수 있습니다.
 이 판은 DirectX 11로만 그립니다. OpenGL이 필요한 구형 PC는
 [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1)을 쓰세요.
+
+### 안드로이드판
+
+폰에서 쓰는 별도의 앱입니다(안드로이드 8.0 이상). [안드로이드판 받는 곳](https://github.com/redstarj/rs-alldir-android-releases)에서 APK를 받으세요. 안드로이드판 소스 코드는 공개하지 않습니다.
 
 ## 단축키 요약
 

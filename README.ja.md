@@ -7,6 +7,8 @@ Rustと[GPUI](https://www.gpui.rs/)で作った高速なWindows用ファイル�
 
 > ⭐ 役に立ったら[このリポジトリにスター](https://github.com/redstarj/rs-alldir)をお願いします。ほかの人が見つけやすくなります。
 
+📱 **Android版もあります:** [Android版をダウンロード](https://github.com/redstarj/rs-alldir-android-releases/releases/latest)。
+
 ![R.S AllDir デモ](docs/demo.gif)
 
 ![R.S AllDir スクリーンショット](docs/screenshot.png)
@@ -52,6 +54,10 @@ Rustと[GPUI](https://www.gpui.rs/)で作った高速なWindows用ファイル�
 コード署名がないため、Windowsが「不明な発行元」の警告を表示する場合があります。
 このビルドはDirectX 11のみで描画します。OpenGLが必要な古いPCでは
 [0.17.1](https://github.com/redstarj/rs-alldir/releases/tag/v0.17.1)を使ってください。
+
+### Android版
+
+スマートフォン向けの別アプリです（Android 8.0以降）。[Android版の配布ページ](https://github.com/redstarj/rs-alldir-android-releases)からAPKを入手してください。Android版のソースコードは公開していません。
 
 ## ショートカット（概要）
 
