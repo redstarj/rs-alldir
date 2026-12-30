@@ -11,7 +11,7 @@ pub enum Preview {
     /// 렌더링된 임시 PNG 경로, 현재 페이지(0부터), 전체 페이지 수
     Pdf(PathBuf, usize, usize),
     /// 문서 구조 조각들 (제목·문단·목록·표·시트).
-    Doc(Vec<crate::docview::Block>),
+    Doc(std::sync::Arc<Vec<crate::docview::Block>>),
     /// 영상·음성은 설명만 담는다. 재생 객체는 메인 미리보기 패널만 만든다.
     #[allow(dead_code)]
     Media(PathBuf, crate::media_preview::MediaKind),
@@ -52,7 +52,7 @@ pub fn load_page(path: &Path, page: usize, rotate: u8, flip: bool) -> Preview {
     }
     if let Some(document) = crate::docview::extract_blocks(path) {
         return match document {
-            Ok(blocks) if !blocks.is_empty() => Preview::Doc(blocks),
+            Ok(blocks) if !blocks.is_empty() => Preview::Doc(blocks.into()),
             Ok(_) => Preview::None(crate::lang::tx("(글이 없는 문서)").into()),
             Err(why) => Preview::None(why),
         };

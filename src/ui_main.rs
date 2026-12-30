@@ -1934,6 +1934,7 @@ impl Render for App {
                             let _ = this.update(cx, |this: &mut App, cx| {
                                 if this.preview_ticket == ticket {
                                     this.preview_pending = None;
+                                    this.doc_pane = None;
                                     if let Some((_, old)) = this.preview_cache.take() {
                                         if let Some(path) = old.image_path() {
                                             this.retired_images.push(path.to_path_buf());
@@ -2001,7 +2002,7 @@ impl Render for App {
                             self.preview_scroller("previewpdf", body, cx)
                         }
                         preview::Preview::Media(_, _) => div().into_any_element(),
-                        preview::Preview::Doc(blocks) => doc_element(blocks, &t, "previewdoc"),
+                        preview::Preview::Doc(blocks) => crate::docpane::cached_doc(&mut self.doc_pane, blocks, &t, "previewdoc", cx),
                         preview::Preview::Text(text) => div()
                             .id("previewtext")
                             .overflow_y_scroll()

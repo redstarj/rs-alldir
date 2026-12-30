@@ -112,6 +112,7 @@ struct SearchView {
     /// 검색어를 고치는 동안 옛 결과의 재생을 다시 시작하지 않는다.
     media_suppressed: bool,
     preview: Slot,
+    doc_pane: Option<Entity<crate::docpane::DocPane>>,
     /// 늦게 끝난 옛 요청이 새 미리보기를 덮지 않게 하는 번호.
     preview_ticket: u64,
     preview_page: usize,
@@ -173,6 +174,7 @@ impl SearchView {
             media_settings,
             media_suppressed: false,
             preview: Slot::Empty,
+            doc_pane: None,
             preview_ticket: 0,
             preview_page: 0,
             preview_zoom: 1.0,
@@ -586,7 +588,7 @@ impl SearchView {
                     let body = div().flex_none().w(px(w)).h(px(h)).child(img(png.clone()).size_full()).into_any_element();
                     self.preview_scroller("pv_pdf", body, cx)
                 }
-                Slot::Ready(Preview::Doc(blocks)) => crate::doc_element(blocks, &t, "pv_doc"),
+                Slot::Ready(Preview::Doc(blocks)) => crate::docpane::cached_doc(&mut self.doc_pane, blocks, &t, "pv_doc", cx),
                 Slot::Ready(Preview::Media(_, _)) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
                 Slot::Ready(Preview::Text(text)) => div().id("pv_text").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
                 Slot::Ready(Preview::None(msg)) => div().text_color(t.muted).child(msg.clone()).into_any_element(),

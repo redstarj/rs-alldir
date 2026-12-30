@@ -2,7 +2,7 @@
 //! theme.txt 형식: `키 = RRGGBB` 한 줄씩, `#` 주석. 없는 키는 기본값 유지.
 use gpui::{rgb, Rgba};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Theme {
     pub name: String,
     pub bg: Rgba,

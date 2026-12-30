@@ -55,6 +55,7 @@ mod ui_settings;
 mod context_groups;
 mod winicons;
 mod docview;
+mod docpane;
 mod pdftext;
 mod legacy;
 mod editor;
@@ -623,6 +624,9 @@ struct App {
     /// 잘라내기 붙여넣기가 성공하면 클립보드에서 지울 경로들.
     pending_cut: Option<Vec<PathBuf>>,
     preview_cache: Option<(String, preview::Preview)>,
+    /// 미리보기·검색 미리보기의 문서 화면. 글자를 칠 때 문서를 다시 만들지 않게 따로 둔다.
+    doc_pane: Option<Entity<docpane::DocPane>>,
+    hit_doc_pane: Option<Entity<docpane::DocPane>>,
     /// 늦게 끝난 옛 미리보기가 새것을 덮지 않게 하는 번호.
     preview_ticket: u64,
     /// 지금 백그라운드에서 읽는 중인 미리보기 열쇠.
@@ -2067,6 +2071,7 @@ impl App {
     /// 위 검색 결과 한 줄을 고른다. 이동하지 않고 미리보기만 바꾼다.
     /// 검색 미리보기를 비우고, 보던 그림은 자산 캐시에서 빼도록 줄 세운다.
     fn clear_hit_preview(&mut self) {
+        self.hit_doc_pane = None;
         if let Some((_, preview)) = self.hit_preview.take() {
             if let Some(path) = preview.image_path() {
                 self.retired_images.push(path.to_path_buf());
@@ -4979,7 +4984,7 @@ impl App {
                     (Some(_), None) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
                     (_, Some((_, preview::Preview::Image(path)))) => img(path.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
                     (_, Some((_, preview::Preview::Pdf(png, _, _)))) => img(png.clone()).max_w(px(330.)).max_h(px(420.)).into_any_element(),
-                    (_, Some((_, preview::Preview::Doc(blocks)))) => doc_element(blocks, &t, "hitpreviewdoc"),
+                    (_, Some((_, preview::Preview::Doc(blocks)))) => docpane::cached_doc(&mut self.hit_doc_pane, blocks, &t, "hitpreviewdoc", cx),
                     (_, Some((_, preview::Preview::Media(_, _)))) => div().text_color(t.muted).child(tx("읽는 중…")).into_any_element(),
                     (_, Some((_, preview::Preview::Text(text)))) => div().id("hitpreviewtext").size_full().overflow_y_scroll().text_sm().child(text.clone()).into_any_element(),
                     (_, Some((_, preview::Preview::None(msg)))) => div().text_color(t.muted).child(msg.clone()).into_any_element(),
@@ -5403,6 +5408,8 @@ fn main() {
                         retired_images: Vec::new(),
                         sel_bytes_cache: None,
                         preview_cache: None,
+                        doc_pane: None,
+                        hit_doc_pane: None,
                         preview_page: 0,
                         preview_zoom: 1.0,
                         preview_rotate: 0,
